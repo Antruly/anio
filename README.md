@@ -132,7 +132,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the development loop, conventional
 commits, evidence and the human-owner readiness model; scope decisions are in
 [GOVERNANCE.md](GOVERNANCE.md). Security reports go through the private process
 in [SECURITY.md](SECURITY.md). The repository gates mirror the AnLang projects:
-PR title, author readiness, CI on Linux/macOS/Windows, issue templates and
+PR title, author readiness check, CI on Linux/macOS/Windows, issue templates and
 branch protection.
 
 ## License

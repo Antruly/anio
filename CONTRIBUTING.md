@@ -61,7 +61,7 @@ ownership.
 
 The owner must review the final diff, confirm the evidence matches the current
 branch, and complete the **Author readiness** declarations in the PR template.
-The `readiness/human-owner` check verifies the declaration was filled in; it
+The **Validate author declaration** check verifies the declaration was filled in; it
 does not verify code quality.
 
 ## AI contribution policy
