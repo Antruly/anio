@@ -1,50 +1,48 @@
 # API overview
 
-The authoritative declarations are in `include/anio/anio.h`. This document
-describes the intended shape of the API across Phase 1; unimplemented functions
-are added behind the same conventions when their backend lands.
+Authoritative AnLang module: `src/anio.anl` (module `anio`). It imports the
+syscall wrappers from `std.os` (AnLangCode). API is polling/event-iteration
+based until AnLang gains first-class closures.
 
-## Core types
+## Types and conventions
 
-- `anio_loop_t` — single-threaded event loop; created with `anio_loop_create(backend)`.
-- `anio_handle_t` — opaque handle for timers, sockets, pipes, files, DNS and
-  other operations. Handles are owned by the loop that created them.
-- `anio_buf_t { char *base; size_t len; }` — caller-owned byte buffer.
-- All functions return `ANIO_OK` or a negative `ANIO_ERR_*` code; operations
-  that can fail asynchronously report the error in callbacks.
+- Loop handle: `i64` returned by `loop_new()` (0 invalid).
+- Timer id: positive `i64`.
+- Event mask: `u32` bits — 1 read, 2 write, 4 error/hangup, 8 timer.
+- Reserved token 0 is used internally by the wakeup eventfd and is never
+  returned in ready events.
 
-## Backend selection
+## Functions
 
-`anio_backend_name()` / `anio_loop_backend_name()` / `anio_loop_backend()` report
-the compiled/selected backend. `ANIO_BACKEND_AUTO` prefers the best engine on the
-running platform and falls back without failing loop creation where a baseline
-exists.
+| Function | Description |
+| --- | --- |
+| `loop_new() -> i64` | Create a loop (epoll, wakeup eventfd, heap and ready buffers). 0 on failure. |
+| `loop_free(loop i64) -> unit` | Release fds and heap/ready buffers. Safe on 0/freed loop (marks state as tombstone). |
+| `loop_stop(loop i64) -> unit` | Set stop flag and signal the wakeup eventfd. |
+| `loop_stopped(loop i64) -> bool` | Query stop flag. |
+| `timer_start(loop i64, delay_ms u64, repeat_ms u64) -> i64` | Schedule timer; `repeat_ms == 0` is one-shot. Returns id, 0 on failure/stopped. |
+| `timer_stop(loop i64, id i64) -> bool` | Cancel a pending timer. |
+| `timer_count(loop i64) -> i64` | Pending timer count. |
+| `poll(loop i64, timeout_ms i64) -> i64` | One loop iteration. `timeout_ms` < 0 waits for I/O/wakeup, 0 non-blocking, > 0 max wait. Returns ready count or -1 on syscall error. |
+| `ready_count(loop i64) -> i64` | Events stored by the last poll. |
+| `ready_token(loop i64, index u64) -> u64` | Event token (timer id for timers, user token for I/O); 0 out of range. |
+| `ready_events(loop i64, index u64) -> u32` | Event mask; 0 out of range. |
+| `event_read() -> u32` | 1 |
+| `event_write() -> u32` | 2 |
+| `event_error() -> u32` | 4 |
+| `event_timer() -> u32` | 8 |
 
-## Timers
+## `std.os` primitives used (AnLangCode)
 
-`anio_timer_start(loop, timeout_ms, repeat_ms, cb, userdata)` returns a handle
-(one-shot when `repeat_ms == 0`), `anio_timer_stop(handle)` cancels it. Callbacks
-run on the loop thread. Cancellation from inside a callback is safe.
+`epoll_create`, `epoll_add`, `epoll_mod`, `epoll_del`, `epoll_wait`,
+`epoll_event_token`, `epoll_event_events`, `eventfd_create`, `eventfd_signal`,
+`eventfd_drain`, `fd_close`, `fd_set_nonblock`, `errno`, plus constants
+`read_event`/`write_event`/`error_event`. They validate fds and preserve errno;
+epoll ready events are thread-local in the runtime.
 
-## Planned Phase 1 surface (added as backends land)
+## Planned Phase 1 surface
 
-- TCP: `anio_tcp_listen`, `anio_tcp_accept`, `anio_tcp_connect`,
-  `anio_read_start`/`anio_read_stop`, `anio_write`, `anio_shutdown`,
-  `anio_close`.
-- UDP: `anio_udp_bind`, `anio_udp_send`, `anio_udp_recv_start`.
-- Pipes/Unix sockets: `anio_pipe`, `anio_unix_connect`, `anio_unix_listen`.
-- Filesystem: `anio_fs_open`, `anio_fs_read`, `anio_fs_write`, `anio_fs_stat`,
-  `anio_fs_rename`, `anio_fs_unlink` (completion-based, loop thread never blocks).
-- DNS: `anio_getaddrinfo`, `anio_freeaddrinfo` (bounded worker pool).
-- Cancellation: `anio_cancel(handle)`; cancellation callbacks always fire exactly
-  once with `ANIO_ERR(CANCELLED)`.
-- Thread pool: `anio_loop_set_workers(loop, n)` bounds fallback workers.
-
-## C ABI rules
-
-1. Never expose C++ types, exceptions or `std::` objects across the boundary.
-2. Handles are opaque; invalid/double closes return an error and are tested.
-3. Every buffer has an explicit length and bounds; no hidden NUL assumptions.
-4. Callbacks run only on the loop thread; cross-thread calls use explicit
-   `anio_loop_wakeup` / thread-safe submission functions.
-5. Release builds keep assertions as explicit error returns.
+- TCP listen/accept/connect, read/write, shutdown, close with cancellation.
+- UDP bind/send/recv, pipe/Unix sockets, async filesystem operations, DNS.
+- Higher-level callback API once AnLang has first-class function values; the
+  standard library coroutine scheduler wraps the polling API in the meantime.

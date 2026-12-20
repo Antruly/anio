@@ -1,0 +1,76 @@
+# AnLang-first implementation
+
+`anio` is an AnLang project. The engine, event loop, timer wheel, handle table,
+cancellation and scheduling live in `.anl` modules in this repository. The
+standard library consumes those modules directly; C is not the implementation
+language of `anio`.
+
+The earlier C++20 prototype is archived at the `cpp-prototype` tag/branch. It
+is kept only as a behavioral reference for the test suite and benchmark
+matrix, and is not part of the main line.
+
+## Boundary with the standard library
+
+AnLang currently exposes low-level platform wrappers through `std.os` in
+AnLangCode (`runtime/anl_os_runtime.c` plus the compiler op lowering). Those
+wrappers are syscall-thin only:
+
+- Linux: `epoll_create/add/mod/del/wait`, ready token/events accessors,
+  `eventfd_create/signal/drain`, `fd_close`, `fd_set_nonblock`, `errno`.
+- Future platform work adds the corresponding `io_uring`, kqueue and IOCP
+  syscall wrappers to `std.os`; the loop, timer heap, handle table, dispatch,
+  cancellation and fairness policy remain here in AnLang.
+
+The intent is to move even these wrappers behind AnLang's C FFI bindings as the
+language's pointer/struct/ABI support develops, shrinking the runtime to a pure
+syscall ABI layer. No loop logic is allowed in C.
+
+## Module layout and API (Phase 1, polling style)
+
+Because AnLang does not yet have first-class closures/function values, the
+initial `anio` API is event-iteration based rather than callback based. Callers
+drive the loop and consume ready events; the standard library coroutine
+scheduler and higher-level wrappers build callbacks on top.
+
+Module `anio` (source `src/anio.anl`):
+
+| Function | Meaning |
+| --- | --- |
+| `loop_new() -> i64` | Create a loop (epoll + wakeup eventfd + heap/state buffers). Returns 0 on failure. |
+| `loop_free(loop i64) -> unit` | Close fds and release loop-owned buffers. |
+| `loop_stop(loop i64) -> unit` | Mark stopped and wake a blocked `poll` via the wakeup eventfd. |
+| `loop_stopped(loop i64) -> bool` | Query stop flag. |
+| `timer_start(loop i64, delay_ms u64, repeat_ms u64) -> i64` | Schedule a timer. Returns positive timer id, 0 on failure. `repeat_ms == 0` is one-shot. |
+| `timer_stop(loop i64, id i64) -> bool` | Cancel a pending timer; false if unknown/already fired. |
+| `timer_count(loop i64) -> i64` | Pending timer count. |
+| `poll(loop i64, timeout_ms i64) -> i64` | Run one iteration. `timeout_ms` < 0 waits for I/O or wakeup, 0 is non-blocking, >0 waits at most that long. Returns ready event count (>=0) or negative error. |
+| `ready_count(loop i64) -> i64` | Number of events available from the last `poll`. |
+| `ready_token(loop i64, index u64) -> u64` | Event token: timer id for timer events, user token for I/O. |
+| `ready_events(loop i64, index u64) -> u32` | Bitmask: 1 read, 2 write, 4 error/hangup, 8 timer. |
+| `event_read/write/error/timer() -> u32` | Constants 1/2/4/8. |
+
+Reserved token `0` is internal to the wakeup eventfd and is never reported.
+
+Timers are stored in a binary min-heap in an AnLang `bytes` buffer; the loop
+state and ready-event buffer are also AnLang `bytes` buffers. One `poll` call
+fires at most 64 due timers and copies at most 64 I/O events (excluding the
+wakeup event), so a single `poll` never needs to allocate.
+
+## Verification path
+
+1. `anio` pure-AnLang epoll/timer module in this repository; Python smoke test
+   compiles the test with `anlangc` (interpreter and native) and checks
+   one-shot, repeating self-cancel, stop-before-fire, ordering, and timeout.
+2. Standard library integration: provider/conformance tests replacing the
+   current `std.async` runtime path; keep the existing fallback semantics green.
+3. Ports: add `std.os` wrappers for io_uring, kqueue and IOCP and implement the
+   corresponding backends in `.anl`, keeping the same public module API.
+4. Benchmarks against libuv/Asio using the same matrix as `docs/BENCHMARKS.md`.
+
+## Performance notes for the AnLang implementation
+
+The hot path avoids allocation after loop creation: timers live in a
+preallocated `bytes` heap, ready events in a fixed buffer, and `poll` only
+calls the syscall layer once. Phase 2 optimization (multishot, provided
+buffers, IOCP batching, SIMD scans) will be implemented in AnLang modules with
+the syscall surface extended only where the kernel interface requires it.

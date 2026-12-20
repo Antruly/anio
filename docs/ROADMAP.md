@@ -2,31 +2,37 @@
 
 `anio` is the cross-platform asynchronous I/O runtime used by AnLang (the
 standard library wraps it as the `anio` module / `std.anio`). It is a standalone
-repository: AnLangCode only references the C ABI; the implementation lives here.
+repository: the engine is AnLang source in this repository; the standard library imports it, and only syscall-thin `std.os` wrappers live in AnLangCode.
 
 Reference designs: libuv (event loop, cross-platform handles and tests) and
 Asio (proactor/executor composition, composed operations). `anio` does not copy
 their code; it keeps the public surface small and explicit and targets better
 measured performance on modern kernels.
 
-## Phase 0 — foundation (current)
+## Phase 0 — AnLang foundation (current)
 
-- Stable C ABI (`include/anio/anio.h`) with opaque handles, explicit error codes
-  and no C++ types in headers.
-- Internal C++20 implementation; one file per platform backend behind
-  `src/backend.hpp`.
-- Loop lifecycle, backend selection (`AUTO`, `epoll`, `io_uring`, `kqueue`,
-  `IOCP`), timers, stop/destroy, versioning.
-- CI on Linux, macOS and Windows; functional and portability tests.
-- Documentation, contribution gates and security policy matching the other
-  AnLang repositories.
+- Engine implemented in AnLang: `src/anio.anl` (loop state, binary-heap timers,
+  ready events, wakeup handling, stop/free) using only `bytes` buffers,
+  `std.time.monotonic_ns` and syscall-thin `std.os` wrappers.
+- `std.os` syscall primitives (epoll, eventfd, fd helpers, errno) added to
+  AnLangCode with compiler, interpreter, LLVM backend, docs and dual-mode tests.
+- Polling/event-iteration API (`poll` + `ready_token/ready_events`) until AnLang
+  has first-class closures; interpreter and native smoke tests pass.
+- C++20 prototype archived at the `cpp-prototype` tag/branch as behavioral
+  reference; no C/C++ loop logic remains on the main line.
+- Linux CI; documentation, contribution gates and security policy matching the
+  other AnLang repositories.
 
 ## Phase 1 — feature parity, not slower than libuv / Asio
 
 Goal: every capability AnLang's standard library needs is implemented on every
-supported platform, and every benchmark is **at least as fast as libuv and Asio**
-under identical conditions (no scenario > 5% slower after noise; geometric mean
-≥ 1.00×; regressions require a recorded justification).
+supported platform in AnLang, and every benchmark is **at least as fast as
+libuv and Asio** under identical conditions (no scenario > 5% slower after noise;
+geometric mean ≥ 1.00×; regressions require a recorded justification).
+
+Engine parity must be reached in AnLang modules (`src/*.anl`), with `std.os`
+supplying only platform syscall/ABI wrappers. The C++ prototype is not the
+reference implementation and must not be extended.
 
 ### Capabilities
 
@@ -139,11 +145,13 @@ keeps the functional/security gates green.
 
 ## AnLang integration
 
-1. `anio` publishes a versioned C ABI and shared/static binaries.
-2. AnLangCode runtime provider (`runtime/anl_anio_runtime.c`) links or `dlopen`s
-   `libanio` and implements the existing safe `async`/`net` handle contract.
-3. The standard library exposes it as `std.anio` (new module, safe AnLang
-   wrappers: no raw pointers, explicit fallbacks, bounded buffers) and keeps
-   `std.async` provider selection: `ANLANG_ASYNC_BACKEND=anio` selects it.
-4. The pure AnLang reference provider stays the fallback for platforms/builds
-   where `anio` is absent, so `make test` remains green without the native library.
+1. `anio` is imported by the AnLang standard library as `.anl` modules; no C
+   ABI or shared-library boundary is required for AnLang callers.
+2. AnLangCode `std.os` provides syscall-thin platform wrappers (epoll/eventfd
+   initially, then io_uring/kqueue/IOCP); the engine in this repository uses
+   them through normal AnLang imports.
+3. The standard library wraps the polling loop (and its event tokens) in the
+   coroutine scheduler and provider layer; `ANLANG_ASYNC_BACKEND=anio` selects
+   it once Phase 1 conformance and parity pass.
+4. The existing fallback provider stays default for platforms where an `anio`
+   backend is absent, so `make test` remains green everywhere.
