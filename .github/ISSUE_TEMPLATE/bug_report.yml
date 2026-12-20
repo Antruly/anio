@@ -1,0 +1,67 @@
+name: Bug report
+description: Report an anio runtime, backend, or build problem
+title: "[Bug] "
+labels:
+  - bug
+  - triage
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report one primary behaviour per issue. Ground answers in evidence you
+        actually have; write `NOT_ENOUGH_INFO` for unknown details. Remove
+        credentials and private data.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Loop / poll / run / stop / wakeup
+        - Timer
+        - TCP / UDP / pipe / Unix socket
+        - Async filesystem / DNS / thread pool
+        - Cancellation / close semantics
+        - epoll backend
+        - io_uring backend
+        - kqueue backend
+        - IOCP backend
+        - Build / portability / ABI
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed behavior
+      description: Exact command/program and relevant output. Label source-only findings.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      description: Shortest steps you ran; minimal code or test when relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: Expected contract/result, with documentation or known-good reference if available.
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: OS, architecture, kernel, compiler, backend, anio commit.
+      placeholder: Ubuntu 24.04 x64; kernel 6.8; g++ 13; backend=epoll; commit abc1234
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Minimal trace, logs, benchmark file, or source references. If unavailable write NOT_ENOUGH_INFO.
+    validations:
+      required: true

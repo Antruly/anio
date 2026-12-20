@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Roadmap and API design
+    url: https://github.com/Antruly/anio/blob/main/docs/ROADMAP.md
+    about: Read the phased roadmap, ABI rules and benchmark targets before proposing a change.
+  - name: Security vulnerability
+    url: https://github.com/Antruly/anio/security/advisories/new
+    about: Report security problems privately through the Security tab; do not open a public issue.

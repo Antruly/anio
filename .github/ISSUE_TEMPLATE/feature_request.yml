@@ -1,0 +1,50 @@
+name: Feature request
+description: Propose a backend capability, API or benchmark improvement
+title: "[Feature] "
+labels:
+  - enhancement
+  - triage
+body:
+  - type: checkboxes
+    id: before
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched open and closed issues for a related proposal.
+          required: true
+        - label: This request does not include credentials or sensitive data.
+          required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Linux epoll backend
+        - Linux io_uring backend
+        - macOS/BSD kqueue backend
+        - Windows IOCP backend
+        - TCP/UDP/Unix socket/pipe API
+        - Filesystem / DNS / thread pool
+        - Cancellation and handle lifetime
+        - C ABI or build
+        - Benchmarks and performance
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed outcome
+      description: Observable API or capability; note platform and Phase 1/2 relevance.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered

@@ -1,0 +1,50 @@
+name: Design discussion
+description: Discuss ABI, backend, threading, cancellation or benchmark methodology changes
+title: "[Design] "
+labels:
+  - design
+  - discussion
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for ABI changes, handle ownership rules, cancellation
+        semantics, new dependencies, backend fallback policy or benchmark
+        methodology changes. Decisions and reasoning are recorded in the thread.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind of change
+      options:
+        - Public C ABI change
+        - Backend selection/fallback policy
+        - Handle lifetime, cancellation or ownership
+        - Thread model / wakeup / worker pool
+        - New platform backend
+        - Dependency or build system change
+        - Performance target or benchmark methodology
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Compatibility, platform and safety impact
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and trade-offs

@@ -1,0 +1,24 @@
+name: Documentation issue
+description: Report inaccurate, missing, or unclear documentation
+title: "[Docs] "
+labels:
+  - documentation
+  - triage
+body:
+  - type: input
+    id: page
+    attributes:
+      label: Page or section
+      description: Link the file and section, or quote the sentence.
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is wrong or missing?
+    validations:
+      required: true
+  - type: textarea
+    id: suggested
+    attributes:
+      label: Suggested correction

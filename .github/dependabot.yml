@@ -1,0 +1,21 @@
+version: 2
+
+# Keep the commit-SHA pins in .github/workflows current. A SHA pin with a version
+# comment lets Dependabot rewrite it in place; unpinned tags would be moved by an
+# upstream owner without review.
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:17"
+      timezone: UTC
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      actions-minor:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]

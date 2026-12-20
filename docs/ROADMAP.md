@@ -1,0 +1,149 @@
+# anio roadmap
+
+`anio` is the cross-platform asynchronous I/O runtime used by AnLang (the
+standard library wraps it as the `anio` module / `std.anio`). It is a standalone
+repository: AnLangCode only references the C ABI; the implementation lives here.
+
+Reference designs: libuv (event loop, cross-platform handles and tests) and
+Asio (proactor/executor composition, composed operations). `anio` does not copy
+their code; it keeps the public surface small and explicit and targets better
+measured performance on modern kernels.
+
+## Phase 0 — foundation (current)
+
+- Stable C ABI (`include/anio/anio.h`) with opaque handles, explicit error codes
+  and no C++ types in headers.
+- Internal C++20 implementation; one file per platform backend behind
+  `src/backend.hpp`.
+- Loop lifecycle, backend selection (`AUTO`, `epoll`, `io_uring`, `kqueue`,
+  `IOCP`), timers, stop/destroy, versioning.
+- CI on Linux, macOS and Windows; functional and portability tests.
+- Documentation, contribution gates and security policy matching the other
+  AnLang repositories.
+
+## Phase 1 — feature parity, not slower than libuv / Asio
+
+Goal: every capability AnLang's standard library needs is implemented on every
+supported platform, and every benchmark is **at least as fast as libuv and Asio**
+under identical conditions (no scenario > 5% slower after noise; geometric mean
+≥ 1.00×; regressions require a recorded justification).
+
+### Capabilities
+
+| Area | Phase 1 scope |
+| --- | --- |
+| Loop | `run`, `run_once`, `poll`, `stop`, thread-safe `wakeup`, idle/prepare/check hooks |
+| Timers | monotonic one-shot and repeating timers, millisecond and nanosecond resolution, cancel from callbacks |
+| TCP | listen, accept, connect, read/write, shutdown, half-close, dial by hostname (resolver integration) |
+| UDP | bind, sendto, recvfrom, multicast basics |
+| Pipes & Unix sockets | anonymous pipe, named pipe, Unix domain stream sockets (where the OS supports them) |
+| Async filesystem | open/read/write/close, stat, rename, unlink, mkdir; completes without blocking loop threads |
+| DNS | asynchronous host→address resolution through a bounded worker pool or platform API |
+| TLS hook | opaque transport callbacks so OpenSSL/mbedTLS can be driven without copying buffers |
+| Thread pool | bounded fallback for platforms/operations without native async completion |
+| Cancellation | cancel pending timers, read/write/connect/accept/fs requests; deterministic close semantics |
+| Handles | explicit ownership, close-while-pending rules, invalid-handle rejection, leak checks |
+
+### Platform backends
+
+- **Linux:** `epoll` + `eventfd`/`timerfd` baseline; `io_uring` selected when
+  available (`IORING_SETUP_COOP_TASKRUN`/`SINGLE_ISSUER` where supported), with
+  clean fallback to epoll when the kernel or sandbox rejects setup.
+- **macOS / BSD:** `kqueue` (`EVFILT_READ/WRITE/TIMER/USER/PROC/EXIT`) with a
+  batched `kevent` changelist.
+- **Windows:** IOCP with overlapped I/O (`AcceptEx`/`ConnectEx`/`DisconnectEx`,
+  `WSARecv`/`WSASend`, `ReadFileEx`/`WriteFileEx`) and a self-pipe style wakeup
+  using `PostQueuedCompletionStatus`.
+
+### Acceptance gates
+
+1. Functional matrix: loop, timer (one-shot/repeat/cancel), TCP echo, UDP echo,
+   Unix socket/pipe, file read/write, DNS, TLS-hook, cancellation, stress
+   (10k+ concurrent sockets/timers), cross-backend parity (epoll vs io_uring).
+2. Memory and concurrency: ASan/UBSan clean, TSan clean for wakeup/cancel,
+   leak check after loop destroy.
+3. Portability: Linux x86_64, Linux aarch64 (CI), macOS arm64/x86_64, Windows
+   x64 build and smoke tests; backend names and fallbacks asserted.
+4. Performance parity matrix against **libuv 1.5x** and **Asio 1.3x/standalone**
+   on the same machine, same compiler flags, same payload sizes:
+   - loop overhead / timer storm (100k timers)
+   - TCP echo throughput and p50/p99 latency (1, 64, 4k concurrent connections)
+   - pipelined request/response (standalone frame echo)
+   - file read/write 4 KiB / 64 KiB / 1 MiB
+   - DNS burst and thread-pool fallback
+   - RSS per 1k connections and per 1k timers
+5. Report format: `bench/results/<date>-<machine>.json` + table in
+   `docs/BENCHMARKS.md`, with kernel version, compiler, flags and noise (median
+   of repeated runs; no cherry-picking).
+
+## Phase 2 — outperform libuv and Asio by 30–50%
+
+Target: **throughput +30–50%** and/or **p50/p99 latency −30–50%** versus libuv
+and Asio on the same workload matrix, with at least three independent workload
+classes showing the gain and no class regressing below Phase 1 parity. Every
+optimization must be isolated behind a benchmark result and merged only if it
+keeps the functional/security gates green.
+
+### Linux / io_uring
+
+- Multishot accept, multishot recv, provided-buffer rings; avoid per-op syscalls.
+- `SQPOLL` where permitted (with explicit fallback), `SINGLE_ISSUER`, deferred
+  taskrun; registered files and registered buffers for filesystem and sockets.
+- Batch submission and completion harvesting; coalesce `io_uring_enter` calls.
+- `IOSQE_IO_LINK` chains for write→shutdown→close; `IOSQE_CQE_SKIP_SUCCESS`.
+- File operations directly through io_uring (no thread pool in the common path).
+- Adaptive polling (busy-poll window when latency-sensitive and permitted).
+
+### Windows / IOCP + WinAPI
+
+- `GetQueuedCompletionStatusEx` batch dequeue; one completion port per loop,
+  optional per-core ports with `FILE_SKIP_COMPLETION_PORT_ON_SUCCESS`.
+- Pre-posted `AcceptEx` pool with recycled sockets (`DisconnectEx` with
+  `TF_REUSE_SOCKET`); batched `WSARecv`/`WSASend` with pre-registered buffers.
+- `RIO` (Registered I/O) for small-message high-connection echo workloads,
+  with classic overlapped I/O fallback.
+- Coalesced wakeups via `PostQueuedCompletionStatus`; avoid per-op heap
+  allocation; I/O completion buffer slab per loop.
+
+### macOS / BSD / kqueue
+
+- Batched `kevent` registration/dequeue; `EVFILT_USER` wakeup; timer coalescing
+  through `EVFILT_TIMER`; optional dispatch integration without extra queues.
+- Zero-copy socket buffer handoff where available (`sendfile` for file→socket).
+
+### Architecture-level optimizations
+
+- Intrusive handles and slab allocators; zero heap allocation on the hot path
+  after warm-up; per-loop arenas.
+- Hierarchical timing wheel for timers; O(1) cancel.
+- Lock-free single-threaded loop core with explicit cross-thread wakeup queue.
+- Registered buffer pool and scatter/gather vectored I/O; resource recycling.
+- **SIMD (SSE2/AVX2 on x64, NEON on arm64):** buffer classification and
+  framing scans, small-buffer copy/fill, UTF-8 validation and newline/header
+  boundary search used by the AnLang stdlib adapters; batched checksum/hash
+  helpers. Each SIMD path has a scalar reference and a runtime feature check.
+- Profile-guided measurements before/after each change; reject changes that
+  trade latency for throughput unless the benchmark class explicitly targets it.
+
+### Phase 2 acceptance
+
+- Reproducible benchmark scripts in `bench/` build libuv and Asio with the same
+  compiler and run the same workloads against `anio`.
+- Published report in `docs/BENCHMARKS.md` with per-workload median and p99,
+  CPU usage and RSS, on Linux (io_uring and epoll) and Windows (IOCP), plus
+  macOS (kqueue) parity checks.
+- Target line: geometric mean throughput uplift ≥ +30% and at least one workload
+  ≥ +50%; or geometric mean latency reduction ≥ 30% with no regression in the
+  other dimension beyond noise. If a target is missed, the report says so with
+  the measured numbers — no claim without a result file.
+
+## AnLang integration
+
+1. `anio` publishes a versioned C ABI and shared/static binaries.
+2. AnLangCode runtime provider (`runtime/anl_anio_runtime.c`) links or `dlopen`s
+   `libanio` and implements the existing safe `async`/`net` handle contract.
+3. The standard library exposes it as `std.anio` (new module, safe AnLang
+   wrappers: no raw pointers, explicit fallbacks, bounded buffers) and keeps
+   `std.async` provider selection: `ANLANG_ASYNC_BACKEND=anio` selects it.
+4. The pure AnLang reference provider stays the fallback for platforms/builds
+   where `anio` is absent, so `make test` remains green without the native library.
