@@ -7,6 +7,14 @@ Entries are generated from conventional commit subjects.
 
 ## [Unreleased]
 
+### Changed
+
+- Rewrote the engine in AnLang: Linux epoll loop, binary-heap timers, ready
+  event buffer, wakeup handling and stop/free behavior now live in
+  `src/anio.anl`; the C++20 prototype is archived at `cpp-prototype`.
+- Added polling/event-iteration API (`poll`, `ready_count`, `ready_token`,
+  `ready_events`) and interpreter+native AnLang smoke tests.
+
 ### Added
 
 - Phase 0 foundation: MIT licence, C ABI (`include/anio/anio.h`), C++20 backend

@@ -20,8 +20,8 @@ not included. Note any companion AnLang/AnLangCode change and link it. -->
 
 ## Contract, platform and safety impact
 
-- Changed public ABI or headers:
-- Backend(s) affected (`epoll` / `io_uring` / `kqueue` / `IOCP` / core):
+- Changed public AnLang API or syscall boundary:
+- Backend/scope affected (`epoll` / `io_uring` / `kqueue` / `IOCP` / loop / timers):
 - Handle ownership, cancellation or close-while-pending semantics:
 - Buffer lifetime and bounds rules:
 - Platform coverage (tested locally / CI matrix / unverified):
@@ -29,7 +29,7 @@ not included. Note any companion AnLang/AnLangCode change and link it. -->
 
 Expected effects:
 
-- [ ] Pure internal change; ABI unchanged.
+- [ ] Pure internal change; public API unchanged.
 - [ ] Adds a native OS operation or thread-pool worker.
 - [ ] Changes handle lifetime, cancellation or wakeup semantics.
 - [ ] Documentation or tests only.

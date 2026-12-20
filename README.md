@@ -4,104 +4,107 @@
   <img src="docs/assets/anio-logo.svg" alt="anio" width="88">
 </p>
 
-**English** · [简体中文](README.zh-CN.md) · [AnLang](https://github.com/Antruly/AnLang) · [AnLangCode](https://github.com/Antruly/AnLangCode) · [Roadmap](docs/ROADMAP.md)
+**English** · [简体中文](README.zh-CN.md) · [AnLang](https://github.com/Antruly/AnLang) · [AnLangCode](https://github.com/Antruly/AnLangCode) · [Roadmap](docs/ROADMAP.md) · [AnLang design](docs/ANLANG.md)
 
 # anio: high-performance cross-platform asynchronous I/O for AnLang
 
-### One small C ABI. Native engines everywhere. Built with io_uring, IOCP and kqueue from the start.
+### Written in AnLang. One syscall boundary. Native engines everywhere.
 
 [![MIT license](https://img.shields.io/badge/license-MIT-f4c430?style=flat-square)](LICENSE)
 [![CI](https://github.com/Antruly/anio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Antruly/anio/actions/workflows/ci.yml)
-[![C++20](https://img.shields.io/badge/C%2B%2B-20-00599c?style=flat-square)](#requirements)
-[![Backends](https://img.shields.io/badge/backends-io__uring%20%C2%B7%20IOCP%20%C2%B7%20kqueue%20%C2%B7%20epoll-5c4ee5?style=flat-square)](docs/ROADMAP.md)
+[![Language](https://img.shields.io/badge/language-AnLang-5c4ee5?style=flat-square)](docs/ANLANG.md)
+[![Backends](https://img.shields.io/badge/backends-epoll%20now%20%C2%B7%20io__uring%20%C2%B7%20IOCP%20%C2%B7%20kqueue-1f6feb?style=flat-square)](docs/ROADMAP.md)
 [![Status](https://img.shields.io/badge/status-pre--alpha-orange?style=flat-square)](#status)
 
-[Overview](#overview) · [Roadmap](#roadmap) · [Architecture](#architecture) · [Build](#build) · [API](#api-preview) · [Benchmarks](#benchmarks) · [Contributing](#contributing)
+[Overview](#overview) · [Roadmap](#roadmap) · [Architecture](#architecture) · [Build and test](#build-and-test) · [API](#api) · [Benchmarks](#benchmarks) · [Contributing](#contributing)
 
 </div>
 
 > [!IMPORTANT]
-> `anio` is a standalone runtime repository. The AnLang standard library only
-> references it through a C ABI; the compiler and language live in
-> [Antruly/AnLangCode](https://github.com/Antruly/AnLangCode) and
-> [Antruly/AnLang](https://github.com/Antruly/AnLang).
+> `anio` is a standalone AnLang project. The AnLang standard library references
+> it directly; only the syscall-thin `std.os` wrappers live in the AnLang
+> standard library runtime. The earlier C++20 prototype is archived at the
+> `cpp-prototype` tag/branch and is not part of the main line.
 
 ---
 
-**anio** is the cross-platform asynchronous I/O engine for AnLang's `std.async`
-and `std.anio` modules. It is a small library with a plain C ABI and a C++20
-core, designed after the proven models of libuv and Asio and aimed at the
-performance characteristics of modern kernels: **io_uring** on Linux, **IOCP +
-WinAPI** on Windows, and **kqueue** on macOS/BSD, with epoll as the stable Linux
-baseline.
+**anio** is the cross-platform asynchronous I/O engine for AnLang's async
+standard library. The loop, timer wheel, handle table, dispatch and cancellation
+logic are written in **AnLang**. C is limited to syscall-thin `std.os` wrappers
+(`epoll_*`, `eventfd_*`, `close`, `fcntl`, `errno` on Linux) so the engine can
+be written, audited and evolved in AnLang itself.
 
-The AnLang standard library does not reimplement the engine in `.anl`. It wraps
-`anio`'s safe C ABI as `std.anio`, while keeping the existing pure-AnLang
-fallback provider so every platform builds and passes its tests even without
-the native library.
+The current main line implements the Linux epoll loop and timer heap in
+`src/anio.anl` with an AnLang smoke test that runs in both the interpreter and
+native builds. io_uring, kqueue and IOCP backends, sockets, filesystem and DNS
+are the next Phase 1 steps, all in AnLang.
 
 ## Status
 
-Phase 0: foundation. The repository contains the public C ABI, backend
-selection, loop interface and a build/test skeleton. Phase 1 (feature parity,
-not slower than libuv/Asio) and Phase 2 (+30–50% performance) are tracked in
-[docs/ROADMAP.md](docs/ROADMAP.md); measured results live in
-[docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+Phase 0: AnLang-native Linux epoll loop + timer heap working in interpreter and
+native modes. Phase 1 (feature parity, not slower than libuv/Asio) and Phase 2
+(+30–50% performance) are tracked in [docs/ROADMAP.md](docs/ROADMAP.md); measured
+results live in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). The AnLang boundary and
+API design are in [docs/ANLANG.md](docs/ANLANG.md).
 
 ## Roadmap in one table
 
 | Phase | Goal | Key work |
 |---|---|---|
-| **0** | Foundation | C ABI, internal backend interface, CI on Linux/macOS/Windows |
-| **1** | Feature parity, **not slower** than libuv & Asio | epoll/io_uring/kqueue/IOCP, timers, TCP/UDP/pipes/Unix sockets, async filesystem, DNS pool, TLS hooks, cancellation, stress and sanitizer gates, parity benchmark matrix |
-| **2** | **30–50% faster** than libuv & Asio | io_uring multishot/provided buffers/SQPOLL/registered files, IOCP `GetQueuedCompletionStatusEx`/AcceptEx pool/RIO, kqueue batching, slab/intrusive handles, timing wheel, SIMD scans/copies, measured on Linux and Windows |
+| **0** | AnLang foundation | `std.os` syscall primitives in AnLangCode; AnLang loop + timer heap; smoke tests interpreter/native; remove C++ engine |
+| **1** | Feature parity, **not slower** than libuv & Asio | io_uring/epoll/kqueue/IOCP in AnLang; TCP/UDP/pipes/Unix sockets; async filesystem; DNS pool; cancellation; stress and sanitizer gates; parity benchmark matrix |
+| **2** | **30–50% faster** than libuv & Asio | io_uring multishot/provided buffers/SQPOLL/registered files, IOCP `GetQueuedCompletionStatusEx`/AcceptEx pool/RIO, kqueue batching, timing wheel, slab/intrusive handles, SIMD scans/copies |
 
 Detailed phase acceptance criteria, workload matrix and reporting rules are in
 [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Architecture
 
-- Public boundary: `include/anio/anio.h` — opaque handles, C enums and status
-  codes only. The AnLang runtime links or `dlopen`s the shared library.
-- Internal core: C++20 behind `src/backend.hpp`; one file per backend
-  (`backend_epoll.cpp`, `backend_uring.cpp`, `backend_kqueue.cpp`,
-  `backend_iocp.cpp`).
-- Loop model: single-threaded loop, explicit cross-thread wakeup, backends own
-  native timers; unavailable backends return `nullptr` so `ANIO_BACKEND_AUTO`
-  falls back deterministically.
+- Engine: `src/anio.anl` (module `anio`) — loop state, min-heap timers, ready
+  events and wakeup handling in AnLang, stored in `bytes` buffers; no C/C++ loop
+  code.
+- Syscall boundary: `std.os` in [AnLangCode](https://github.com/Antruly/AnLangCode)
+  — `epoll_create/add/mod/del/wait`, ready token/events getters,
+  `eventfd_create/signal/drain`, `fd_close`, `fd_set_nonblock`, `errno`. These
+  wrappers stay thin; future platform wrappers (io_uring, kqueue, IOCP) join them
+  while the engine stays in AnLang.
+- API style: because AnLang does not yet have first-class closures, the initial
+  API is polling/event-iteration based (`poll` + `ready_token/ready_events`);
+  the standard library scheduler and coroutine layer build callbacks on top.
+- Reference designs: libuv (cross-platform handles and tests) and Asio
+  (proactor/lifetime discipline). No code is copied.
 
-Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the contract.
+Read [docs/ANLANG.md](docs/ANLANG.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-## Build
+## Build and test
 
-Requirements: CMake 3.20+, a C++20 compiler, and (on Linux) `liburing` only when
-building the io_uring backend. The current skeleton builds with no external
-dependencies.
+Requirements: a built AnLang toolchain (`anlangc`) from
+[Antruly/AnLangCode](https://github.com/Antruly/AnLangCode) containing the
+`std.os` primitives, plus Python 3 for the smoke harness.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-ctest --test-dir build --output-on-failure
+make test
+# or explicitly:
+ANLANG_ROOT=$HOME/AnLangCode python3 tests/anio_timer_smoke.py
 ```
 
-## API preview
+The test builds a program importing `src/anio.anl`, runs it with
+`anlangc run` (interpreter) and `anlangc build` (native), and checks one-shot,
+repeating, cancelled, ordered timers, timeout waits and stop/free behavior.
 
-```c
-#include <anio/anio.h>
+## API
 
-anio_loop_t *loop = anio_loop_create(ANIO_BACKEND_AUTO);
-const char *engine = anio_loop_backend_name(loop);
+```lisp
+(import "../src/anio.anl" (only loop_new loop_free loop_stop timer_start
+                              timer_stop timer_count poll
+                              ready_count ready_token ready_events))
 
-anio_handle_t *t = anio_timer_start(loop, 100, 0, on_timer, userdata);
-anio_loop_run(loop);
-
-anio_timer_stop(t);
-anio_loop_destroy(loop);
+(let loop (call loop_new))
+(let id (call timer_start loop (const u64 50) (const u64 0)))
+(let n (call poll loop (const i64 200)))   ; >= 1, ready_token(loop,0) == id
 ```
 
-The Phase 1 API adds TCP/UDP/pipe/Unix-socket handles, completion-based
-filesystem operations, DNS resolution, cancellation and TLS transport hooks.
-See [docs/API.md](docs/API.md).
+The full module contract is in [docs/API.md](docs/API.md).
 
 ## Benchmarks
 
@@ -119,24 +122,21 @@ result file and a reproducible command.
 
 ## AnLang integration
 
-- `anio` builds `libanio` with a versioned C ABI.
-- AnLangCode runtime wrapper (`runtime/anl_anio_runtime.c`) binds the ABI to the
-  existing safe handle contract.
-- `std.anio` (new pure-standard-library module) exposes safe wrappers; the
-  `async` provider can select `anio` via `ANLANG_ASYNC_BACKEND=anio` once the
-  Phase 1 parity gate is met. Until then the current provider remains default.
+- `anio` is imported by AnLang code as a normal module; the standard library
+  references it and wraps its polling loop in the coroutine scheduler.
+- Provider selection will be `ANLANG_ASYNC_BACKEND=anio` once the Phase 1
+  conformance and parity gates are met; the existing fallback keeps all
+  platforms green until then. Tracking issue: [Antruly/AnLang#19](https://github.com/Antruly/AnLang/issues/19).
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the development loop, conventional
-commits, evidence and the human-owner readiness model; scope decisions are in
-[GOVERNANCE.md](GOVERNANCE.md). Security reports go through the private process
-in [SECURITY.md](SECURITY.md). The repository gates mirror the AnLang projects:
-PR title, author readiness check, CI on Linux/macOS/Windows, issue templates and
-branch protection.
+See [CONTRIBUTING.md](CONTRIBUTING.md), [GOVERNANCE.md](GOVERNANCE.md) and
+[SECURITY.md](SECURITY.md). The repository gates mirror the AnLang projects:
+conventional PR title, human-owner author readiness, CI on Linux, issue
+templates and branch protection.
 
 ## License
 
 [MIT](LICENSE) © 2026 Antruly. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
-for planned optional dependencies (libuv/Asio are benchmark references only and
-are not distributed or linked by the library).
+for benchmark reference notices (libuv/Asio are not distributed or linked by
+the library).

@@ -9,7 +9,7 @@ Run from the repository root:
 
 Environment:
     ANLANG_ROOT  AnLang tree containing build/anlangc and anlang/lib
-                 (default: /home/zwy/AnLangCode-wt/std-os)
+                 (default: ~/AnLangCode, or a sibling AnLangCode checkout)
 """
 import os
 import subprocess
@@ -18,7 +18,14 @@ import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-ANLANG_ROOT = Path(os.environ.get("ANLANG_ROOT", "/home/zwy/AnLangCode-wt/std-os"))
+def _default_anlang_root():
+    for candidate in (Path.home() / "AnLangCode", REPO.parent / "AnLangCode"):
+        if (candidate / "build" / "anlangc").is_file():
+            return candidate
+    return Path.home() / "AnLangCode"
+
+
+ANLANG_ROOT = Path(os.environ.get("ANLANG_ROOT", str(_default_anlang_root())))
 ANLANG = ANLANG_ROOT / "build" / "anlangc"
 STDLIB = ANLANG_ROOT / "anlang" / "lib"
 ANIO = REPO / "src" / "anio.anl"

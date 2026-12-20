@@ -1,9 +1,10 @@
 # Contributing to anio
 
-anio is the cross-platform asynchronous I/O runtime for AnLang. It exposes a
-small C ABI and implements native engines per platform (Linux io_uring/epoll,
-Windows IOCP, macOS/BSD kqueue). Contributions are welcome: backend work,
-portable tests, benchmarks, API review and documentation.
+anio is the cross-platform asynchronous I/O runtime for AnLang, written in
+AnLang. Platform syscalls are reached through the syscall-thin `std.os`
+primitives in AnLangCode (Linux epoll/eventfd now; io_uring, IOCP and kqueue
+next). Contributions are welcome: backend work in AnLang, tests, benchmarks,
+API review and documentation.
 
 ## Scope
 
@@ -17,31 +18,29 @@ Good first contributions:
 
 Needs a design discussion issue first:
 
-- Public C ABI changes (types, function names, calling conventions, ownership).
+- Public AnLang API changes (function names, handle/token rules, events).
 - Backend selection or fallback semantics.
+- Any proposal to put engine logic in C/C++ instead of AnLang.
 - New external dependencies or build systems.
 - Thread model, cancellation or handle lifetime rules.
 - Performance claims or benchmark methodology changes.
 
 ## Development setup
 
-Requirements: CMake 3.20+, a C++20 compiler, and on Linux `liburing` only when
-building the io_uring backend. No database, network or external service is
-needed to build or run the base tests.
+Requirements: a built AnLang toolchain from
+[Antruly/AnLangCode](https://github.com/Antruly/AnLangCode) (with `std.os`)
+and Python 3 for the smoke harness. There is no C/C++ engine build.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-ctest --test-dir build --output-on-failure
+make test
+# or explicitly:
+ANLANG_ROOT=$HOME/AnLangCode python3 tests/anio_timer_smoke.py
 ```
 
-Before opening a PR run the build and tests on your platform, plus sanitizers
-when the change touches memory or concurrency:
-
-```sh
-cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined"
-cmake --build build-asan -j && ctest --test-dir build-asan --output-on-failure
-```
+The smoke test runs the module in both interpreter (`anlangc run`) and native
+(`anlangc build`) modes, so both backends must stay in parity. Run the AnLang
+toolchain's `make test`, `make os-test` and `make sync-test` when touching
+`std.os` wrappers in AnLangCode.
 
 ## Evidence rules
 
@@ -81,9 +80,9 @@ commits, PR descriptions, or docs.
   Allowed types: `feat`, `fix`, `docs`, `refactor`, `perf`, `test`, `build`,
   `ci`, `chore`, `revert`.
 - Keep changes focused: one topic per PR. Update docs with behaviour changes.
-- Platform-specific code is isolated under `#if defined(...)`; unsupported
-  backends must return `nullptr`/`ANIO_ERR_UNSUPPORTED`, never abort at build time.
-- Public C ABI changes require updating `docs/API.md` and ABI version notes.
+- Engine code is AnLang (`.anl`); C/C++ loop logic is not accepted. Platform
+  syscall wrappers live in AnLangCode `std.os` and stay syscall-thin.
+- Public API changes require updating `docs/API.md` and `docs/ANLANG.md`.
 
 ## Contribution licensing
 
