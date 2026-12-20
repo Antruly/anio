@@ -13,6 +13,10 @@ option(ANIO_BUILD_SHARED "Build shared library" ON)
 
 file(GLOB ANIO_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
 add_library(anio STATIC ${ANIO_SOURCES})
+if(WIN32)
+  # Keep the static archive distinct from the shared-library import library.
+  set_target_properties(anio PROPERTIES OUTPUT_NAME anio_static)
+endif()
 target_include_directories(anio PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
                                 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 if(MSVC)

@@ -8,17 +8,10 @@ on:
   pull_request_target:
     branches: [main, "release/*"]
     types: [opened, edited, synchronize, reopened, ready_for_review, converted_to_draft]
-  workflow_dispatch:
-    inputs:
-      pull_request_number:
-        description: Open PR to recheck
-        required: true
-        type: string
-
 permissions: {}
 
 concurrency:
-  group: pr-readiness-${{ github.event.pull_request.number || inputs.pull_request_number }}
+  group: pr-readiness-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -40,5 +33,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pull_request_number }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: python3 scripts/ci/pr_readiness.py
