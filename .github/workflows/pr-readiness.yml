@@ -1,17 +1,19 @@
 name: PR readiness
 
-# Runs from the default branch with a trusted script and never checks out or
-# executes code from the pull request. It reads the PR body through the API and
-# sets the readiness/human-owner commit status.
+# Runs on pull_request with a read-only token. It checks out the base revision
+# (never the pull request head), reads the PR body through the API, and fails
+# the job check when the human owner declaration is missing or incomplete.
+# Draft PRs pass until marked ready for review.
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [main, "release/*"]
     types: [opened, edited, synchronize, reopened, ready_for_review, converted_to_draft]
+
 permissions: {}
 
 concurrency:
-  group: pr-readiness-${{ github.event.pull_request.number || github.run_id }}
+  group: pr-readiness-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
@@ -19,16 +21,15 @@ jobs:
     name: Validate author declaration
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    permissions:
-      contents: read
-      pull-requests: read
-      statuses: write
     steps:
+      - name: Check out the base revision for the checker
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
       - name: Check the author readiness declaration
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          curl -fsSL "https://raw.githubusercontent.com/${REPOSITORY}/${{ github.event.repository.default_branch }}/scripts/ci/pr_readiness.py" -o /tmp/pr_readiness.py
-          python3 /tmp/pr_readiness.py
+        run: python3 scripts/ci/pr_readiness.py

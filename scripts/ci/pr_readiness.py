@@ -71,51 +71,27 @@ def main():
     if not number.isdigit():
         print(f"invalid PR number: {number}", file=sys.stderr)
         return 2
-    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
     api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
     try:
         pr = api_request("GET", f"{api}/repos/{repo}/pulls/{number}", token)
     except urllib.error.HTTPError as exc:
         print(f"failed to read PR #{number}: {exc}", file=sys.stderr)
         return 2
-    head_sha = pr["head"]["sha"]
-    doc_url = DOC_URL.format(server=server, repo=repo)
 
     if pr.get("draft") is True:
-        payload = {
-            "state": "success",
-            "context": CONTEXT,
-            "description": "Draft PR; the author readiness declaration is not required yet.",
-            "target_url": doc_url,
-        }
-        api_request("POST", f"{api}/repos/{repo}/statuses/{head_sha}", token, payload)
-        print("draft PR: readiness status left passing until ready for review")
+        print("draft PR: readiness declaration is not required until ready for review")
         return 0
 
     owner, failures = evaluate(pr.get("body"))
     if not failures:
-        payload = {
-            "state": "success",
-            "context": CONTEXT,
-            "description": f"Owned by {owner}; author readiness declared.",
-            "target_url": doc_url,
-        }
-        api_request("POST", f"{api}/repos/{repo}/statuses/{head_sha}", token, payload)
         print(f"author readiness declared by {owner}")
         return 0
 
-    description = failures[0][:140]
-    payload = {
-        "state": "failure",
-        "context": CONTEXT,
-        "description": description,
-        "target_url": doc_url,
-    }
-    api_request("POST", f"{api}/repos/{repo}/statuses/{head_sha}", token, payload)
     print("The author readiness declaration is incomplete:")
     for failure in failures:
         print(f"- {failure}")
-    print(f"See {doc_url}")
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+    print(f"See {server}/{repo}/blob/main/CONTRIBUTING.md#pull-request-ownership-and-readiness")
     return 1
 
 
