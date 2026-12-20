@@ -2,6 +2,7 @@
 
 #include "backend.hpp"
 
+#include <atomic>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -9,7 +10,7 @@
 
 struct anio_loop {
   std::unique_ptr<anio::Backend> backend;
-  bool stopped = false;
+  std::atomic<bool> stopped{false};
 };
 
 struct anio_handle {
@@ -61,7 +62,7 @@ anio_loop_t *anio_loop_create(anio_backend_t backend) {
   auto *loop = new (std::nothrow) anio_loop();
   if (!loop) return nullptr;
   loop->backend = std::move(impl);
-  loop->stopped = false;
+  loop->stopped.store(false);
   return loop;
 }
 
@@ -82,8 +83,8 @@ int anio_loop_poll(anio_loop_t *loop, int timeout_ms) {
 
 int anio_loop_run(anio_loop_t *loop) {
   if (!loop || !loop->backend) return ANIO_ERR_INVALID_ARG;
-  loop->stopped = false;
-  while (!loop->stopped && loop->backend->active_count() > 0) {
+  loop->stopped.store(false);
+  while (!loop->stopped.load() && loop->backend->active_count() > 0) {
     int rc = loop->backend->poll(-1);
     if (rc < 0) return rc;
   }
@@ -92,7 +93,7 @@ int anio_loop_run(anio_loop_t *loop) {
 
 void anio_loop_stop(anio_loop_t *loop) {
   if (!loop) return;
-  loop->stopped = true;
+  loop->stopped.store(true);
   if (loop->backend) loop->backend->stop();
 }
 
