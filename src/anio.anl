@@ -1,8 +1,9 @@
 (anl 1
   (module anio)
 
-  (import "std/os.anl" (only epoll_create epoll_add epoll_wait epoll_event_token
-                              epoll_event_events eventfd_create eventfd_signal
+  (import "std/os.anl" (only epoll_create epoll_add epoll_del epoll_wait
+                              epoll_event_token epoll_event_events
+                              eventfd_create eventfd_signal
                               eventfd_drain fd_close fd_set_nonblock read_event))
   (import "std/time.anl" (only monotonic_ns))
 
@@ -573,6 +574,36 @@
     (let base (add (mul index (const u64 16)) (const u64 8)))
     (let bits (bytes.load_u64_le ready base (const u64 0)))
     (return (cast wrap u32 bits)))
+
+  (fn add_fd
+    (doc "register fd with event mask (1 read, 2 write) and nonzero token; false on failure")
+    (params (loop i64) (fd i64) (events u32) (token u64)) (ret bool) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const bool false)))
+      (do))
+    (if (lt fd (const i64 0))
+      (do (return (const bool false)))
+      (do))
+    (if (eq token (const u64 0))
+      (do (return (const bool false)))
+      (do))
+    (if (eq events (const u32 0))
+      (do (return (const bool false)))
+      (do))
+    (let epfd (cast wrap i64 (call load_field loop (const u64 0))))
+    (return (call epoll_add epfd fd events token)))
+
+  (fn remove_fd
+    (doc "unregister fd from the loop; false on invalid loop/fd or epoll error")
+    (params (loop i64) (fd i64)) (ret bool) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const bool false)))
+      (do))
+    (if (lt fd (const i64 0))
+      (do (return (const bool false)))
+      (do))
+    (let epfd (cast wrap i64 (call load_field loop (const u64 0))))
+    (return (call epoll_del epfd fd)))
 
   (fn event_read
     (doc "readable event bit")

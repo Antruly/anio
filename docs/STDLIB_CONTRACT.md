@@ -115,7 +115,9 @@ Required semantics for the op model:
 
 ## 6. Platform order
 
-1. Linux `epoll` (implemented in AnLang in this repository)
+1. Linux `epoll` (implemented in AnLang in this repository, with generic
+   `add_fd`/`remove_fd` registration and raw non-blocking IPv4 TCP helpers in
+   `src/anio_tcp.anl`; cancellation/handle layer still pending)
 2. Linux `io_uring` (primitives in progress in AnLangCode `std.os`; backend here)
 3. `kqueue` for macOS/BSD (optional early; same public API)
 4. Windows `IOCP`/Winsock: depends on AnLangCode gaining a Windows runtime and

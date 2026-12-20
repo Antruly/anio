@@ -1,0 +1,93 @@
+(anl 1
+  (module anio.tcp)
+
+  (import "std/os.anl" (only (socket_stream os_socket_stream)
+                             (local_port os_local_port)
+                             (accept os_accept)
+                             (send os_send)
+                             (recv os_recv)
+                             (errno os_errno)
+                             af_inet set_reuseaddr bind_v4 listen connect_v4
+                             shutdown fd_close shut_write))
+  (import "std/errno.anl" (only einprogress))
+
+  ; Raw non-blocking TCP stream helpers. The caller owns the i64 socket fds
+  ; and drives them through the anio loop (add_fd/remove_fd/poll).
+
+  (fn socket_v4
+    (doc "create a non-blocking IPv4 TCP stream socket; returns fd or -1")
+    (params) (ret i64) (effects io alloc)
+    (return (call os_socket_stream (call af_inet))))
+
+  (fn listen_v4
+    (doc "create and bind an IPv4 TCP listener; returns fd or -1 (closes fd on failure)")
+    (params (ip string) (port u32) (backlog u32)) (ret i64) (effects io alloc)
+    (let fd (call socket_v4))
+    (if (lt fd (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (if (not (call set_reuseaddr fd))
+      (do
+        (let closed1 (call fd_close fd))
+        (return (const i64 -1)))
+      (do))
+    (if (not (call bind_v4 fd ip port))
+      (do
+        (let closed2 (call fd_close fd))
+        (return (const i64 -1)))
+      (do))
+    (if (not (call listen fd backlog))
+      (do
+        (let closed3 (call fd_close fd))
+        (return (const i64 -1)))
+      (do))
+    (return fd))
+
+  (fn local_port
+    (doc "local IPv4 port in host byte order; -1 on error")
+    (params (fd i64)) (ret i64) (effects io alloc)
+    (return (call os_local_port fd)))
+
+  (fn accept
+    (doc "accept one non-blocking connection; returns new fd or -1 (errno EAGAIN when none)")
+    (params (fd i64)) (ret i64) (effects io alloc)
+    (return (call os_accept fd)))
+
+  (fn connect_start
+    (doc "start a non-blocking IPv4 connect; true when connected or in progress")
+    (params (fd i64) (ip string) (port u32)) (ret bool) (effects io alloc)
+    (let r (call connect_v4 fd ip port))
+    (if (eq r (const i64 0))
+      (do (return (const bool true)))
+      (do))
+    (if (and (eq r (const i64 -1))
+             (eq (call os_errno) (call einprogress)))
+      (do (return (const bool true)))
+      (do))
+    (return (const bool false)))
+
+  (fn send
+    (doc "send all bytes with MSG_NOSIGNAL; returns bytes sent or -1")
+    (params (fd i64) (data string)) (ret i64) (effects io alloc)
+    (return (call os_send fd data)))
+
+  (fn recv
+    (doc "single recv up to max_len bytes; empty string on EOF/EAGAIN/error (errno preserved)")
+    (params (fd i64) (max_len u64)) (ret string) (effects io alloc)
+    (return (call os_recv fd max_len)))
+
+  (fn shutdown_write
+    (doc "half-close the write side of the stream; true on success")
+    (params (fd i64)) (ret bool) (effects io alloc)
+    (return (call shutdown fd (call shut_write))))
+
+  (fn close
+    (doc "close a socket fd")
+    (params (fd i64)) (ret unit) (effects io alloc)
+    (let closed (call fd_close fd))
+    (return (const unit)))
+
+  (fn last_errno
+    (doc "current thread errno value after a socket helper call")
+    (params) (ret i64) (effects io alloc)
+    (return (call os_errno))))

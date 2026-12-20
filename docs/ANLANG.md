@@ -47,9 +47,19 @@ Module `anio` (source `src/anio.anl`):
 | `ready_count(loop i64) -> i64` | Number of events available from the last `poll`. |
 | `ready_token(loop i64, index u64) -> u64` | Event token: timer id for timer events, user token for I/O. |
 | `ready_events(loop i64, index u64) -> u32` | Bitmask: 1 read, 2 write, 4 error/hangup, 8 timer. |
+| `add_fd(loop i64, fd i64, events u32, token u64) -> bool` | Register a raw fd with mask 1 read / 2 write and a nonzero token. |
+| `remove_fd(loop i64, fd i64) -> bool` | Unregister a raw fd from the loop. |
 | `event_read/write/error/timer() -> u32` | Constants 1/2/4/8. |
 
-Reserved token `0` is internal to the wakeup eventfd and is never reported.
+Reserved token `0` is internal to the wakeup eventfd and is never reported;
+`add_fd` rejects it.
+
+Module `anio.tcp` (source `src/anio_tcp.anl`): raw non-blocking IPv4 TCP
+helpers returning plain `i64` fds (`socket_v4`, `listen_v4`, `local_port`,
+`accept`, `connect_start`, `send`, `recv`, `shutdown_write`, `close`,
+`last_errno`). The caller owns the fds and registers them with `add_fd`
+/`remove_fd`; no fd is embedded in a loop handle. See `docs/API.md` for the
+full table.
 
 Timers are stored in a binary min-heap in an AnLang `bytes` buffer; the loop
 state and ready-event buffer are also AnLang `bytes` buffers. One `poll` call
@@ -58,9 +68,11 @@ wakeup event), so a single `poll` never needs to allocate.
 
 ## Verification path
 
-1. `anio` pure-AnLang epoll/timer module in this repository; Python smoke test
-   compiles the test with `anlangc` (interpreter and native) and checks
-   one-shot, repeating self-cancel, stop-before-fire, ordering, and timeout.
+1. `anio` pure-AnLang epoll/timer module in this repository; Python smoke tests
+   compile the tests with `anlangc` (interpreter and native) and check
+   one-shot, repeating self-cancel, stop-before-fire, ordering, timeout, and
+   the TCP loopback path through `add_fd`/`remove_fd`, connect/accept, and
+   send/recv on raw `anio.tcp` fds (`make test`, `make tcp-test`).
 2. Standard library integration: provider/conformance tests replacing the
    current `std.async` runtime path; keep the existing fallback semantics green.
 3. Ports: add `std.os` wrappers for io_uring, kqueue and IOCP and implement the
