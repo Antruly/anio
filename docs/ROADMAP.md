@@ -145,6 +145,8 @@ keeps the functional/security gates green.
 
 ## AnLang integration
 
+See [STDLIB_CONTRACT.md](STDLIB_CONTRACT.md) for the agreed boundary: anio owns async transport/engine (op ids, completion queue, polling, callbacks, cancellation, timers); coroutines and synchronous I/O stay in the standard library; `std.anio` is a thin vendored adapter over anio with acyclicity `std.os <- anio <- std.anio`.
+
 1. `anio` is imported by the AnLang standard library as `.anl` modules; no C
    ABI or shared-library boundary is required for AnLang callers.
 2. AnLangCode `std.os` provides syscall-thin platform wrappers (epoll/eventfd
@@ -155,3 +157,5 @@ keeps the functional/security gates green.
    it once Phase 1 conformance and parity pass.
 4. The existing fallback provider stays default for platforms where an `anio`
    backend is absent, so `make test` remains green everywhere.
+5. Before vendoring, publish `docs/STABLE_API.md` listing the public functions,
+   types, error codes and semantics `std.anio` depends on, plus versioning rules.
