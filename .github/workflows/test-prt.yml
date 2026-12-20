@@ -1,0 +1,10 @@
+name: Test PRT
+on:
+  pull_request_target:
+    branches: [main]
+permissions: {}
+jobs:
+  hi:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo hello
