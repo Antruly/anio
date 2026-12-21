@@ -2,10 +2,12 @@
 
 Normative stable surface and versioning rules: [STABLE_API.md](STABLE_API.md).
 Operation-model design (states, ids, deadlines, completions, bounds):
-[OP_MODEL.md](OP_MODEL.md). TCP operation helpers on the op model:
-[OP_TCP.md](OP_TCP.md). Async DNS wire/query helpers live in module `anio.dns`
-(`src/anio_dns.anl`, see the section below). The asynchronous TLS transport
-over `std.tls` stepwise handles lives in module `anio.tls`
+[OP_MODEL.md](OP_MODEL.md); async file operations on that model are described in
+its file-operation section and implemented in `src/anio_file.anl`
+(module `anio.file`, see the section below). TCP operation helpers on the op
+model: [OP_TCP.md](OP_TCP.md). Async DNS wire/query helpers live in module
+`anio.dns` (`src/anio_dns.anl`, see the section below). The asynchronous TLS
+transport over `std.tls` stepwise handles lives in module `anio.tls`
 (`src/anio_tls.anl`, see the section below). The Linux io_uring provider facade
 lives in module `anio.uring` (`src/anio_uring.anl`, see the section below).
 
@@ -230,6 +232,68 @@ All functions have effects `io alloc`, except the pure kind accessors.
 | `kind_accept() -> u32` | Kind `4098`. |
 | `kind_recv() -> u32` | Kind `4099`. |
 | `kind_send() -> u32` | Kind `4100`. |
+
+## Module `anio.file` (source `src/anio_file.anl`)
+
+Asynchronous file operations on the `anio` op model. A pool bound to one loop
+runs blocking file work on bounded `std.thread` workers coordinated by
+`std.sync` mutexes and a `bytes`-backed job table; worker threads finish by
+signaling `loop_wake(loop)`. Each `submit_*` returns a stable positive op id
+from `op_begin` (kinds `8193..8199`) and completes through the loop completion
+queue when `harvest(loop, pool)` or `poll(loop, pool, timeout_ms)` transfers the
+finished job with `op_finish`. The loop thread must call these functions; worker
+threads never mutate loop state. `poll(loop, pool, timeout_ms)` runs
+`anio.poll(loop, timeout_ms)` and then harvests; callers can also drive
+`anio.poll` directly and call `harvest` after each iteration.
+
+Pool/worker functions have effects `io alloc task` (pool, submit, harvest, poll,
+cancel, free/shutdown); accessors `pool_valid`/`pool_loop`/`pool_active_workers`/
+`pool_live_jobs` have `alloc task`; the constant accessors `max_bytes` and
+`kind_*` are pure `(effects)`; `op_data` has `io alloc`.
+
+| Function | Description |
+| --- | --- |
+| `pool_new(loop i64, max_workers u32, queue_cap u32) -> i64` | Create a worker pool bound to a live loop. `max_workers 0` defaults to 2 (1..16); `queue_cap 0` defaults to 64 (1..1024). Returns a positive atomic-backed pool handle or `0` on invalid/freed loop, out-of-range parameters or allocation failure (`loop_backend == 0`). Submissions on a stopped loop return `-1` via `op_begin`. |
+| `pool_valid(pool i64) -> bool` | True while `pool` is a live pool handle. |
+| `pool_loop(pool i64) -> i64` | Loop bound to `pool`, or `0` for invalid/freed pools. |
+| `pool_shutdown(pool i64) -> bool` | Stop accepting submissions, mark queued jobs to finish on the next harvest with `ECANCELED` (error `125`), let running jobs finish, and join all workers. Idempotent; `false` for invalid/freed pools. Harvest afterwards to complete the loop ops. |
+| `pool_free(pool i64) -> bool` | Shut down the pool, release worker threads, job payloads and any unharvested read result buffers, and free pool state/mutex/atomic handle. Stale handles are rejected afterwards. `false` for invalid/freed pools. |
+| `pool_poll(pool i64) -> bool` | Non-blocking pump: reap finished workers and start queued jobs; `true` while the pool handle is valid. |
+| `pool_active_workers(pool i64) -> u64` | Live worker thread count (`0` for invalid/freed pools). |
+| `pool_live_jobs(pool i64) -> u64` | Queued/running/unharvested job count (`0` for invalid/freed pools). |
+| `submit_open(loop, pool, path string, mode string, token u64, deadline_ms) -> i64` | Async open with mode `r`/`rb`, `w`/`wb` (create/truncate) or `a`/`ab` (create/append). Completion result = fd (`>0`) or `-1`, error `0` or errno. |
+| `submit_read(loop, pool, fd i64, buf i64, buf_off u64, max_len u64, token u64, deadline_ms) -> i64` | Async read from `fd` into caller-owned `bytes` handle `buf[buf_off..buf_off+max_len)` (logical length unchanged); loops chunks up to `max_len` or EOF. Completion result = bytes read (`0` EOF) or `-1`, error `0` or errno (`EINVAL` for invalid handle/range before submission, `EBADF` for bad fd from worker). |
+| `submit_write(loop, pool, fd i64, data string, token u64, deadline_ms) -> i64` | Async write of all copied `data` to `fd`. Completion result = bytes written (data length) or `-1`, error `0` or errno (`EBADF` for bad fd, `EFBIG` above 64 MiB). |
+| `submit_close(loop, pool, fd i64, token u64, deadline_ms) -> i64` | Async close of `fd`. Completion result = `0` or `-1`, error `0` or errno (`EBADF`). |
+| `submit_read_file(loop, pool, path string, token u64, deadline_ms) -> i64` | Async whole-file read (chunked 1 MiB, binary-safe, at most `max_bytes()` = 64 MiB). Completion result = owned `bytes` handle (`>0`; read length via `bytes.len`, free with `bytes.free` after inspection) or `-1`, error `0` or errno (`ENOENT`/`EACCES`/`EISDIR`/`EFBIG`/...). |
+| `submit_write_file(loop, pool, path string, data string, token u64, deadline_ms) -> i64` | Async create/truncate write of all `data` to `path` (at most 64 MiB). Completion result = bytes written or `-1`, error `0` or errno. |
+| `submit_append_file(loop, pool, path string, data string, token u64, deadline_ms) -> i64` | Async create/append write of all `data` to `path` (at most 64 MiB). Completion result = bytes written or `-1`, error `0` or errno. |
+| `submit_append(...)` | Alias of `submit_append_file`. |
+| `cancel(loop, pool, op i64) -> bool` | Cancel a pending file op: `op_cancel(loop, op)` (no completion appended) and remove/discard the pool job (queued payload freed, running job result discarded on finish, finished job result freed). `true` if the op was pending; `false` otherwise. Direct `anio.op_cancel` is also honored: harvest discards and frees the late worker result. |
+| `harvest(loop, pool) -> u64` | Move finished worker jobs into the loop completion queue (`op_finish`) and return the number delivered. Cancelled/timed-out results are freed and dropped; a full 4096-record completion queue defers delivery to the next harvest. |
+| `poll(loop, pool, timeout_ms i64) -> i64` | Run `anio.poll(loop, timeout_ms)` then harvest finished file jobs; returns the `anio.poll` ready-event count (`-1` on syscall error). Deadline expiry and op ids/tokens are handled by the underlying loop poll. |
+| `op_data(loop, op i64) -> string` | Copy of the result bytes of a completed `submit_read_file` op (owned string); empty for other/pending/error/cancelled/unknown ops. Does not free the result handle; free the `op_result` handle with `bytes.free` once. |
+| `max_bytes() -> u64` | Maximum bytes for one whole-file read/write/append operation (`67108864`, 64 MiB). |
+| `kind_open/kind_read/kind_write/kind_append/kind_close/kind_read_file/kind_write_file() -> u32` | Operation kind constants `8193..8199`. |
+
+Semantics and limits: validation errors (empty/NUL path `EINVAL`, path > 4096
+`ENAMETOOLONG`, invalid mode `EINVAL`, oversized data `EFBIG`, invalid read
+buffer/range `EINVAL`) complete the returned op immediately with result `-1`
+and the associated error; submission refusals (invalid/freed pool, loop
+mismatch/stopped loop, invalid deadline, pool shutdown, bounded queue/job table
+full) return `-1` without creating a live op. Successful completions store the
+result in the loop op record and completion queue; failures store result `-1`
+and the positive POSIX errno (`ENOENT=2`, `EACCES=13`, `EISDIR=21`, `EINVAL=22`,
+`EFBIG=27`, `EBADF=9`, `ENAMETOOLONG=36`; queued jobs cancelled by
+`pool_shutdown` complete with `ECANCELED=125`). Deadline expiry is reported by
+`anio.poll` as result `0`, error `err_timeout()` (`110`); a late worker result
+is discarded and freed at harvest. `pool_shutdown`/`pool_free` do not touch
+loop ops; harvest/drain completions before freeing a loop. `pool_free` releases
+remaining unharvested result handles. The pool is single-loop; cross-loop
+submission/harvest is rejected. `std.thread.spawn` in the AnLangCode
+interpreter executes workers synchronously at this snapshot (so blocking file
+calls in workers block interpreter runs); native builds run true worker
+threads. The module does not implement stat/rename/unlink/mkdir yet.
 
 ## Module `anio.worker` (source `src/anio_worker.anl`)
 
@@ -578,7 +642,11 @@ uses `pipe`, `pipe_write`, `read_into` and `write_from`. TCP helpers also use
 `recv_into`, `shutdown`. `recv_into`/`send_from`/`accept`/`socket_error` are
 used by `anio`'s event-driven op dispatch for `anio.op_tcp`; `anio.tls`
 reuses `recv_into`/`send_from` for non-blocking TLS ciphertext/plaintext I/O
-and `std.tls` stepwise handles for the TLS protocol/records.
+and `std.tls` stepwise handles for the TLS protocol/records. `anio.file` uses
+`file_open_read`, `file_open_write`, `file_open_append`, `read_into`,
+`write_from`, `fd_close`, `errno`, plus AnLangCode `std.thread`
+(`spawn_io_alloc`/`join`), `std.sync` (`mutex_*`, `atomic_*`) and
+`std.time.sleep_ms`.
 UDP helpers use `socket_dgram`, `set_reuseaddr`, `bind_v4`, `local_port`,
 `connect_v4`, `send`, `recv`, `errno`, and `fd_close`. DNS helpers reuse the
 connected UDP/socket primitives (with `recv_into` in the loop action dispatch)
@@ -636,9 +704,11 @@ cherry-picked. `anio.udp` and `anio.dns` have no new API in this change.
 - TCP shutdown/close and higher-level handles on top of the `anio.op_tcp`
   helpers (connect/accept/recv/send with op ids and deadlines are implemented).
 - UDP unconnected `sendto`/`recvfrom` with source addresses (connected UDP is
-  in `anio.udp`), Unix sockets, async filesystem operations. Async DNS is
-  implemented in `anio.dns` (above) with an IPv4 connected-UDP transport and
-  optional resolv.conf loading.
+  in `anio.udp`), Unix sockets, remaining async filesystem operations
+  (`stat`/`rename`/`unlink`/`mkdir`; async open/read/write/append/close and
+  whole-file helpers are in `anio.file`). Async DNS is implemented in
+  `anio.dns` (above) with an IPv4 connected-UDP transport and optional
+  resolv.conf loading.
 - TLS transport over `std.tls` stepwise handles is implemented in `anio.tls`
   (`src/anio_tls.anl`, op action 6) for Linux epoll with handshake, session
   ticket resumption, record read/write, partial writes/EAGAIN, deadlines,

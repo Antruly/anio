@@ -205,6 +205,19 @@ Entries are generated from conventional commit subjects.
   non-loop `bytes` handles and tagged forgeries), op-slot growth/reuse,
   timer-heap capacity reuse and pending-resource cleanup, run on interpreter
   and native backends plus a native AddressSanitizer/LeakSanitizer pass.
+- Async file I/O module `anio.file` in `src/anio_file.anl`: bounded
+  `std.thread`/`std.sync` worker pool bound to a loop, submit/completion
+  helpers for open/read/write/append/close and whole-file read/write/append
+  (`pool_new`/`pool_free`/`pool_shutdown`, `submit_open`/`submit_read`/
+  `submit_write`/`submit_close`, `submit_read_file`/`submit_write_file`/
+  `submit_append_file`/`submit_append`), stable op ids and kinds
+  `8193..8199` with result/error conventions (`ENOENT`/`EACCES`/`EISDIR`/
+  `EINVAL`/`EBADF`/`EFBIG`), cancellation (`cancel`/`op_cancel` with late
+  result discard), deadline expiry through `anio.poll`, completion harvesting
+  (`harvest`/`poll`), bounded queues and 64 MiB whole-file cap, and leak-free
+  pool lifecycle; `make file-test` (`tests/anio_file_smoke.py`, interpreter +
+  native + ASan plus native FIFO deadline/cancel scenarios) and docs/API,
+  STABLE_API and OP_MODEL updates.
 - Windows IOCP backend slice in `src/anio.anl`: completion port lifecycle,
   per-fd association/registration (`add_fd`/`remove_fd` completion key = fd),
   `PostQueuedCompletionStatus` wakeup (`loop_wake`/`loop_stop` key 0),

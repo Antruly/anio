@@ -1,0 +1,1677 @@
+(anl 1
+  (module anio.file)
+
+  (import "anio.anl"
+    (only loop_backend loop_wake (poll anio_poll) op_begin op_finish op_cancel
+          op_state op_kind op_result op_error))
+  (import "std/os.anl"
+    (only (errno os_errno)
+          file_open_read file_open_write file_open_append
+          fd_close seek read_into write_from))
+  (import "std/errno.anl"
+    (only eagain ebadf eio einval efbig enomem eacces eisdir
+          enametoolong enoent ecanceled))
+  (import "std/sync.anl"
+    (only (order_acquire sync_order_acquire)
+          (order_release sync_order_release)
+          (atomic_new_u64 sync_atomic_new_u64)
+          (atomic_load_u64 sync_atomic_load_u64)
+          (atomic_store_u64 sync_atomic_store_u64)
+          (atomic_free sync_atomic_free)
+          (mutex_new sync_mutex_new)
+          (mutex_lock sync_mutex_lock)
+          (mutex_unlock sync_mutex_unlock)
+          (mutex_free sync_mutex_free)))
+  (import "std/thread.anl"
+    (only (spawn_io_alloc thread_spawn_io_alloc)
+          (join thread_join)))
+  (import "std/time.anl" (only monotonic_ns sleep_ms))
+
+  ; Asynchronous file I/O on the anio operation model.
+  ;
+  ; A bounded worker pool (std.thread workers + a std.sync mutex protected
+  ; bytes-backed job table) executes blocking file operations off the loop
+  ; thread. Every submit_* function begins a stable anio operation id (see
+  ; OP_MODEL.md); completions are harvested back into the loop completion queue
+  ; by harvest()/poll() (op_finish) with result/error and deadline/cancel
+  ; semantics shared with the rest of anio.
+  ;
+  ; Pool state layout (bytes buffer, little-endian u64 fields, 256-byte header):
+  ;   0 magic            8 version          16 mutex handle    24 max_workers
+  ;  32 queue_cap       40 queue_head       48 queue_len       56 active_workers
+  ;  64 job_cap         72 live_jobs        80 shutdown        88 tag
+  ;  96 worker_slot_off 104 queue_off       112 job_off        120 total_size
+  ;  128 loop handle    136..248 reserved
+  ; Worker slot (32 bytes): state(0 free,1 starting,2 running), done,
+  ;   thread handle, bytes context handle (st handle + slot index).
+  ; Queue ring (queue_cap * 8 bytes): job slot indices.
+  ; Job slot (160 bytes): state(0 free,1 queued,2 running,3 finished),
+  ;   generation/reserved, op_id, job_kind, fd, payload bytes handle,
+  ;   path_len, data_len, arg0, arg1, arg2, result, error, cancel_req,
+  ;   reserved.
+  ;
+  ; Operation kinds are 8193..8199 and are exposed as pure accessors.
+  ; Result conventions:
+  ;   open: result = fd > 0, error 0; on failure result -1, error errno.
+  ;   read (into caller bytes buffer): result = bytes read >= 0, error 0;
+  ;     on failure result -1, error errno.
+  ;   write: result = bytes written > 0 (data length), error 0; failure
+  ;     result -1, error errno.
+  ;   append/write_file: result = bytes written (data length), error 0;
+  ;     failure result -1, error errno.
+  ;   close: result = 0, error 0; failure result -1, error errno.
+  ;   read_file: result = owned bytes handle > 0 (free with bytes.free after
+  ;     inspection, or via op_data), error 0; failure result -1, error errno.
+  ; Deadline expiry is reported by anio.poll with result 0, error 110
+  ; (anio.err_timeout); a late worker result is discarded on harvest.
+
+  (fn magic
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 4773886041544317769)))
+
+  (fn version
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 1)))
+
+  (fn header_len
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 256)))
+
+  (fn worker_slot_size
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 32)))
+
+  (fn job_slot_size
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 160)))
+
+  (fn max_workers_cap
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 16)))
+
+  (fn max_queue_cap
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 1024)))
+
+  (fn max_bytes
+    (doc "maximum bytes read/written by one whole-file operation (64 MiB)")
+    (params) (ret u64) (effects)
+    (return (const u64 67108864)))
+
+  (fn read_chunk
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 1048576)))
+
+  (fn kind_open
+    (doc "operation kind value used by submit_open (8193)")
+    (params) (ret u32) (effects)
+    (return (const u32 8193)))
+
+  (fn kind_read
+    (doc "operation kind value used by submit_read (8194)")
+    (params) (ret u32) (effects)
+    (return (const u32 8194)))
+
+  (fn kind_write
+    (doc "operation kind value used by submit_write (8195)")
+    (params) (ret u32) (effects)
+    (return (const u32 8195)))
+
+  (fn kind_append
+    (doc "operation kind value used by submit_append/submit_append_file (8196)")
+    (params) (ret u32) (effects)
+    (return (const u32 8196)))
+
+  (fn kind_close
+    (doc "operation kind value used by submit_close (8197)")
+    (params) (ret u32) (effects)
+    (return (const u32 8197)))
+
+  (fn kind_read_file
+    (doc "operation kind value used by submit_read_file (8198)")
+    (params) (ret u32) (effects)
+    (return (const u32 8198)))
+
+  (fn kind_write_file
+    (doc "operation kind value used by submit_write_file (8199)")
+    (params) (ret u32) (effects)
+    (return (const u32 8199)))
+
+  ; Internal job codes.
+  (fn j_open (private) (params) (ret u64) (effects) (return (const u64 1)))
+  (fn j_read (private) (params) (ret u64) (effects) (return (const u64 2)))
+  (fn j_write (private) (params) (ret u64) (effects) (return (const u64 3)))
+  (fn j_close (private) (params) (ret u64) (effects) (return (const u64 4)))
+  (fn j_read_file (private) (params) (ret u64) (effects) (return (const u64 5)))
+  (fn j_write_file (private) (params) (ret u64) (effects) (return (const u64 6)))
+  (fn j_append (private) (params) (ret u64) (effects) (return (const u64 7)))
+
+  (fn get
+    (private)
+    (params (st i64) (off u64)) (ret u64) (effects alloc)
+    (return (bytes.load_u64_le st off (const u64 0))))
+
+  (fn put
+    (private)
+    (params (st i64) (off u64) (value u64)) (ret unit) (effects alloc)
+    (let ok (bytes.store_u64_le st off value))
+    (return (const unit)))
+
+  (fn unlock
+    (private)
+    (params (m i64)) (ret bool) (effects task)
+    (return (call sync_mutex_unlock m)))
+
+  (fn last_errno_or
+    (private)
+    (params (fallback i64)) (ret i64) (effects io)
+    (let e (call os_errno))
+    (if (gt e (const i64 0))
+      (do (return e))
+      (do))
+    (return fallback))
+
+  (fn path_error
+    (private)
+    (params (p string)) (ret i64) (effects alloc)
+    (let n (str.len p))
+    (if (eq n (const u64 0))
+      (do (return (call einval)))
+      (do))
+    (if (gt n (const u64 4096))
+      (do (return (call enametoolong)))
+      (do))
+    (let i (const u64 0))
+    (let bad (const bool false))
+    (while (and (not bad) (lt i n)) (do
+      (if (eq (str.byte_at p i) (const u8 0))
+        (do (set bad (const bool true)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (if bad
+      (do (return (call einval)))
+      (do))
+    (return (const i64 0)))
+
+  (fn mode_code
+    (private)
+    (params (mode string)) (ret i64) (effects alloc)
+    (if (or (str.eq mode "r") (str.eq mode "rb"))
+      (do (return (const i64 0)))
+      (do))
+    (if (or (str.eq mode "w") (str.eq mode "wb"))
+      (do (return (const i64 1)))
+      (do))
+    (if (or (str.eq mode "a") (str.eq mode "ab"))
+      (do (return (const i64 2)))
+      (do))
+    (return (const i64 -1)))
+
+  (fn pool_header_valid
+    (private)
+    (params (st i64)) (ret bool) (effects alloc)
+    (if (le st (const i64 0))
+      (do (return (const bool false)))
+      (do))
+    (let blen (bytes.len st))
+    (if (lt blen (const u64 256))
+      (do (return (const bool false)))
+      (do))
+    (if (ne (call get st (const u64 0)) (call magic))
+      (do (return (const bool false)))
+      (do))
+    (if (ne (call get st (const u64 8)) (call version))
+      (do (return (const bool false)))
+      (do))
+    (if (eq (call get st (const u64 16)) (const u64 0))
+      (do (return (const bool false)))
+      (do))
+    (let maxw (call get st (const u64 24)))
+    (if (or (lt maxw (const u64 1)) (gt maxw (call max_workers_cap)))
+      (do (return (const bool false)))
+      (do))
+    (let qcap (call get st (const u64 32)))
+    (if (or (lt qcap (const u64 1)) (gt qcap (call max_queue_cap)))
+      (do (return (const bool false)))
+      (do))
+    (let jcap (call get st (const u64 64)))
+    (if (ne jcap (add qcap maxw))
+      (do (return (const bool false)))
+      (do))
+    (let tag (call get st (const u64 88)))
+    (if (or (eq tag (const u64 0)) (gt tag (const u64 134217727)))
+      (do (return (const bool false)))
+      (do))
+    (if (eq (call get st (const u64 128)) (const u64 0))
+      (do (return (const bool false)))
+      (do))
+    (let wso (call get st (const u64 96)))
+    (if (ne wso (call header_len))
+      (do (return (const bool false)))
+      (do))
+    (let qoff (add wso (mul maxw (call worker_slot_size))))
+    (if (ne (call get st (const u64 104)) qoff)
+      (do (return (const bool false)))
+      (do))
+    (let joff (add qoff (mul qcap (const u64 8))))
+    (if (ne (call get st (const u64 112)) joff)
+      (do (return (const bool false)))
+      (do))
+    (let total (add joff (mul jcap (call job_slot_size))))
+    (if (ne (call get st (const u64 120)) total)
+      (do (return (const bool false)))
+      (do))
+    (if (ne blen total)
+      (do (return (const bool false)))
+      (do))
+    (return (const bool true)))
+
+  (fn pool_state
+    (private)
+    (params (pool i64)) (ret i64) (effects alloc task)
+    (if (le pool (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (let raw (call sync_atomic_load_u64 pool (call sync_order_acquire)))
+    (if (eq raw (const u64 0))
+      (do (return (const i64 0)))
+      (do))
+    (if (ne (band raw (const u64 7)) (const u64 0))
+      (do (return (const i64 0)))
+      (do))
+    (let st (cast wrap i64 raw))
+    (if (le st (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (if (not (call pool_header_valid st))
+      (do (return (const i64 0)))
+      (do))
+    (return st))
+
+  (fn pool_tag_from
+    (private)
+    (params (st i64) (pa i64)) (ret u64) (effects io alloc)
+    (let a (cast wrap u64 st))
+    (let b (cast wrap u64 pa))
+    (let t (call monotonic_ns))
+    (let x (bxor (bxor a
+                    (mul (mul b (const u64 11400714819323198485))
+                      (const u64 1099511628211)))
+                 (mul t (const u64 2862933555777941757))))
+    (let tag (band (bxor x (shr x (const u64 17))) (const u64 134217727)))
+    (if (eq tag (const u64 0))
+      (do (return (const u64 1)))
+      (do))
+    (return tag))
+
+  (fn job_base
+    (private)
+    (params (st i64) (slot u64)) (ret u64) (effects alloc)
+    (return (add (call get st (const u64 112))
+                 (mul slot (call job_slot_size)))))
+
+  (fn worker_base
+    (private)
+    (params (st i64) (slot u64)) (ret u64) (effects alloc)
+    (return (add (call get st (const u64 96))
+                 (mul slot (call worker_slot_size)))))
+
+  (fn live_dec_locked
+    (private)
+    (params (st i64)) (ret unit) (effects alloc)
+    (let lv (call get st (const u64 72)))
+    (if (gt lv (const u64 0))
+      (do (call put st (const u64 72) (sub lv (const u64 1))))
+      (do))
+    (return (const unit)))
+
+  (fn queue_push_locked
+    (private)
+    (params (st i64) (slot u64)) (ret unit) (effects alloc)
+    (let qcap (call get st (const u64 32)))
+    (let head (call get st (const u64 40)))
+    (let len (call get st (const u64 48)))
+    (let qoff (call get st (const u64 104)))
+    (let pos (add head len))
+    (if (ge pos qcap)
+      (do (set pos (sub pos qcap)))
+      (do))
+    (call put st (add qoff (mul pos (const u64 8))) slot)
+    (call put st (const u64 48) (add len (const u64 1)))
+    (return (const unit)))
+
+  (fn queue_pop_locked
+    (private)
+    (params (st i64)) (ret u64) (effects alloc)
+    (let qlen (call get st (const u64 48)))
+    (if (eq qlen (const u64 0))
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let qcap (call get st (const u64 32)))
+    (let head (call get st (const u64 40)))
+    (let qoff (call get st (const u64 104)))
+    (let slot (call get st (add qoff (mul head (const u64 8)))))
+    (let nh (add head (const u64 1)))
+    (if (ge nh qcap)
+      (do (set nh (const u64 0)))
+      (do))
+    (call put st (const u64 40) nh)
+    (call put st (const u64 48) (sub qlen (const u64 1)))
+    (return slot))
+
+  (fn queue_remove_locked
+    (private)
+    (params (st i64) (slot u64)) (ret bool) (effects alloc)
+    (let qcap (call get st (const u64 32)))
+    (let qoff (call get st (const u64 104)))
+    (let head (call get st (const u64 40)))
+    (let len (call get st (const u64 48)))
+    (let i (const u64 0))
+    (let found (const bool false))
+    (let idx (const u64 0))
+    (while (and (not found) (lt i len)) (do
+      (let p (add head i))
+      (let p2 (select (ge p qcap) (sub p qcap) p))
+      (let v (call get st (add qoff (mul p2 (const u64 8)))))
+      (if (eq v slot)
+        (do
+          (set idx i)
+          (set found (const bool true)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (if (not found)
+      (do (return (const bool false)))
+      (do))
+    (let j idx)
+    (let cont (const bool true))
+    (while (and cont (lt j (sub len (const u64 1)))) (do
+      (let src (add head (add j (const u64 1))))
+      (let src2 (select (ge src qcap) (sub src qcap) src))
+      (let dst (add head j))
+      (let dst2 (select (ge dst qcap) (sub dst qcap) dst))
+      (let v2 (call get st (add qoff (mul src2 (const u64 8)))))
+      (call put st (add qoff (mul dst2 (const u64 8))) v2)
+      (set j (add j (const u64 1)))))
+    (let nlen (sub len (const u64 1)))
+    (call put st (const u64 48) nlen)
+    (if (eq nlen (const u64 0))
+      (do (call put st (const u64 40) (const u64 0)))
+      (do))
+    (return (const bool true)))
+
+  (fn job_alloc_locked
+    (private)
+    (params (st i64)) (ret u64) (effects alloc)
+    (let jcap (call get st (const u64 64)))
+    (let joff (call get st (const u64 112)))
+    (let i (const u64 0))
+    (let found (const u64 18446744073709551615))
+    (while (and (eq found (const u64 18446744073709551615)) (lt i jcap)) (do
+      (let off (add joff (mul i (call job_slot_size))))
+      (if (eq (call get st off) (const u64 0))
+        (do (set found i))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return found))
+
+  ; --- operation workers (run on pool threads; never touch loop state) ---
+
+  (type enum io_result
+    (variant ok (field value i64))
+    (variant err (field code i64)))
+
+  (fn worker_do_open
+    (private)
+    (params (payload i64) (path_len u64) (mode u64)) (ret io_result)
+    (effects io alloc)
+    (let path (bytes.slice_to_string payload (const u64 0) path_len))
+    (let fd (const i64 -1))
+    (if (eq mode (const u64 0))
+      (do (set fd (call file_open_read path)))
+      (do
+        (if (eq mode (const u64 1))
+          (do (set fd (call file_open_write path)))
+          (do (set fd (call file_open_append path))))))
+    (if (lt fd (const i64 0))
+      (do
+        (return
+          (make io_result err
+            (field code (call last_errno_or (call eio))))))
+      (do))
+    (return (make io_result ok (field value fd))))
+
+  (fn worker_do_read_fd
+    (private)
+    (params (fd i64) (buf i64) (buf_off u64) (max_len u64)) (ret io_result)
+    (effects io alloc)
+    (if (lt fd (const i64 0))
+      (do
+        (return (make io_result err (field code (call ebadf)))))
+      (do))
+    (if (eq max_len (const u64 0))
+      (do (return (make io_result ok (field value (const i64 0)))))
+      (do))
+    (let total (const u64 0))
+    (let done (const bool false))
+    (let fail (const i64 0))
+    (while (and (not done) (and (eq fail (const i64 0)) (lt total max_len))) (do
+      (let rem (sub max_len total))
+      (let chunk (select (gt rem (call read_chunk))
+                   (call read_chunk) rem))
+      (let n (call read_into fd buf (add buf_off total) chunk))
+      (if (lt n (const i64 0))
+        (do (set fail (call last_errno_or (call eio))))
+        (do
+          (if (eq n (const i64 0))
+            (do (set done (const bool true)))
+            (do (set total (add total (cast wrap u64 n)))))))))
+    (if (ne fail (const i64 0))
+      (do (return (make io_result err (field code fail))))
+      (do))
+    (return (make io_result ok (field value (cast wrap i64 total)))))
+
+  (fn worker_do_write_fd
+    (private)
+    (params (fd i64) (payload i64) (data_len u64)) (ret io_result)
+    (effects io alloc)
+    (if (lt fd (const i64 0))
+      (do
+        (return (make io_result err (field code (call ebadf)))))
+      (do))
+    (let off (const u64 0))
+    (let fail (const i64 0))
+    (while (and (eq fail (const i64 0)) (lt off data_len)) (do
+      (let rem (sub data_len off))
+      (let chunk (select (gt rem (call read_chunk))
+                   (call read_chunk) rem))
+      (let n (call write_from fd payload off chunk))
+      (if (lt n (const i64 0))
+        (do (set fail (call last_errno_or (call eio))))
+        (do
+          (if (eq n (const i64 0))
+            (do (set fail (call eio)))
+            (do (set off (add off (cast wrap u64 n)))))))))
+    (if (ne fail (const i64 0))
+      (do (return (make io_result err (field code fail))))
+      (do))
+    (return (make io_result ok (field value (cast wrap i64 data_len)))))
+
+  (fn worker_do_close
+    (private)
+    (params (fd i64)) (ret io_result) (effects io alloc)
+    (if (lt fd (const i64 0))
+      (do
+        (return (make io_result err (field code (call ebadf)))))
+      (do))
+    (if (not (call fd_close fd))
+      (do
+        (return
+          (make io_result err
+            (field code (call last_errno_or (call ebadf))))))
+      (do))
+    (return (make io_result ok (field value (const i64 0)))))
+
+  (fn worker_do_write_path
+    (private)
+    (params (payload i64) (path_len u64) (data_len u64) (append u64))
+    (ret io_result) (effects io alloc)
+    (let path (bytes.slice_to_string payload (const u64 0) path_len))
+    (let fd (const i64 -1))
+    (if (eq append (const u64 0))
+      (do (set fd (call file_open_write path)))
+      (do (set fd (call file_open_append path))))
+    (if (lt fd (const i64 0))
+      (do
+        (return
+          (make io_result err
+            (field code (call last_errno_or (call eio))))))
+      (do))
+    (let off (const u64 0))
+    (let fail (const i64 0))
+    (while (and (eq fail (const i64 0)) (lt off data_len)) (do
+      (let rem (sub data_len off))
+      (let chunk (select (gt rem (call read_chunk))
+                   (call read_chunk) rem))
+      (let n (call write_from fd payload (add path_len off) chunk))
+      (if (lt n (const i64 0))
+        (do (set fail (call last_errno_or (call eio))))
+        (do
+          (if (eq n (const i64 0))
+            (do (set fail (call eio)))
+            (do (set off (add off (cast wrap u64 n)))))))))
+    (let closed (call fd_close fd))
+    (if (and (eq fail (const i64 0)) (not closed))
+      (do (set fail (call last_errno_or (call eio))))
+      (do))
+    (if (ne fail (const i64 0))
+      (do (return (make io_result err (field code fail))))
+      (do))
+    (return (make io_result ok (field value (cast wrap i64 data_len)))))
+
+  (fn worker_do_read_file
+    (private)
+    (params (payload i64) (path_len u64)) (ret io_result)
+    (effects io alloc)
+    (let path (bytes.slice_to_string payload (const u64 0) path_len))
+    (let fd (call file_open_read path))
+    (if (lt fd (const i64 0))
+      (do
+        (return
+          (make io_result err
+            (field code (call last_errno_or (call eio))))))
+      (do))
+    (let maxb (call max_bytes))
+    (let h (bytes.new (const u64 65536)))
+    (if (le h (const i64 0))
+      (do
+        (let cl0 (call fd_close fd))
+        (return (make io_result err (field code (call enomem)))))
+      (do))
+    (if (not (bytes.set_len h (const u64 65536)))
+      (do
+        (let cl1 (call fd_close fd))
+        (bytes.free h)
+        (return (make io_result err (field code (call enomem)))))
+      (do))
+    (let total (const u64 0))
+    (let cap (const u64 65536))
+    (let fail (const i64 0))
+    (let eof (const bool false))
+    (while (and (not eof) (eq fail (const i64 0))) (do
+      (if (ge total cap)
+        (do
+          (if (ge cap maxb)
+            (do
+              (let probe (bytes.new (const u64 1)))
+              (if (le probe (const i64 0))
+                (do (set fail (call enomem)))
+                (do
+                  (if (not (bytes.set_len probe (const u64 1)))
+                    (do
+                      (bytes.free probe)
+                      (set fail (call enomem)))
+                    (do
+                      (let pn (call read_into fd probe (const u64 0)
+                                  (const u64 1)))
+                      (if (lt pn (const i64 0))
+                        (do (set fail (call last_errno_or (call eio))))
+                        (do
+                          (if (gt pn (const i64 0))
+                            (do (set fail (call efbig)))
+                            (do (set eof (const bool true))))))
+                      (bytes.free probe))))))
+            (do
+              (let ncap0 (mul cap (const u64 2)))
+              (let ncap (select (gt ncap0 maxb) maxb ncap0))
+              (if (not (bytes.reserve h ncap))
+                (do (set fail (call enomem)))
+                (do
+                  (if (not (bytes.set_len h ncap))
+                    (do (set fail (call enomem)))
+                    (do (set cap ncap))))))))
+        (do))
+      (if (and (not eof) (and (eq fail (const i64 0)) (lt total cap)))
+        (do
+          (let rem (sub cap total))
+          (let chunk (select (gt rem (call read_chunk))
+                       (call read_chunk) rem))
+          (let n (call read_into fd h total chunk))
+          (if (lt n (const i64 0))
+            (do (set fail (call last_errno_or (call eio))))
+            (do
+              (if (eq n (const i64 0))
+                (do (set eof (const bool true)))
+                (do
+                  (set total (add total (cast wrap u64 n))))))))
+        (do))
+    (let loop_ok (const bool true))))
+    (let closed (call fd_close fd))
+    (if (and (eq fail (const i64 0)) (not closed))
+      (do (set fail (call last_errno_or (call eio))))
+      (do))
+    (if (ne fail (const i64 0))
+      (do
+        (bytes.free h)
+        (return (make io_result err (field code fail))))
+      (do))
+    (if (not (bytes.set_len h total))
+      (do
+        (bytes.free h)
+        (return (make io_result err (field code (call enomem)))))
+      (do))
+    (return (make io_result ok (field value h))))
+
+  (fn worker_main
+    (private)
+    (params (arg u64)) (ret u64) (effects io alloc task)
+    (let ctx (cast wrap i64 arg))
+    (let st (cast wrap i64 (bytes.load_u64_le ctx (const u64 0) (const u64 0))))
+    (let wslot (bytes.load_u64_le ctx (const u64 8) (const u64 0)))
+    (if (le st (const i64 0))
+      (do (return (const u64 0)))
+      (do))
+    (let loop (cast wrap i64 (call get st (const u64 128))))
+    (let m (cast wrap i64 (call get st (const u64 16))))
+    (let cont (const bool true))
+    (while cont (do
+      (let did (const bool false))
+      (let job_off (const u64 0))
+      (let jkind (const u64 0))
+      (let jfd (const i64 0))
+      (let jpayload (const i64 0))
+      (let jplen (const u64 0))
+      (let jdlen (const u64 0))
+      (let ja0 (const u64 0))
+      (let ja1 (const u64 0))
+      (let ja2 (const u64 0))
+      (if (not (call sync_mutex_lock m))
+        (do (set cont (const bool false)))
+        (do
+          (let shutdown (call get st (const u64 80)))
+          (let qlen (call get st (const u64 48)))
+          (if (or (ne shutdown (const u64 0)) (eq qlen (const u64 0)))
+            (do
+              (let u0 (call unlock m))
+              (set cont (const bool false)))
+            (do
+              (let slot (call queue_pop_locked st))
+              (let off (call job_base st slot))
+              (if (eq (call get st off) (const u64 1))
+                (do
+                  (set job_off off)
+                  (set jkind (call get st (add off (const u64 24))))
+                  (set jfd (cast wrap i64 (call get st (add off (const u64 32)))))
+                  (set jpayload (cast wrap i64 (call get st (add off (const u64 40)))))
+                  (set jplen (call get st (add off (const u64 48))))
+                  (set jdlen (call get st (add off (const u64 56))))
+                  (set ja0 (call get st (add off (const u64 64))))
+                  (set ja1 (call get st (add off (const u64 72))))
+                  (set ja2 (call get st (add off (const u64 80))))
+                  (call put st off (const u64 2))
+                  (set did (const bool true)))
+                (do))
+              (let u1 (call unlock m))))))
+      (if did (do
+        (let res (const i64 -1))
+        (let err (const i64 0))
+        (if (eq jkind (call j_open))
+          (do
+            (match (call worker_do_open jpayload jplen ja0)
+              (ok v) (do (set res v) (const unit))
+              (err e) (do (set err e) (const unit))))
+          (do))
+        (if (eq jkind (call j_read))
+          (do
+            (match (call worker_do_read_fd jfd (cast wrap i64 ja0) ja1 ja2)
+              (ok v) (do (set res v) (const unit))
+              (err e) (do (set err e) (const unit))))
+          (do))
+        (if (eq jkind (call j_write))
+          (do
+            (match (call worker_do_write_fd jfd jpayload jdlen)
+              (ok v) (do (set res v) (const unit))
+              (err e) (do (set err e) (const unit))))
+          (do))
+        (if (eq jkind (call j_close))
+          (do
+            (match (call worker_do_close jfd)
+              (ok v) (do (set res v) (const unit))
+              (err e) (do (set err e) (const unit))))
+          (do))
+        (if (eq jkind (call j_read_file))
+          (do
+            (match (call worker_do_read_file jpayload jplen)
+              (ok v) (do (set res v) (const unit))
+              (err e) (do (set err e) (const unit))))
+          (do))
+        (if (eq jkind (call j_write_file))
+          (do
+            (match (call worker_do_write_path jpayload jplen jdlen (const u64 0))
+              (ok v) (do (set res v) (const unit))
+              (err e) (do (set err e) (const unit))))
+          (do))
+        (if (eq jkind (call j_append))
+          (do
+            (match (call worker_do_write_path jpayload jplen jdlen (const u64 1))
+              (ok v) (do (set res v) (const unit))
+              (err e) (do (set err e) (const unit))))
+          (do))
+        (if (gt jpayload (const i64 0))
+          (do (bytes.free jpayload))
+          (do))
+        (if (call sync_mutex_lock m)
+          (do
+            (let cancel_req (call get st (add job_off (const u64 104))))
+            (if (ne cancel_req (const u64 0))
+              (do
+                (if (and (eq jkind (call j_read_file))
+                         (and (eq err (const i64 0)) (gt res (const i64 0))))
+                  (do (bytes.free res))
+                  (do))
+                (call put st job_off (const u64 0))
+                (call live_dec_locked st)
+                (let u2 (call unlock m)))
+              (do
+                (call put st (add job_off (const u64 88)) (cast wrap u64 res))
+                (call put st (add job_off (const u64 96)) (cast wrap u64 err))
+                (call put st job_off (const u64 3))
+                (let u3 (call unlock m))
+                (call loop_wake loop))))
+          (do)))
+        (do))))
+    (if (call sync_mutex_lock m)
+      (do
+        (let soff (call worker_base st wslot))
+        (call put st (add soff (const u64 8)) (const u64 1))
+        (let act (call get st (const u64 56)))
+        (if (gt act (const u64 0))
+          (do (call put st (const u64 56) (sub act (const u64 1))))
+          (do))
+        (let u4 (call unlock m)))
+      (do))
+    (return (const u64 0)))
+
+  ; --- worker lifecycle ---
+
+  (fn pool_free_ctxs_priv
+    (private)
+    (params (st i64)) (ret unit) (effects alloc)
+    (let maxw (call get st (const u64 24)))
+    (let i (const u64 0))
+    (while (lt i maxw) (do
+      (let off (add (call worker_base st i) (const u64 24)))
+      (let ctx (cast wrap i64 (call get st off)))
+      (if (gt ctx (const i64 0))
+        (do
+          (bytes.free ctx)
+          (call put st off (const u64 0)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const unit)))
+
+  (fn pool_discard_new_priv
+    (private)
+    (params (st i64) (m i64)) (ret unit) (effects alloc task)
+    (if (gt st (const i64 0))
+      (do
+        (call pool_free_ctxs_priv st)
+        (bytes.free st))
+      (do))
+    (if (gt m (const i64 0))
+      (do (let mf (call sync_mutex_free m)))
+      (do))
+    (return (const unit)))
+
+  (fn pool_reap_priv
+    (private)
+    (params (st i64)) (ret unit) (effects io alloc task)
+    (let m (cast wrap i64 (call get st (const u64 16))))
+    (if (le m (const i64 0))
+      (do (return (const unit)))
+      (do))
+    (let more (const bool true))
+    (let th (const i64 0))
+    (while more (do
+      (set more (const bool false))
+      (set th (const i64 0))
+      (if (call sync_mutex_lock m)
+        (do
+          (let maxw (call get st (const u64 24)))
+          (let i (const u64 0))
+          (let found (const bool false))
+          (let soff (const u64 0))
+          (while (and (not found) (lt i maxw)) (do
+            (let off (call worker_base st i))
+            (if (and (eq (call get st off) (const u64 2))
+                     (ne (call get st (add off (const u64 8))) (const u64 0)))
+              (do
+                (set soff off)
+                (set th (cast wrap i64 (call get st (add off (const u64 16)))))
+                (set found (const bool true)))
+              (do))
+            (set i (add i (const u64 1)))))
+          (if found
+            (do
+              (call put st soff (const u64 0))
+              (call put st (add soff (const u64 8)) (const u64 0))
+              (call put st (add soff (const u64 16)) (const u64 0)))
+            (do))
+          (let u0 (call unlock m))
+          (if found
+            (do (set more (const bool true)))
+            (do)))
+        (do))
+      (if (gt th (const i64 0))
+        (do (let r (call thread_join th)))
+        (do))))
+    (return (const unit)))
+
+  (fn pool_spawn_one_priv
+    (private)
+    (params (st i64)) (ret i64) (effects io alloc task)
+    (let m (cast wrap i64 (call get st (const u64 16))))
+    (if (le m (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (if (not (call sync_mutex_lock m))
+      (do (return (const i64 0)))
+      (do))
+    (let shutdown (call get st (const u64 80)))
+    (if (ne shutdown (const u64 0))
+      (do
+        (let u0 (call unlock m))
+        (return (const i64 0)))
+      (do))
+    (let qlen (call get st (const u64 48)))
+    (let maxw (call get st (const u64 24)))
+    (let active (call get st (const u64 56)))
+    (if (or (eq qlen (const u64 0))
+            (or (ge active maxw) (ge active qlen)))
+      (do
+        (let u1 (call unlock m))
+        (return (const i64 0)))
+      (do))
+    (let i (const u64 0))
+    (let found (const bool false))
+    (let soff (const u64 0))
+    (let ctx (const i64 0))
+    (while (and (not found) (lt i maxw)) (do
+      (let off (call worker_base st i))
+      (if (eq (call get st off) (const u64 0))
+        (do
+          (set soff off)
+          (set ctx (cast wrap i64 (call get st (add off (const u64 24)))))
+          (set found (const bool true)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (if (or (not found) (le ctx (const i64 0)))
+      (do
+        (let u2 (call unlock m))
+        (return (const i64 0)))
+      (do))
+    (call put st soff (const u64 1))
+    (call put st (add soff (const u64 8)) (const u64 0))
+    (call put st (add soff (const u64 16)) (const u64 0))
+    (call put st (const u64 56) (add active (const u64 1)))
+    (let u3 (call unlock m))
+    (let th (call thread_spawn_io_alloc (fnref worker_main)
+               (cast wrap u64 ctx)))
+    (if (le th (const i64 0))
+      (do
+        (if (call sync_mutex_lock m)
+          (do
+            (call put st soff (const u64 0))
+            (call put st (add soff (const u64 8)) (const u64 0))
+            (let act (call get st (const u64 56)))
+            (if (gt act (const u64 0))
+              (do (call put st (const u64 56) (sub act (const u64 1))))
+              (do))
+            (let u4 (call unlock m)))
+          (do))
+        (return (const i64 -1)))
+      (do))
+    (if (call sync_mutex_lock m)
+      (do
+        (call put st (add soff (const u64 16)) (cast wrap u64 th))
+        (call put st soff (const u64 2))
+        (let u5 (call unlock m)))
+      (do))
+    (return (const i64 1)))
+
+  (fn pool_dispatch_priv
+    (private)
+    (params (st i64)) (ret unit) (effects io alloc task)
+    (let cont (const bool true))
+    (while cont (do
+      (call pool_reap_priv st)
+      (let r (call pool_spawn_one_priv st))
+      (if (ne r (const i64 1))
+        (do (set cont (const bool false)))
+        (do))))
+    (return (const unit)))
+
+  ; --- public pool lifecycle ---
+
+  (fn pool_new
+    (doc "create a file worker pool bound to loop (max_workers 0=2, 1..16; queue_cap 0=64, 1..1024); returns pool handle or 0")
+    (params (loop i64) (max_workers u32) (queue_cap u32)) (ret i64)
+    (effects io alloc task)
+    (if (le loop (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (if (eq (call loop_backend loop) (const u32 0))
+      (do (return (const i64 0)))
+      (do))
+    (let maxw (cast wrap u64 max_workers))
+    (let qcap (cast wrap u64 queue_cap))
+    (if (eq maxw (const u64 0))
+      (do (set maxw (const u64 2)))
+      (do))
+    (if (eq qcap (const u64 0))
+      (do (set qcap (const u64 64)))
+      (do))
+    (if (or (lt maxw (const u64 1)) (gt maxw (call max_workers_cap)))
+      (do (return (const i64 0)))
+      (do))
+    (if (or (lt qcap (const u64 1)) (gt qcap (call max_queue_cap)))
+      (do (return (const i64 0)))
+      (do))
+    (let jcap (add qcap maxw))
+    (let wso (call header_len))
+    (let qoff (add wso (mul maxw (call worker_slot_size))))
+    (let joff (add qoff (mul qcap (const u64 8))))
+    (let total (add joff (mul jcap (call job_slot_size))))
+    (let m (call sync_mutex_new))
+    (if (le m (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (let st (bytes.new total))
+    (if (le st (const i64 0))
+      (do
+        (call pool_discard_new_priv (const i64 0) m)
+        (return (const i64 0)))
+      (do))
+    (if (not (bytes.set_len st total))
+      (do
+        (call pool_discard_new_priv st m)
+        (return (const i64 0)))
+      (do))
+    (call put st (const u64 0) (call magic))
+    (call put st (const u64 8) (call version))
+    (call put st (const u64 16) (cast wrap u64 m))
+    (call put st (const u64 24) maxw)
+    (call put st (const u64 32) qcap)
+    (call put st (const u64 40) (const u64 0))
+    (call put st (const u64 48) (const u64 0))
+    (call put st (const u64 56) (const u64 0))
+    (call put st (const u64 64) jcap)
+    (call put st (const u64 72) (const u64 0))
+    (call put st (const u64 80) (const u64 0))
+    (call put st (const u64 88) (const u64 1))
+    (call put st (const u64 96) wso)
+    (call put st (const u64 104) qoff)
+    (call put st (const u64 112) joff)
+    (call put st (const u64 120) total)
+    (call put st (const u64 128) (cast wrap u64 loop))
+    (let i (const u64 0))
+    (let ok (const bool true))
+    (while (and ok (lt i maxw)) (do
+      (let ctx (bytes.new (const u64 16)))
+      (if (le ctx (const i64 0))
+        (do (set ok (const bool false)))
+        (do
+          (if (not (bytes.set_len ctx (const u64 16)))
+            (do
+              (bytes.free ctx)
+              (set ok (const bool false)))
+            (do
+              (call put ctx (const u64 0) (cast wrap u64 st))
+              (call put ctx (const u64 8) i)
+              (call put st
+                (add (call worker_base st i) (const u64 24))
+                (cast wrap u64 ctx))
+              (set i (add i (const u64 1)))))))))
+    (if (or (not ok) (not (call pool_header_valid st)))
+      (do
+        (call pool_discard_new_priv st m)
+        (return (const i64 0)))
+      (do))
+    (let pa (call sync_atomic_new_u64 (cast wrap u64 st)))
+    (if (le pa (const i64 0))
+      (do
+        (call pool_discard_new_priv st m)
+        (return (const i64 0)))
+      (do))
+    (let tag (call pool_tag_from st pa))
+    (call put st (const u64 88) tag)
+    (if (not (call sync_atomic_store_u64 pa (cast wrap u64 st)
+                (call sync_order_release)))
+      (do
+        (let af (call sync_atomic_free pa))
+        (call pool_discard_new_priv st m)
+        (return (const i64 0)))
+      (do))
+    (return pa))
+
+  (fn pool_valid
+    (doc "true while pool is a live pool handle")
+    (params (pool i64)) (ret bool) (effects alloc task)
+    (return (ne (call pool_state pool) (const i64 0))))
+
+  (fn pool_loop
+    (doc "loop handle bound to pool, or 0 for an invalid/freed pool")
+    (params (pool i64)) (ret i64) (effects alloc task)
+    (let st (call pool_state pool))
+    (if (eq st (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (return (cast wrap i64 (call get st (const u64 128)))))
+
+  (fn pool_shutdown_priv
+    (private)
+    (params (st i64)) (ret bool) (effects io alloc task)
+    (let m (cast wrap i64 (call get st (const u64 16))))
+    (if (le m (const i64 0))
+      (do (return (const bool false)))
+      (do))
+    (if (not (call sync_mutex_lock m))
+      (do (return (const bool false)))
+      (do))
+    (call put st (const u64 80) (const u64 1))
+    (let qlen (call get st (const u64 48)))
+    (let qhead (call get st (const u64 40)))
+    (let qcap (call get st (const u64 32)))
+    (let qoff (call get st (const u64 104)))
+    (let i (const u64 0))
+    (while (lt i qlen) (do
+      (let p (add qhead i))
+      (let p2 (select (ge p qcap) (sub p qcap) p))
+      (let slot (call get st (add qoff (mul p2 (const u64 8)))))
+      (let off (call job_base st slot))
+      (if (eq (call get st off) (const u64 1))
+        (do
+          (let payload (cast wrap i64 (call get st (add off (const u64 40)))))
+          (if (gt payload (const i64 0))
+            (do (bytes.free payload))
+            (do))
+          (call put st (add off (const u64 40)) (const u64 0))
+          (call put st (add off (const u64 88)) (cast wrap u64 (const i64 -1)))
+          (call put st (add off (const u64 96))
+            (cast wrap u64 (call ecanceled)))
+          (call put st off (const u64 3)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (call put st (const u64 40) (const u64 0))
+    (call put st (const u64 48) (const u64 0))
+    (let u0 (call unlock m))
+    (let active (const u64 1))
+    (while (gt active (const u64 0)) (do
+      (call pool_reap_priv st)
+      (if (call sync_mutex_lock m)
+        (do
+          (set active (call get st (const u64 56)))
+          (let u1 (call unlock m)))
+        (do (set active (const u64 0))))
+      (if (gt active (const u64 0))
+        (do (call sleep_ms (const u64 1)))
+        (do))))
+    (call pool_reap_priv st)
+    (return (const bool true)))
+
+  (fn pool_shutdown
+    (doc "stop a pool: cancel queued jobs with ECANCELED, wait for running jobs, join all workers; false for invalid/freed pool")
+    (params (pool i64)) (ret bool) (effects io alloc task)
+    (let st (call pool_state pool))
+    (if (eq st (const i64 0))
+      (do (return (const bool false)))
+      (do))
+    (return (call pool_shutdown_priv st)))
+
+  (fn pool_free
+    (doc "shut down and release a pool, its worker threads, job buffers and result buffers; false for invalid/freed pool")
+    (params (pool i64)) (ret bool) (effects io alloc task)
+    (let st (call pool_state pool))
+    (if (eq st (const i64 0))
+      (do (return (const bool false)))
+      (do))
+    (if (not (call pool_shutdown_priv st))
+      (do (return (const bool false)))
+      (do))
+    (let m (cast wrap i64 (call get st (const u64 16))))
+    (if (not (call sync_mutex_lock m))
+      (do (return (const bool false)))
+      (do))
+    (let jcap (call get st (const u64 64)))
+    (let i (const u64 0))
+    (while (lt i jcap) (do
+      (let off (call job_base st i))
+      (let state (call get st off))
+      (if (ne state (const u64 0))
+        (do
+          (let payload (cast wrap i64 (call get st (add off (const u64 40)))))
+          (if (gt payload (const i64 0))
+            (do (bytes.free payload))
+            (do))
+          (let jkind (call get st (add off (const u64 24))))
+          (let res (cast wrap i64 (call get st (add off (const u64 88)))))
+          (let err (cast wrap i64 (call get st (add off (const u64 96)))))
+          (if (and (eq jkind (call j_read_file))
+                   (and (eq err (const i64 0)) (gt res (const i64 0))))
+            (do (bytes.free res))
+            (do))
+          (call put st off (const u64 0)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (let u0 (call unlock m))
+    (let stored (call sync_atomic_store_u64 pool (const u64 0)
+                  (call sync_order_release)))
+    (let af (call sync_atomic_free pool))
+    (call pool_free_ctxs_priv st)
+    (bytes.free st)
+    (let mf (call sync_mutex_free m))
+    (return (const bool true)))
+
+  (fn pool_poll
+    (doc "non-blocking pool pump: reap finished workers and start queued jobs; true while pool handle is valid")
+    (params (pool i64)) (ret bool) (effects io alloc task)
+    (let st (call pool_state pool))
+    (if (eq st (const i64 0))
+      (do (return (const bool false)))
+      (do))
+    (call pool_dispatch_priv st)
+    (return (const bool true)))
+
+  (fn pool_active_workers
+    (doc "current live worker thread count (0 for invalid/freed pool)")
+    (params (pool i64)) (ret u64) (effects alloc task)
+    (let st (call pool_state pool))
+    (if (eq st (const i64 0))
+      (do (return (const u64 0)))
+      (do))
+    (let m (cast wrap i64 (call get st (const u64 16))))
+    (if (not (call sync_mutex_lock m))
+      (do (return (const u64 0)))
+      (do))
+    (let v (call get st (const u64 56)))
+    (let u0 (call unlock m))
+    (return v))
+
+  (fn pool_live_jobs
+    (doc "current queued/running/unharvested job count (0 for invalid/freed pool)")
+    (params (pool i64)) (ret u64) (effects alloc task)
+    (let st (call pool_state pool))
+    (if (eq st (const i64 0))
+      (do (return (const u64 0)))
+      (do))
+    (let m (cast wrap i64 (call get st (const u64 16))))
+    (if (not (call sync_mutex_lock m))
+      (do (return (const u64 0)))
+      (do))
+    (let v (call get st (const u64 72)))
+    (let u0 (call unlock m))
+    (return v))
+
+  ; --- submission ---
+
+  (fn submit_common
+    (private)
+    (params (loop i64) (pool i64) (opkind u64) (jobkind u64) (token u64)
+            (deadline_ms i64) (fd i64) (payload i64) (path_len u64)
+            (data_len u64) (arg0 u64) (arg1 u64) (arg2 u64) (imm_err i64))
+    (ret i64) (effects io alloc task)
+    (let st (call pool_state pool))
+    (if (eq st (const i64 0))
+      (do
+        (if (gt payload (const i64 0))
+          (do (bytes.free payload))
+          (do))
+        (return (const i64 -1)))
+      (do))
+    (if (or (ne (call get st (const u64 128)) (cast wrap u64 loop))
+            (eq (call loop_backend loop) (const u32 0)))
+      (do
+        (if (gt payload (const i64 0))
+          (do (bytes.free payload))
+          (do))
+        (return (const i64 -1)))
+      (do))
+    (let op (call op_begin loop (cast wrap u32 opkind) token deadline_ms))
+    (if (lt op (const i64 0))
+      (do
+        (if (gt payload (const i64 0))
+          (do (bytes.free payload))
+          (do))
+        (return (const i64 -1)))
+      (do))
+    (if (ne imm_err (const i64 0))
+      (do
+        (if (gt payload (const i64 0))
+          (do (bytes.free payload))
+          (do))
+        (if (call op_finish loop op (const i64 -1) imm_err)
+          (do (return op))
+          (do))
+        (let cancelled (call op_cancel loop op))
+        (return (const i64 -1)))
+      (do))
+    (let m (cast wrap i64 (call get st (const u64 16))))
+    (if (not (call sync_mutex_lock m))
+      (do
+        (let cancelled0 (call op_cancel loop op))
+        (if (gt payload (const i64 0))
+          (do (bytes.free payload))
+          (do))
+        (return (const i64 -1)))
+      (do))
+    (let qlen (call get st (const u64 48)))
+    (let qcap (call get st (const u64 32)))
+    (let live (call get st (const u64 72)))
+    (let jcap (call get st (const u64 64)))
+    (let refuse (const bool false))
+    (if (ne (call get st (const u64 80)) (const u64 0))
+      (do (set refuse (const bool true)))
+      (do))
+    (if (ge qlen qcap)
+      (do (set refuse (const bool true)))
+      (do))
+    (if (ge live jcap)
+      (do (set refuse (const bool true)))
+      (do))
+    (let slot (const u64 18446744073709551615))
+    (if (not refuse)
+      (do (set slot (call job_alloc_locked st)))
+      (do))
+    (if (or refuse (eq slot (const u64 18446744073709551615)))
+      (do
+        (let u0 (call unlock m))
+        (let cancelled1 (call op_cancel loop op))
+        (if (gt payload (const i64 0))
+          (do (bytes.free payload))
+          (do))
+        (return (const i64 -1)))
+      (do))
+    (let off (call job_base st slot))
+    (call put st off (const u64 1))
+    (call put st (add off (const u64 8)) (const u64 0))
+    (call put st (add off (const u64 16)) (cast wrap u64 op))
+    (call put st (add off (const u64 24)) jobkind)
+    (call put st (add off (const u64 32)) (cast wrap u64 fd))
+    (call put st (add off (const u64 40)) (cast wrap u64 payload))
+    (call put st (add off (const u64 48)) path_len)
+    (call put st (add off (const u64 56)) data_len)
+    (call put st (add off (const u64 64)) arg0)
+    (call put st (add off (const u64 72)) arg1)
+    (call put st (add off (const u64 80)) arg2)
+    (call put st (add off (const u64 88)) (const u64 0))
+    (call put st (add off (const u64 96)) (const u64 0))
+    (call put st (add off (const u64 104)) (const u64 0))
+    (call queue_push_locked st slot)
+    (call put st (const u64 72) (add live (const u64 1)))
+    (let u1 (call unlock m))
+    (call pool_dispatch_priv st)
+    (return op))
+
+  (fn copy_string
+    (private)
+    (params (s string)) (ret i64) (effects io alloc)
+    (let n (str.len s))
+    (let h (bytes.new n))
+    (if (le h (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (if (not (bytes.append_str h s))
+      (do
+        (bytes.free h)
+        (return (const i64 -1)))
+      (do))
+    (return h))
+
+  (fn copy_path_data
+    (private)
+    (params (path string) (data string)) (ret i64) (effects io alloc)
+    (let plen (str.len path))
+    (let dlen (str.len data))
+    (let need (add plen dlen))
+    (let h (bytes.new need))
+    (if (le h (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (if (not (bytes.append_str h path))
+      (do
+        (bytes.free h)
+        (return (const i64 -1)))
+      (do))
+    (if (gt dlen (const u64 0))
+      (do
+        (if (not (bytes.append_str h data))
+          (do
+            (bytes.free h)
+            (return (const i64 -1)))
+          (do)))
+      (do))
+    (return h))
+
+  (fn submit_open
+    (doc "submit async open of path with mode r/rb, w/wb or a/ab; completion result = fd (>0) or -1, error errno")
+    (params (loop i64) (pool i64) (path string) (mode string) (token u64)
+            (deadline_ms i64))
+    (ret i64) (effects io alloc task)
+    (let perr (call path_error path))
+    (let mcode (call mode_code mode))
+    (let imm (const i64 0))
+    (if (ne perr (const i64 0))
+      (do (set imm perr))
+      (do
+        (if (lt mcode (const i64 0))
+          (do (set imm (call einval)))
+          (do))))
+    (let payload (const i64 0))
+    (if (eq imm (const i64 0))
+      (do
+        (set payload (call copy_string path))
+        (if (le payload (const i64 0))
+          (do (return (const i64 -1)))
+          (do)))
+      (do))
+    (return (call submit_common loop pool (cast wrap u64 (call kind_open))
+              (call j_open) token deadline_ms (const i64 0) payload
+              (str.len path) (const u64 0) (cast wrap u64 mcode)
+              (const u64 0) (const u64 0) imm)))
+
+  (fn submit_read
+    (doc "submit async read from fd into caller bytes buffer buf[buf_off..buf_off+max_len); completion result = bytes read (0 EOF) or -1, error errno")
+    (params (loop i64) (pool i64) (fd i64) (buf i64) (buf_off u64)
+            (max_len u64) (token u64) (deadline_ms i64))
+    (ret i64) (effects io alloc task)
+    (let imm (const i64 0))
+    (if (le buf (const i64 0))
+      (do (set imm (call einval)))
+      (do
+        (if (not (bytes.is_live buf))
+          (do (set imm (call einval)))
+          (do
+            (let blen (bytes.len buf))
+            (if (gt buf_off blen)
+              (do (set imm (call einval)))
+              (do
+                (if (gt max_len (sub blen buf_off))
+                  (do (set imm (call einval)))
+                  (do))))))))
+    (return (call submit_common loop pool (cast wrap u64 (call kind_read))
+              (call j_read) token deadline_ms fd (const i64 0)
+              (const u64 0) max_len (cast wrap u64 buf) buf_off max_len imm)))
+
+  (fn submit_write
+    (doc "submit async write of all data to fd; completion result = bytes written or -1, error errno")
+    (params (loop i64) (pool i64) (fd i64) (data string) (token u64)
+            (deadline_ms i64))
+    (ret i64) (effects io alloc task)
+    (let dlen (str.len data))
+    (let imm (const i64 0))
+    (if (gt dlen (call max_bytes))
+      (do (set imm (call efbig)))
+      (do))
+    (let payload (const i64 0))
+    (if (eq imm (const i64 0))
+      (do
+        (if (gt dlen (const u64 0))
+          (do
+            (set payload (call copy_string data))
+            (if (le payload (const i64 0))
+              (do (return (const i64 -1)))
+              (do)))
+          (do)))
+      (do))
+    (return (call submit_common loop pool (cast wrap u64 (call kind_write))
+              (call j_write) token deadline_ms fd payload (const u64 0) dlen
+              (const u64 0) (const u64 0) (const u64 0) imm)))
+
+  (fn submit_close
+    (doc "submit async close of fd; completion result = 0 on success or -1, error errno")
+    (params (loop i64) (pool i64) (fd i64) (token u64) (deadline_ms i64))
+    (ret i64) (effects io alloc task)
+    (return (call submit_common loop pool (cast wrap u64 (call kind_close))
+              (call j_close) token deadline_ms fd (const i64 0)
+              (const u64 0) (const u64 0) (const u64 0) (const u64 0)
+              (const u64 0) (const i64 0))))
+
+  (fn submit_read_file
+    (doc "submit async read of an entire file (up to 64 MiB); completion result = owned bytes handle (>0, free with bytes.free) or -1, error errno")
+    (params (loop i64) (pool i64) (path string) (token u64) (deadline_ms i64))
+    (ret i64) (effects io alloc task)
+    (let perr (call path_error path))
+    (let payload (const i64 0))
+    (if (eq perr (const i64 0))
+      (do
+        (set payload (call copy_string path))
+        (if (le payload (const i64 0))
+          (do (return (const i64 -1)))
+          (do)))
+      (do))
+    (return (call submit_common loop pool (cast wrap u64 (call kind_read_file))
+              (call j_read_file) token deadline_ms (const i64 0) payload
+              (str.len path) (const u64 0) (const u64 0) (const u64 0)
+              (const u64 0) perr)))
+
+  (fn submit_write_file
+    (doc "submit async create/truncate write of data to path (up to 64 MiB); completion result = bytes written or -1, error errno")
+    (params (loop i64) (pool i64) (path string) (data string) (token u64)
+            (deadline_ms i64))
+    (ret i64) (effects io alloc task)
+    (let perr (call path_error path))
+    (let dlen (str.len data))
+    (let imm (const i64 0))
+    (if (ne perr (const i64 0))
+      (do (set imm perr))
+      (do
+        (if (gt dlen (call max_bytes))
+          (do (set imm (call efbig)))
+          (do))))
+    (let payload (const i64 0))
+    (if (eq imm (const i64 0))
+      (do
+        (set payload (call copy_path_data path data))
+        (if (le payload (const i64 0))
+          (do (return (const i64 -1)))
+          (do)))
+      (do))
+    (return (call submit_common loop pool (cast wrap u64 (call kind_write_file))
+              (call j_write_file) token deadline_ms (const i64 0) payload
+              (str.len path) dlen (const u64 0) (const u64 0) (const u64 0)
+              imm)))
+
+  (fn submit_append_file
+    (doc "submit async append of data to path (creates path; up to 64 MiB); completion result = bytes written or -1, error errno")
+    (params (loop i64) (pool i64) (path string) (data string) (token u64)
+            (deadline_ms i64))
+    (ret i64) (effects io alloc task)
+    (let perr (call path_error path))
+    (let dlen (str.len data))
+    (let imm (const i64 0))
+    (if (ne perr (const i64 0))
+      (do (set imm perr))
+      (do
+        (if (gt dlen (call max_bytes))
+          (do (set imm (call efbig)))
+          (do))))
+    (let payload (const i64 0))
+    (if (eq imm (const i64 0))
+      (do
+        (set payload (call copy_path_data path data))
+        (if (le payload (const i64 0))
+          (do (return (const i64 -1)))
+          (do)))
+      (do))
+    (return (call submit_common loop pool (cast wrap u64 (call kind_append))
+              (call j_append) token deadline_ms (const i64 0) payload
+              (str.len path) dlen (const u64 0) (const u64 0) (const u64 0)
+              imm)))
+
+  (fn submit_append
+    (doc "alias of submit_append_file: submit async append of data to path")
+    (params (loop i64) (pool i64) (path string) (data string) (token u64)
+            (deadline_ms i64))
+    (ret i64) (effects io alloc task)
+    (return (call submit_append_file loop pool path data token deadline_ms)))
+
+  ; --- completion / cancellation / poll integration ---
+
+  (fn harvest
+    (doc "drain finished worker jobs into the loop completion queue; returns number of op completions delivered")
+    (params (loop i64) (pool i64)) (ret u64) (effects io alloc task)
+    (let st (call pool_state pool))
+    (if (eq st (const i64 0))
+      (do (return (const u64 0)))
+      (do))
+    (if (or (ne (call get st (const u64 128)) (cast wrap u64 loop))
+            (eq (call loop_backend loop) (const u32 0)))
+      (do (return (const u64 0)))
+      (do))
+    (let m (cast wrap i64 (call get st (const u64 16))))
+    (let delivered (const u64 0))
+    (if (not (call sync_mutex_lock m))
+      (do (return (const u64 0)))
+      (do))
+    (let jcap (call get st (const u64 64)))
+    (let i (const u64 0))
+    (while (lt i jcap) (do
+      (let off (call job_base st i))
+      (if (eq (call get st off) (const u64 3))
+        (do
+          (let opu (call get st (add off (const u64 16))))
+          (let jkind (call get st (add off (const u64 24))))
+          (let res (call get st (add off (const u64 88))))
+          (let err (call get st (add off (const u64 96))))
+          (let opid (cast wrap i64 opu))
+          (let pending (const bool false))
+          (if (gt opid (const i64 0))
+            (do (set pending (eq (call op_state loop opid) (const u32 1))))
+            (do))
+          (if pending
+            (do
+              (if (call op_finish loop opid (cast wrap i64 res) (cast wrap i64 err))
+                (do
+                  (call put st off (const u64 0))
+                  (call live_dec_locked st)
+                  (set delivered (add delivered (const u64 1))))
+                (do)))
+            (do
+              (let rv (cast wrap i64 res))
+              (let ev (cast wrap i64 err))
+              (if (and (eq jkind (call j_read_file))
+                       (and (eq ev (const i64 0)) (gt rv (const i64 0))))
+                (do (bytes.free rv))
+                (do))
+              (call put st off (const u64 0))
+              (call live_dec_locked st))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (let u0 (call unlock m))
+    (call pool_dispatch_priv st)
+    (return delivered))
+
+  (fn poll
+    (doc "run one loop iteration (anio.poll) and harvest finished file jobs into the loop completion queue; returns the anio.poll ready count")
+    (params (loop i64) (pool i64) (timeout_ms i64)) (ret i64)
+    (effects io alloc task)
+    (let r (call anio_poll loop timeout_ms))
+    (let st (call pool_state pool))
+    (if (eq st (const i64 0))
+      (do (return r))
+      (do))
+    (if (ne (call get st (const u64 128)) (cast wrap u64 loop))
+      (do (return r))
+      (do))
+    (let delivered (call harvest loop pool))
+    (return r))
+
+  (fn cancel
+    (doc "cancel a pending file operation: op_cancel the loop op and remove/discard the pool job; true if the op was pending")
+    (params (loop i64) (pool i64) (op i64)) (ret bool) (effects io alloc task)
+    (let st (call pool_state pool))
+    (if (eq st (const i64 0))
+      (do (return (const bool false)))
+      (do))
+    (if (or (ne (call get st (const u64 128)) (cast wrap u64 loop))
+            (ne (call op_state loop op) (const u32 1)))
+      (do (return (const bool false)))
+      (do))
+    (if (not (call op_cancel loop op))
+      (do (return (const bool false)))
+      (do))
+    (let m (cast wrap i64 (call get st (const u64 16))))
+    (if (not (call sync_mutex_lock m))
+      (do (return (const bool true)))
+      (do))
+    (let jcap (call get st (const u64 64)))
+    (let i (const u64 0))
+    (let found (const bool false))
+    (let slot_idx (const u64 0))
+    (let off (const u64 0))
+    (let state (const u64 0))
+    (let opu (cast wrap u64 op))
+    (while (and (not found) (lt i jcap)) (do
+      (let jo (call job_base st i))
+      (let js (call get st jo))
+      (if (and (ne js (const u64 0))
+               (eq (call get st (add jo (const u64 16))) opu))
+        (do
+          (set found (const bool true))
+          (set slot_idx i)
+          (set off jo)
+          (set state js))
+        (do))
+      (set i (add i (const u64 1)))))
+    (if (not found)
+      (do
+        (let u0 (call unlock m))
+        (return (const bool true)))
+      (do))
+    (if (eq state (const u64 1))
+      (do
+        (let payload (cast wrap i64 (call get st (add off (const u64 40)))))
+        (call put st (add off (const u64 40)) (const u64 0))
+        (call put st off (const u64 0))
+        (call live_dec_locked st)
+        (let removed (call queue_remove_locked st slot_idx))
+        (let u1 (call unlock m))
+        (if (gt payload (const i64 0))
+          (do (bytes.free payload))
+          (do))
+        (return (const bool true)))
+      (do))
+    (if (eq state (const u64 2))
+      (do
+        (call put st (add off (const u64 104)) (const u64 1))
+        (let u2 (call unlock m))
+        (return (const bool true)))
+      (do))
+    (if (eq state (const u64 3))
+      (do
+        (let jkind (call get st (add off (const u64 24))))
+        (let res (cast wrap i64 (call get st (add off (const u64 88)))))
+        (let err (cast wrap i64 (call get st (add off (const u64 96)))))
+        (call put st off (const u64 0))
+        (call live_dec_locked st)
+        (let u3 (call unlock m))
+        (if (and (eq jkind (call j_read_file))
+                 (and (eq err (const i64 0)) (gt res (const i64 0))))
+          (do (bytes.free res))
+          (do))
+        (return (const bool true)))
+      (do))
+    (let u4 (call unlock m))
+    (return (const bool true)))
+
+  (fn op_data
+    (doc "copy the result bytes of a completed submit_read_file op; empty for non-read/error/pending/unknown ops; result handle stays owned by caller until bytes.free")
+    (params (loop i64) (op i64)) (ret string) (effects io alloc)
+    (if (ne (call op_state loop op) (const u32 2))
+      (do (return ""))
+      (do))
+    (if (ne (call op_kind loop op) (call kind_read_file))
+      (do (return ""))
+      (do))
+    (if (ne (call op_error loop op) (const i64 0))
+      (do (return ""))
+      (do))
+    (let h (call op_result loop op))
+    (if (le h (const i64 0))
+      (do (return ""))
+      (do))
+    (if (not (bytes.is_live h))
+      (do (return ""))
+      (do))
+    (let n (bytes.len h))
+    (if (eq n (const u64 0))
+      (do (return ""))
+      (do))
+    (return (bytes.slice_to_string h (const u64 0) n))))
