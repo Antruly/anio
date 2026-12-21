@@ -81,12 +81,10 @@
     (if (le loop (const i64 0))
       (do (return (const bool false)))
       (do))
-    (let bh (bytes.load_u64_le loop (const u64 0) (const u64 18446744073709551615)))
-    (if (eq bh (const u64 18446744073709551615))
-      (do (return (const bool false)))
-      (do))
-    (let heap (bytes.load_u64_le loop (const u64 16) (const u64 0)))
-    (return (ne heap (const u64 0))))
+    ; backend_tag is initialized to 1/2 by loop constructors and cleared to 0
+    ; in the loop_free tombstone; invalid handles also read back 0.
+    (let tag (bytes.load_u64_le loop (const u64 152) (const u64 0)))
+    (return (ne tag (const u64 0))))
 
   (fn loop_tag_of
     (private)
@@ -2040,7 +2038,11 @@
   (fn poll
     (doc "run one loop iteration; returns ready event count or -1 on syscall error")
     (params (loop i64) (timeout_ms i64)) (ret i64) (effects io alloc)
-    (if (not (call valid_loop loop))
+    (if (le loop (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (let backend (bytes.load_u64_le loop (const u64 152) (const u64 0)))
+    (if (eq backend (const u64 0))
       (do (return (const i64 0)))
       (do))
     (if (ne (call load_field loop (const u64 40)) (const u64 0))
@@ -2049,7 +2051,6 @@
         (call store_field loop (const u64 56) (const u64 0))
         (return (const i64 0)))
       (do))
-    (let backend (call load_field loop (const u64 152)))
     (if (eq backend (const u64 2))
       (do (return (call poll_iocp loop timeout_ms)))
       (do))
@@ -2117,9 +2118,6 @@
       (do (return (const u64 0)))
       (do))
     (let ready (cast wrap i64 (call load_field loop (const u64 64))))
-    (if (le ready (const i64 0))
-      (do (return (const u64 0)))
-      (do))
     (let off (shl index (const u64 4)))
     (return (bytes.load_u64_le ready off (const u64 0))))
 
@@ -2134,9 +2132,6 @@
       (do (return (const u32 0)))
       (do))
     (let ready (cast wrap i64 (call load_field loop (const u64 64))))
-    (if (le ready (const i64 0))
-      (do (return (const u32 0)))
-      (do))
     (let base (add (shl index (const u64 4)) (const u64 8)))
     (let bits (bytes.load_u64_le ready base (const u64 0)))
     (return (cast wrap u32 bits)))
