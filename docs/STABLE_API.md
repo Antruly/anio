@@ -33,7 +33,11 @@ snapshot and should be included in the next vendored snapshot. This document
 describes the exported surface currently in `src/anio.anl`,
 `src/anio_tcp.anl`, `src/anio_op_tcp.anl`, `src/anio_worker.anl`,
 `src/anio_dns.anl`, `src/anio_tls.anl` and `src/anio_uring.anl` (plus
-internal `src/anio_uring_core.anl`), not planned additions.
+internal `src/anio_uring_core.anl`), not planned additions. The benchmark-matrix slice (`bench/`, `make
+bench-matrix-test`, `tests/anio_bench_matrix_smoke.py`) adds no exported API;
+its 2026-12-22 result records Phase 1 gate FAIL (the 1k concurrent DNS burst
+cell; timer, cancellation, TCP, UDP and RSS cells pass in that run) and Phase 2
+NOT_MET, with unimplemented workloads marked unverified.
 
 ## 1. Scope and boundary
 
@@ -891,6 +895,7 @@ ANLANG_ROOT=/home/zwy/AnLangCode make tls-transport-test # tests/anio_tls_transp
 ANLANG_ROOT=/home/zwy/AnLangCode make iocp-test     # tests/anio_iocp_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make mem-test      # tests/anio_mem_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make uring-test    # tests/anio_uring_smoke.py
+ANLANG_ROOT=/home/zwy/AnLangCode make bench-matrix-test # tests/anio_bench_matrix_smoke.py
 ```
 
 `make test` builds and runs an interpreter and native AnLang program covering
@@ -950,7 +955,16 @@ timeout and legacy recv/send completion mapping, verifies cancel and deadline
 late-CQE dead-letter cleanup, checks `ANIO_BACKEND` provider selection and
 explicit `ENOSYS` fallback via `ANIO_IO_URING_DISABLE=1`, and prints a visible
 `SKIP io_uring unavailable` marker (while still testing epoll fallback) when
-the host kernel/qemu rejects io_uring. The same IOCP program is run on the Windows 10 VM through
+the host kernel/qemu rejects io_uring. `make bench-matrix-test` runs the benchmark drivers in quick
+interpreter+native mode, then the full matrix (`bench/run.sh --matrix --reps 5`)
+and validates `bench/results/<date>-<host>.json`/`.md`: medians recomputed from
+raw runs, Phase 1 gate ratios/geomeans, Phase 2 target status and unverified
+workload lists (100k timers, 10k timer cancellations, TCP/UDP echo, 1k DNS
+burst and RSS per 1k timers/connections against libuv/Asio). It validates the
+measurement and honest reporting; the committed 2026-12-22 result is a Phase 1
+gate FAIL on the 1k concurrent DNS burst (all timer/cancellation/TCP/UDP/RSS
+cells pass in that run) and Phase 2 NOT_MET, so no parity or +30-50% claim is
+made. The same IOCP program is run on the Windows 10 VM through
 `tests/anio_iocp_smoke.py --vm`, covering IOCP completion-port setup,
 `loop_wake`/`loop_stop` wakeup, timers, `add_fd`/`remove_fd`, `submit_*`
 validation/rollback, overlapped accept/connect/send/recv, `ready_data`,

@@ -163,3 +163,17 @@ Phase 1 gate on one tail-latency cell (1x64 B p99 ratio 2.53x; 1x4096 B p99
 ratio 1.17x). Both results are archived honestly in
 `docs/evidence/ANIO_EVIDENCE.md`; no Phase 1 PASS or Phase 2 claim is made from
 these loaded-host reruns.
+
+**Matrix status (2026-12-22):** the expanded `bench/run.sh --matrix --reps 5`
+matrix at anio engine commit `2fc4ba1` (result artifact
+`bench/results/2026-12-22-zwy-unbuntu26.json`, schema 2) compares timer storm
+(100k), timer cancellation (10k), TCP echo, UDP echo, a 1k concurrent DNS burst
+against a local mock resolver, and RSS per 1k timers/connections against libuv
+1.51.0 and Asio 1.30.2 with the same compiler/flags. Phase 1 gate: **FAIL**
+(geomean throughput 1.0261x, p99 0.8906x; failing cell: 1k concurrent DNS
+burst 0.074x throughput / 16.72x p99 latency at 65.1 MiB RSS; all timer,
+cancellation, TCP echo, UDP echo and RSS cells pass in that run). Phase 2:
+**NOT_MET** (+2.6% geomean throughput uplift, +10.9% p99 reduction) with
+pipelined request/response, file I/O, repeating timers, larger
+TCP cells and DNS warm-cache lookups marked unverified. No Phase 1/Phase 2
+claim is made; the full tables are in `docs/BENCHMARKS.md`.

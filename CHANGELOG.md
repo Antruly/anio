@@ -32,6 +32,30 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- Phase 1/2 benchmark acceptance matrix expansion (pure AnLang engine; no
+  C/C++ engine code): added `bench/anl/anio_timer_cancel_bench.anl`,
+  `bench/anl/anio_udp_echo.anl` and `bench/anl/anio_dns_burst.anl` plus
+  same-workload libuv/Asio reference drivers for timer cancellation, UDP echo
+  and raw-UDP DNS burst (`bench/ref/uv_*`, `bench/ref/asio_*`), and
+  `bench/dns_mock.py` local mock resolver. `bench/runner.py`/`bench/run.sh`
+  gained a `--matrix` mode, schema-2 JSON with raw per-repetition runs,
+  kernel/compiler/flags/dependency metadata, medians, RSS per 1k
+  timers/connections metrics, a Phase 1 parity gate (throughput >= 0.97x,
+  p50/p99 <= 1.05x, RSS <= 1.05x, geomean >= 1.00x) and an explicit Phase 2
+  +30-50% target evaluation with unverified workload markers. Added
+  `tests/anio_bench_matrix_smoke.py` and `make bench-matrix-test` (quick
+  interpreter+native smoke, then `bench/run.sh --matrix --reps 5`, plus
+  independent median/gate/status/Markdown validation). New result
+  `bench/results/2026-12-22-zwy-unbuntu26.json` reports Phase 1 gate **FAIL**
+  honestly (only the 1k concurrent DNS burst cell fails: 0.074x throughput /
+  16.72x p99 at 65.1 MiB RSS; all timer, cancellation, TCP, UDP and RSS cells
+  pass) and Phase 2 **NOT_MET** (+2.6% geomean throughput uplift, +10.9% p99
+  reduction), with pipelined request/response, file I/O, repeating timers,
+  larger TCP cells and DNS warm-cache lookups marked unverified. Updated
+  `docs/BENCHMARKS.md` with the full matrix tables and root-cause notes,
+  plus `docs/API.md`, `docs/STABLE_API.md`, `docs/OP_MODEL.md`,
+  `docs/REFERENCE_IMPLS.md`, `docs/evidence/ANIO_EVIDENCE.md` and archived the
+  prior 2026-12-22 reps9 result under `docs/evidence/`.
 - Cross-platform evidence kit: `tests/anio_evidence_smoke.py` (pure-AnLang
   consistency probe covering loop wake/stop, timers, op model/deadline/cancel,
   and TCP loopback echo on epoll and IOCP, plus artifact validation and VM

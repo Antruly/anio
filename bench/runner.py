@@ -11,14 +11,20 @@ rusage with wait4(2), takes medians, and writes:
 
 No numbers are synthesized: unavailable or failing drivers become rows with
 status "failed" and an explicit reason, while other rows still run.
+
+The Phase 1 parity gate and the Phase 2 +30-50% target evaluation are both
+recorded explicitly. Missing workload classes are listed as unverified rather
+than reported as passing.
 """
 import argparse
+import copy
 import datetime
 import json
 import math
 import os
 import platform
 import re
+import select
 import signal
 import socket
 import statistics
@@ -27,25 +33,44 @@ import sys
 import tempfile
 import time
 
+FULL_CONFIG = {
+    "reps": 5,
+    "timer": {"timers": 100000, "delay_ms": 0},
+    "timer_cancel": {"timers": 10000},
+    "tcp": {
+        "connections": [1, 64, 256],
+        "payloads": [64, 4096],
+        "messages": 200,
+    },
+    "udp": {
+        "connections": [1, 64, 256],
+        "payloads": [64, 4096],
+        "messages": 200,
+    },
+    "dns": {"lookups": 1000},
+    "rss": {"timers": 1000, "connections": 1000, "payload": 64},
+}
+
 MODE_CONFIG = {
     "quick": {
         "reps": 1,
         "timer": {"timers": 200, "delay_ms": 0},
+        "timer_cancel": {"timers": 200},
         "tcp": {
             "connections": [1, 64, 256],
             "payloads": [64, 4096],
             "messages": 1,
         },
-    },
-    "full": {
-        "reps": 5,
-        "timer": {"timers": 100000, "delay_ms": 0},
-        "tcp": {
-            "connections": [1, 64, 256],
-            "payloads": [64, 4096],
-            "messages": 200,
+        "udp": {
+            "connections": [1, 16],
+            "payloads": [64],
+            "messages": 1,
         },
+        "dns": {"lookups": 16},
+        "rss": {"timers": 200, "connections": 64, "payload": 64},
     },
+    "full": copy.deepcopy(FULL_CONFIG),
+    "matrix": copy.deepcopy(FULL_CONFIG),
 }
 
 IMPL_ORDER = ["anio", "anio-interp", "libuv", "asio"]
@@ -66,6 +91,15 @@ IMPL_META = {
         "backend": "asio-cpp",
         "status_key": "asio",
     },
+}
+
+WORKLOAD_LABELS = {
+    "timer": "Loop/timer storm (one-shot timers)",
+    "timer_cancel": "Timer cancellation",
+    "tcp": "TCP echo",
+    "udp": "UDP echo",
+    "dns": "DNS burst (local mock resolver)",
+    "rss": "RSS per 1k timers/connections",
 }
 
 
@@ -272,6 +306,8 @@ def median_float(values, digits=3):
 
 
 def fmt_ns(ns):
+    if ns is None:
+        return "-"
     if ns >= 1000000000:
         return f"{ns / 1e9:.3f} s"
     if ns >= 1000000:
@@ -286,24 +322,55 @@ def fmt_rate(rate):
 
 
 def fmt_rss(kb):
+    if kb is None:
+        return "-"
     if kb >= 1024:
         return f"{kb / 1024:.1f} MiB"
     return f"{kb} KiB"
 
 
+def driver_workload(workload, params):
+    if workload == "rss":
+        return "timer" if params.get("kind") == "timers" else "tcp"
+    return workload
+
+
+def expected_spec(workload, params):
+    driver = driver_workload(workload, params)
+    if driver == "timer":
+        return driver, "fired", params["timers"]
+    if driver == "timer_cancel":
+        return driver, "cancelled", params["timers"]
+    if driver in ("tcp", "udp"):
+        return driver, "completed", params["connections"] * params["messages"]
+    if driver == "dns":
+        return driver, "completed", params["lookups"]
+    raise ValueError(f"unknown workload {workload}")
+
+
 def build_argv(impl, workload, path, params, meta, base_env):
-    args = []
-    if workload == "timer":
+    driver = driver_workload(workload, params)
+    if driver == "timer":
         args = [
             "--timers", str(params["timers"]),
             "--delay-ms", str(params["delay_ms"]),
         ]
-    else:
+    elif driver == "timer_cancel":
+        args = ["--timers", str(params["timers"])]
+    elif driver in ("tcp", "udp"):
         args = [
             "--connections", str(params["connections"]),
             "--messages", str(params["messages"]),
             "--payload", str(params["payload"]),
         ]
+    elif driver == "dns":
+        args = [
+            "--lookups", str(params["lookups"]),
+            "--port", str(meta.get("dns_port", "0")),
+            "--timeout-ms", "5000",
+        ]
+    else:
+        args = []
     if impl == "anio-interp":
         anlang_bin = meta.get("anlang_bin", "")
         argv = [anlang_bin, "run", path, "--"] + args
@@ -316,7 +383,8 @@ def build_argv(impl, workload, path, params, meta, base_env):
     return [path] + args, base_env
 
 
-def execute_row(impl, workload, params, status_info, meta, reps, timeout_s, base_env, time_bin=None):
+def execute_row(impl, workload, params, status_info, meta, reps, timeout_s,
+                base_env, time_bin=None):
     row = {
         "workload": workload,
         "impl": impl,
@@ -335,6 +403,13 @@ def execute_row(impl, workload, params, status_info, meta, reps, timeout_s, base
     path = status_info.get("path", "")
     if not path or not os.path.exists(path):
         row["reason"] = f"driver binary/module missing: {path or '(empty path)'}"
+        return row
+    driver, expected_key, expected_count = expected_spec(workload, params)
+    if driver == "dns" and not meta.get("dns_port"):
+        row["reason"] = (
+            "DNS mock resolver unavailable: "
+            + (meta.get("dns_mock_error") or "not started")
+        )
         return row
 
     argv, env = build_argv(impl, workload, path, params, meta, base_env)
@@ -359,15 +434,22 @@ def execute_row(impl, workload, params, status_info, meta, reps, timeout_s, base
                 + (f": {detail}" if detail else "")
             )
             return row
-        expected_key = "fired" if workload == "timer" else "completed"
-        expected_count = (
-            params["timers"] if workload == "timer"
-            else params["connections"] * params["messages"]
-        )
         if parsed.get(expected_key) != expected_count:
             row["reason"] = (
                 f"incomplete workload on rep {rep + 1}: "
                 f"{expected_key}={parsed.get(expected_key)} expected {expected_count}"
+            )
+            return row
+        if driver == "dns" and parsed.get("validated") != expected_count:
+            row["reason"] = (
+                f"incomplete validation on rep {rep + 1}: "
+                f"validated={parsed.get('validated')} expected {expected_count}"
+            )
+            return row
+        if driver == "timer_cancel" and parsed.get("fired", 1) != 0:
+            row["reason"] = (
+                f"timer fired after cancellation on rep {rep + 1}: "
+                f"fired={parsed.get('fired')}"
             )
             return row
         elapsed_ns = parsed.get("elapsed_ns", 0)
@@ -387,8 +469,14 @@ def execute_row(impl, workload, params, status_info, meta, reps, timeout_s, base
             "max_rss_kb": res["max_rss_kb"],
             "wall_ns": res["wall_ns"],
         }
-        if workload == "timer":
+        if parsed.get("schedule_ns") is not None:
             record["schedule_ns"] = parsed.get("schedule_ns")
+        if parsed.get("drain_ns") is not None:
+            record["drain_ns"] = parsed.get("drain_ns")
+        if parsed.get("submit_ns") is not None:
+            record["submit_ns"] = parsed.get("submit_ns")
+        if parsed.get("validated") is not None:
+            record["validated"] = parsed.get("validated")
         run_records.append(record)
 
     row["reps"] = len(run_records)
@@ -410,17 +498,32 @@ def execute_row(impl, workload, params, status_info, meta, reps, timeout_s, base
         ),
         "max_rss_kb": median_int([r["max_rss_kb"] for r in run_records]),
     }
-    if workload == "timer":
-        metrics["schedule_ns"] = median_int(
-            [r["schedule_ns"] for r in run_records]
-        )
-    else:
+    for opt_key in ("schedule_ns", "drain_ns", "submit_ns", "validated"):
+        if all(opt_key in r and isinstance(r[opt_key], int)
+               for r in run_records):
+            metrics[opt_key] = median_int([r[opt_key] for r in run_records])
+    if driver in ("tcp", "udp"):
         metrics["bytes_per_s"] = round(
             metrics["throughput_per_s"] * params["payload"] * 2.0, 3
         )
+    if driver in ("timer", "timer_cancel"):
+        if params.get("timers", 0) > 0:
+            metrics["rss_kb_per_1k_timers"] = round(
+                metrics["max_rss_kb"] * 1000.0 / params["timers"], 3
+            )
+    elif driver in ("tcp", "udp"):
+        if params.get("connections", 0) > 0:
+            metrics["rss_kb_per_1k_connections"] = round(
+                metrics["max_rss_kb"] * 1000.0 / params["connections"], 3
+            )
     row["metrics"] = metrics
     return row
 
+
+def geomean(vals):
+    if not vals:
+        return None
+    return round(math.exp(sum(math.log(v) for v in vals) / len(vals)), 4)
 
 
 def compute_gate(rows):
@@ -440,12 +543,27 @@ def compute_gate(rows):
         refs = [impls[i] for i in ("libuv", "asio") if i in impls]
         refs_ok = [r for r in refs if r["status"] == "ok"]
         entry = {"workload": workload, "params": params}
-        if (anio is None or anio["status"] != "ok" or not refs_ok):
+        if anio is None or anio["status"] != "ok" or not refs_ok:
             entry["status"] = "incomplete"
             entry["reason"] = "missing ok anio or reference row"
             entries.append(entry)
             continue
         am = anio["metrics"]
+        if workload == "rss":
+            best = min(refs_ok, key=lambda r: r["metrics"]["max_rss_kb"])
+            ratio_rss = am["max_rss_kb"] / max(best["metrics"]["max_rss_kb"], 1)
+            checks = {"rss": ratio_rss <= 1.05}
+            entry.update({
+                "kind": "rss",
+                "status": "ok" if all(checks.values()) else "fail",
+                "anio_max_rss_kb": am["max_rss_kb"],
+                "best_ref_max_rss_kb": best["metrics"]["max_rss_kb"],
+                "best_ref_rss_impl": best["impl"],
+                "rss_ratio": round(ratio_rss, 4),
+                "rss_pass": checks["rss"],
+            })
+            entries.append(entry)
+            continue
         best_tput = max(refs_ok, key=lambda r: r["metrics"]["throughput_per_s"])
         best_p50 = min(refs_ok, key=lambda r: r["metrics"]["p50_ns"])
         best_p99 = min(refs_ok, key=lambda r: r["metrics"]["p99_ns"])
@@ -458,6 +576,7 @@ def compute_gate(rows):
             "p99": ratio_p99 <= 1.05,
         }
         entry.update({
+            "kind": "throughput",
             "status": "ok" if all(checks.values()) else "fail",
             "anio_throughput_per_s": am["throughput_per_s"],
             "best_ref_throughput_per_s": best_tput["metrics"]["throughput_per_s"],
@@ -479,19 +598,16 @@ def compute_gate(rows):
         p99_ratios.append(ratio_p99)
         entries.append(entry)
 
-    def geomean(vals):
-        if not vals:
-            return None
-        return round(math.exp(sum(math.log(v) for v in vals) / len(vals)), 4)
-
     geo_t = geomean(tput_ratios)
     geo_p99 = geomean(p99_ratios)
     all_cells = bool(entries) and all(e.get("status") == "ok" for e in entries)
     geo_ok = geo_t is not None and geo_t >= 1.0
     return {
+        "phase": "Phase 1 parity",
         "criteria": {
             "throughput_min_ratio": 0.97,
             "latency_max_ratio": 1.05,
+            "rss_max_ratio": 1.05,
             "geomean_throughput_min_ratio": 1.00,
         },
         "rows": entries,
@@ -501,6 +617,121 @@ def compute_gate(rows):
         "geomean_pass": geo_ok,
         "status": "PASS" if (all_cells and geo_ok) else "FAIL",
     }
+
+
+def compute_phase2(rows, gate):
+    """Evaluate the Phase 2 +30-50% targets honestly on measured classes."""
+    measured = [
+        e for e in gate["rows"]
+        if e.get("kind") == "throughput" and e.get("status") in ("ok", "fail")
+    ]
+    by_class = {}
+    for e in measured:
+        by_class.setdefault(e["workload"], []).append(e)
+    classes = []
+    for workload, cells in sorted(by_class.items()):
+        geo_t = geomean([c["throughput_ratio"] for c in cells])
+        geo_p99 = geomean([c["p99_ratio"] for c in cells])
+        classes.append({
+            "workload": workload,
+            "cells": len(cells),
+            "geomean_throughput_ratio": geo_t,
+            "geomean_throughput_uplift": round(geo_t - 1.0, 4) if geo_t else None,
+            "geomean_p99_ratio": geo_p99,
+            "geomean_p99_reduction": round(1.0 - geo_p99, 4) if geo_p99 else None,
+            "best_cell_throughput_ratio": max(
+                c["throughput_ratio"] for c in cells
+            ),
+            "phase1_parity": all(c["status"] == "ok" for c in cells),
+        })
+    geo_t = geomean([c["throughput_ratio"] for c in measured])
+    geo_p99 = geomean([c["p99_ratio"] for c in measured])
+    uplift = round(geo_t - 1.0, 4) if geo_t is not None else None
+    reduction = round(1.0 - geo_p99, 4) if geo_p99 is not None else None
+    classes_30 = sum(
+        1 for c in classes
+        if c["geomean_throughput_uplift"] is not None
+        and c["geomean_throughput_uplift"] >= 0.30
+    )
+    classes_50 = sum(
+        1 for c in classes
+        if c["geomean_throughput_uplift"] is not None
+        and c["geomean_throughput_uplift"] >= 0.50
+    )
+    throughput_target_met = (
+        uplift is not None and uplift >= 0.30
+        and classes_50 >= 1
+        and classes_30 >= 3
+        and all(c["phase1_parity"] for c in classes)
+        and gate["status"] == "PASS"
+    )
+    latency_target_met = (
+        reduction is not None and reduction >= 0.30
+        and classes_30 >= 3
+        and all(c["phase1_parity"] for c in classes)
+        and gate["status"] == "PASS"
+    )
+    unverified = [
+        "pipelined request/response (no bench driver; workload class unverified)",
+        "file read/write (no async file module in this tree; workload class unverified)",
+        "repeating timers 10k (driver not implemented; unverified)",
+        "TCP 4096 connections / 64 KiB payloads (cells not in harness; unverified)",
+        "DNS warm-cache lookups (cache benchmark not compared; unverified)",
+    ]
+    status = "MET" if (throughput_target_met or latency_target_met) else "NOT_MET"
+    if status == "MET":
+        reason = "Phase 2 target met on measured workload classes"
+    elif gate["status"] != "PASS":
+        reason = (
+            "Phase 1 parity gate did not pass; Phase 2 cannot be claimed. "
+            "Measured throughput uplift geomean="
+            f"{uplift:+.4f}, p99 reduction geomean={reduction:+.4f}; "
+            "unverified classes remain."
+            if uplift is not None and reduction is not None
+            else "Phase 1 parity gate did not pass; no Phase 2 claim."
+        )
+    else:
+        reason = (
+            "Measured throughput uplift geomean="
+            f"{uplift:+.4f} (target >= +0.30 with >=1 class >= +0.50 and "
+            f">=3 classes >= +0.30; got {classes_30} classes >= +0.30 and "
+            f"{classes_50} >= +0.50); p99 reduction geomean="
+            f"{reduction:+.4f} (target >= +0.30 with >=3 classes); "
+            "pipelined request/response, file I/O, repeating timers and "
+            "larger TCP cells are unverified."
+        )
+    return {
+        "phase": "Phase 2 (+30-50% target)",
+        "criteria": {
+            "throughput_geomean_uplift_min": 0.30,
+            "throughput_single_workload_uplift_min": 0.50,
+            "throughput_classes_gain_min": 3,
+            "p99_geomean_reduction_min": 0.30,
+            "no_class_below_phase1_parity": True,
+        },
+        "measured_cells": len(measured),
+        "classes": classes,
+        "geomean_throughput_ratio": geo_t,
+        "geomean_throughput_uplift": uplift,
+        "geomean_p99_ratio": geo_p99,
+        "geomean_p99_reduction": reduction,
+        "classes_with_uplift_30pct": classes_30,
+        "classes_with_uplift_50pct": classes_50,
+        "throughput_target_met": throughput_target_met,
+        "latency_target_met": latency_target_met,
+        "target_classes": {
+            "tcp_echo": "measured",
+            "pipelined_request_response": "unverified",
+            "file_io": "unverified",
+        },
+        "unverified_workloads": unverified,
+        "status": status,
+        "reason": reason,
+    }
+
+
+def _row_line(cols):
+    return "| " + " | ".join(str(c) for c in cols) + " |"
 
 
 def render_markdown(payload):
@@ -527,13 +758,16 @@ def render_markdown(payload):
     lines.append(f"- Command: `{payload['command']}`")
     meas = payload.get("measurement", {})
     lines.append(f"- Measurement: CPU {meas.get('cpu', 'n/a')}; max RSS {meas.get('max_rss', 'n/a')}")
+    dns_mock = payload.get("dns_mock")
+    if dns_mock:
+        lines.append(f"- DNS mock: local UDP 127.0.0.1 resolver (cpu {dns_mock.get('cpu', 'unknown')})")
     lines.append("")
 
     timer_rows = [r for r in payload["results"] if r["workload"] == "timer"]
     lines.append("## Loop/timer storm (one-shot timers)")
     lines.append("")
-    lines.append("| Impl | Backend | Timers | Status | Throughput (timers/s) | p50 latency | p99 latency | Max latency | CPU% | Max RSS | Notes |")
-    lines.append("| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
+    lines.append("| Impl | Backend | Timers | Status | Throughput (timers/s) | p50 latency | p99 latency | Max latency | CPU% | Max RSS | RSS/1k timers | Notes |")
+    lines.append("| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
     for row in timer_rows:
         params = row["params"]
         if row["status"] == "ok":
@@ -542,12 +776,36 @@ def render_markdown(payload):
                 f"| {row['impl']} | {row['backend']} | {params['timers']} | ok | "
                 f"{fmt_rate(m['throughput_per_s'])} | {fmt_ns(m['p50_ns'])} | "
                 f"{fmt_ns(m['p99_ns'])} | {fmt_ns(m['max_ns'])} | "
-                f"{m['cpu_percent']:.1f}% | {fmt_rss(m['max_rss_kb'])} | |"
+                f"{m['cpu_percent']:.1f}% | {fmt_rss(m['max_rss_kb'])} | "
+                f"{fmt_rss(m.get('rss_kb_per_1k_timers'))} | |"
             )
         else:
             lines.append(
                 f"| {row['impl']} | {row['backend']} | {params['timers']} | failed | "
-                f"- | - | - | - | - | - | {row['reason']} |"
+                f"- | - | - | - | - | - | - | {row['reason']} |"
+            )
+    lines.append("")
+
+    cancel_rows = [r for r in payload["results"] if r["workload"] == "timer_cancel"]
+    lines.append("## Timer cancellation")
+    lines.append("")
+    lines.append("| Impl | Backend | Timers | Status | Throughput (cancels/s) | p50 cancel latency | p99 cancel latency | Max latency | Drain | CPU% | Max RSS | Notes |")
+    lines.append("| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
+    for row in cancel_rows:
+        p = row["params"]
+        if row["status"] == "ok":
+            m = row["metrics"]
+            lines.append(
+                f"| {row['impl']} | {row['backend']} | {p['timers']} | ok | "
+                f"{fmt_rate(m['throughput_per_s'])} | {fmt_ns(m['p50_ns'])} | "
+                f"{fmt_ns(m['p99_ns'])} | {fmt_ns(m['max_ns'])} | "
+                f"{fmt_ns(m.get('drain_ns'))} | {m['cpu_percent']:.1f}% | "
+                f"{fmt_rss(m['max_rss_kb'])} | fired=0 |"
+            )
+        else:
+            lines.append(
+                f"| {row['impl']} | {row['backend']} | {p['timers']} | failed | "
+                f"- | - | - | - | - | - | - | {row['reason']} |"
             )
     lines.append("")
 
@@ -573,6 +831,83 @@ def render_markdown(payload):
                 f"{row['impl']} | {row['backend']} | failed | - | - | - | - | - | "
                 f"{row['reason']} |"
             )
+    lines.append("")
+
+    udp_rows = [r for r in payload["results"] if r["workload"] == "udp"]
+    lines.append("## UDP echo")
+    lines.append("")
+    lines.append("| Sockets/conns | Payload | Messages/conn | Impl | Backend | Status | Throughput (pkt/s) | p50 RTT | p99 RTT | CPU% | Max RSS | Notes |")
+    lines.append("| ---: | ---: | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |")
+    for row in udp_rows:
+        p = row["params"]
+        if row["status"] == "ok":
+            m = row["metrics"]
+            lines.append(
+                f"| {p['connections']} | {p['payload']} B | {p['messages']} | "
+                f"{row['impl']} | {row['backend']} | ok | "
+                f"{fmt_rate(m['throughput_per_s'])} | {fmt_ns(m['p50_ns'])} | "
+                f"{fmt_ns(m['p99_ns'])} | {m['cpu_percent']:.1f}% | "
+                f"{fmt_rss(m['max_rss_kb'])} | |"
+            )
+        else:
+            lines.append(
+                f"| {p['connections']} | {p['payload']} B | {p['messages']} | "
+                f"{row['impl']} | {row['backend']} | failed | - | - | - | - | - | "
+                f"{row['reason']} |"
+            )
+    lines.append("")
+
+    dns_rows = [r for r in payload["results"] if r["workload"] == "dns"]
+    lines.append("## DNS burst (local mock resolver)")
+    lines.append("")
+    lines.append("| Lookups | Impl | Backend | Status | Throughput (resolves/s) | p50 latency | p99 latency | Max latency | CPU% | Max RSS | Notes |")
+    lines.append("| ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
+    for row in dns_rows:
+        p = row["params"]
+        if row["status"] == "ok":
+            m = row["metrics"]
+            lines.append(
+                f"| {p['lookups']} | {row['impl']} | {row['backend']} | ok | "
+                f"{fmt_rate(m['throughput_per_s'])} | {fmt_ns(m['p50_ns'])} | "
+                f"{fmt_ns(m['p99_ns'])} | {fmt_ns(m['max_ns'])} | "
+                f"{m['cpu_percent']:.1f}% | {fmt_rss(m['max_rss_kb'])} | "
+                f"validated={m.get('validated', '-')} |"
+            )
+        else:
+            lines.append(
+                f"| {p['lookups']} | {row['impl']} | {row['backend']} | failed | "
+                f"- | - | - | - | - | - | {row['reason']} |"
+            )
+    lines.append("")
+
+    rss_rows = [r for r in payload["results"] if r["workload"] == "rss"]
+    lines.append("## RSS per 1k timers/connections")
+    lines.append("")
+    lines.append("| Kind | Units | Impl | Backend | Status | Max RSS | RSS/1k | CPU% | Notes |")
+    lines.append("| --- | ---: | --- | --- | --- | ---: | ---: | ---: | --- |")
+    for row in rss_rows:
+        p = row["params"]
+        if row["status"] == "ok":
+            m = row["metrics"]
+            if p.get("kind") == "timers":
+                units = p["timers"]
+                per = m.get("rss_kb_per_1k_timers")
+                label = "timers"
+            else:
+                units = p["connections"]
+                per = m.get("rss_kb_per_1k_connections")
+                label = "connections"
+            lines.append(
+                f"| {label} | {units} | {row['impl']} | {row['backend']} | ok | "
+                f"{fmt_rss(m['max_rss_kb'])} | {fmt_rss(per)} | "
+                f"{m['cpu_percent']:.1f}% | |"
+            )
+        else:
+            lines.append(
+                f"| {p.get('kind', '?')} | - | {row['impl']} | {row['backend']} | failed | "
+                f"- | - | - | {row['reason']} |"
+            )
+    lines.append("")
 
     gate = payload.get("gate")
     if gate:
@@ -582,7 +917,9 @@ def render_markdown(payload):
             f"Overall: **{gate['status']}** — per-cell throughput >= "
             f"{gate['criteria']['throughput_min_ratio']}x, p50/p99 latency <= "
             f"{gate['criteria']['latency_max_ratio']}x of the better reference, "
-            f"geomean throughput >= {gate['criteria']['geomean_throughput_min_ratio']}x."
+            f"RSS <= {gate['criteria'].get('rss_max_ratio', 1.05)}x of the better "
+            f"reference, geomean throughput >= "
+            f"{gate['criteria']['geomean_throughput_min_ratio']}x."
         )
         lines.append("")
         lines.append(
@@ -590,12 +927,18 @@ def render_markdown(payload):
             f"geomean p99 ratio: {gate['geomean_p99_ratio']}."
         )
         lines.append("")
-        lines.append("| Workload | Params | Status | Throughput ratio (better ref) | p50 ratio | p99 ratio |")
+        lines.append("| Workload | Params | Status | Throughput/RSS ratio (better ref) | p50 ratio | p99 ratio |")
         lines.append("| --- | --- | --- | ---: | ---: | ---: |")
         for e in gate["rows"]:
             if e.get("status") == "incomplete":
                 lines.append(
                     f"| {e['workload']} | `{e['params']}` | incomplete | - | - | - |"
+                )
+                continue
+            if e.get("kind") == "rss":
+                lines.append(
+                    f"| {e['workload']} | `{e['params']}` | {e['status']} | "
+                    f"rss {e['rss_ratio']:.4f}x ({e['best_ref_rss_impl']}) | - | - |"
                 )
                 continue
             lines.append(
@@ -605,7 +948,97 @@ def render_markdown(payload):
                 f"{e['p99_ratio']:.4f}x ({e['best_ref_p99_impl']}) |"
             )
         lines.append("")
+
+    phase2 = payload.get("phase2")
+    if phase2:
+        lines.append("## Phase 2 target (+30-50%)")
+        lines.append("")
+        lines.append(f"Overall: **{phase2['status']}** — {phase2['reason']}")
+        lines.append("")
+        lines.append(
+            f"Measured-cell geomean throughput uplift: "
+            f"{phase2['geomean_throughput_uplift']:+.4f}; "
+            f"geomean p99 reduction: {phase2['geomean_p99_reduction']:+.4f}. "
+            f"Classes with >= +30% uplift: {phase2['classes_with_uplift_30pct']}; "
+            f">= +50%: {phase2['classes_with_uplift_50pct']}."
+        )
+        lines.append("")
+        lines.append("| Workload class | Cells | Geomean throughput ratio | Uplift | Geomean p99 ratio | p99 reduction | Phase 1 parity |")
+        lines.append("| --- | ---: | ---: | ---: | ---: | ---: | --- |")
+        for c in phase2["classes"]:
+            lines.append(
+                f"| {c['workload']} | {c['cells']} | {c['geomean_throughput_ratio']}x | "
+                f"{c['geomean_throughput_uplift']:+.4f} | {c['geomean_p99_ratio']}x | "
+                f"{c['geomean_p99_reduction']:+.4f} | "
+                f"{'pass' if c['phase1_parity'] else 'fail'} |"
+            )
+        lines.append("")
+        lines.append("Target workload classes: " + "; ".join(
+            f"{k}={v}" for k, v in phase2["target_classes"].items()
+        ))
+        lines.append("")
+        lines.append("Unverified workloads/classes:")
+        for item in phase2["unverified_workloads"]:
+            lines.append(f"- {item}")
+        lines.append("")
     return "\n".join(lines)
+
+
+def start_dns_mock(repo, allowed_cpus):
+    script = os.path.join(repo, "bench", "dns_mock.py")
+    if not os.path.isfile(script):
+        return None, None, f"missing mock script {script}"
+    other_cpu = allowed_cpus[-1] if len(allowed_cpus) > 1 else None
+
+    def preexec():
+        if other_cpu is not None:
+            try:
+                os.sched_setaffinity(0, {other_cpu})
+            except OSError:
+                pass
+
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, script],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+            preexec_fn=preexec,
+        )
+    except OSError as exc:
+        return None, None, f"spawn failed: {exc}"
+    deadline = time.monotonic() + 10.0
+    line = ""
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            err = ""
+            try:
+                err = proc.stderr.read().strip()
+            except Exception:
+                pass
+            return None, None, f"mock exited early rc={proc.returncode}: {shorten(err)}"
+        ready, _, _ = select.select([proc.stdout], [], [], 0.1)
+        if ready:
+            line = proc.stdout.readline().strip()
+            if line.startswith("DNS_MOCK_PORT "):
+                break
+            line = ""
+    if not line.startswith("DNS_MOCK_PORT "):
+        try:
+            proc.terminate()
+            proc.wait(timeout=2)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        return None, None, "mock did not report DNS_MOCK_PORT"
+    try:
+        port = int(line.split()[1])
+    except (ValueError, IndexError):
+        return None, None, f"invalid mock port line: {line}"
+    return proc, {"port": port, "cpu": other_cpu if other_cpu is not None else "shared"}, ""
 
 
 def main():
@@ -637,12 +1070,15 @@ def main():
     repo = meta.get("repo", os.getcwd())
 
     pinned_cpu = None
+    try:
+        allowed_cpus = sorted(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        allowed_cpus = []
     if not args.no_pin:
         try:
-            allowed = sorted(os.sched_getaffinity(0))
-            if allowed:
-                os.sched_setaffinity(0, {allowed[0]})
-                pinned_cpu = allowed[0]
+            if allowed_cpus:
+                os.sched_setaffinity(0, {allowed_cpus[0]})
+                pinned_cpu = allowed_cpus[0]
         except (AttributeError, OSError):
             pinned_cpu = None
 
@@ -657,39 +1093,61 @@ def main():
     base_env = os.environ.copy()
     rows = []
 
-    timer_cells = [dict(cfg["timer"])]
-    for cell in timer_cells:
-        for impl in impls:
-            status_key = IMPL_META[impl]["status_key"]
-            rows.append(
-                execute_row(
-                    impl,
-                    "timer",
-                    cell,
-                    status_map.get((status_key, "timer")),
-                    meta,
-                    reps,
-                    timeout_s,
-                    base_env,
-                    time_bin,
-                )
-            )
+    dns_mock_proc = None
+    dns_mock_info = None
+    dns_mock_error = ""
+    need_dns = len(cfg.get("dns", {})) > 0 and any(
+        status_map.get((IMPL_META[i]["status_key"], "dns"), {}).get("status") == "ok"
+        for i in impls
+    )
+    if need_dns:
+        dns_mock_proc, dns_mock_info, dns_mock_error = start_dns_mock(repo, allowed_cpus)
+        if dns_mock_info is not None:
+            meta["dns_port"] = str(dns_mock_info["port"])
+        else:
+            meta["dns_mock_error"] = dns_mock_error
 
+    cells = []
+    cells.append(("timer", dict(cfg["timer"])))
+    cells.append(("timer_cancel", dict(cfg["timer_cancel"])))
     for connections in cfg["tcp"]["connections"]:
         for payload in cfg["tcp"]["payloads"]:
-            cell = {
+            cells.append(("tcp", {
                 "connections": connections,
                 "messages": cfg["tcp"]["messages"],
                 "payload": payload,
-            }
+            }))
+    for connections in cfg["udp"]["connections"]:
+        for payload in cfg["udp"]["payloads"]:
+            cells.append(("udp", {
+                "connections": connections,
+                "messages": cfg["udp"]["messages"],
+                "payload": payload,
+            }))
+    cells.append(("dns", dict(cfg["dns"])))
+    cells.append(("rss", {
+        "kind": "timers",
+        "timers": cfg["rss"]["timers"],
+        "delay_ms": 0,
+    }))
+    cells.append(("rss", {
+        "kind": "connections",
+        "connections": cfg["rss"]["connections"],
+        "messages": 1,
+        "payload": cfg["rss"]["payload"],
+    }))
+
+    try:
+        for workload, cell in cells:
+            driver = driver_workload(workload, cell)
             for impl in impls:
                 status_key = IMPL_META[impl]["status_key"]
                 rows.append(
                     execute_row(
                         impl,
-                        "tcp",
+                        workload,
                         cell,
-                        status_map.get((status_key, "tcp")),
+                        status_map.get((status_key, driver)),
                         meta,
                         reps,
                         timeout_s,
@@ -697,6 +1155,16 @@ def main():
                         time_bin,
                     )
                 )
+    finally:
+        if dns_mock_proc is not None:
+            try:
+                dns_mock_proc.terminate()
+                dns_mock_proc.wait(timeout=2)
+            except Exception:
+                try:
+                    dns_mock_proc.kill()
+                except Exception:
+                    pass
 
     now = datetime.datetime.now()
     date_str = now.date().isoformat()
@@ -720,8 +1188,9 @@ def main():
         "tag": meta.get("asio_tag", "unknown"),
         "commit": meta.get("asio_commit", "unknown"),
     }
+    gate = compute_gate(rows)
     payload = {
-        "schema": 1,
+        "schema": 2,
         "date": date_str,
         "timestamp": now.isoformat(timespec="seconds"),
         "mode": args.mode,
@@ -757,7 +1226,11 @@ def main():
                 else "wait4(2) ru_maxrss (may include pre-exec parent high-water)"
             ),
             "driver_metrics": "reported by each driver's BENCH_RESULT line",
+            "repetition_aggregation": "median across raw runs; raw runs retained",
         },
+        "dns_mock": dns_mock_info if dns_mock_info is not None else (
+            {"status": "unavailable", "reason": dns_mock_error} if dns_mock_error else None
+        ),
         "deps": {"libuv": libuv_meta, "asio": asio_meta},
         "commits": {
             "anio": git_head(repo),
@@ -771,7 +1244,8 @@ def main():
             ),
         },
         "results": rows,
-        "gate": compute_gate(rows),
+        "gate": gate,
+        "phase2": compute_phase2(rows, gate),
     }
 
     os.makedirs(args.results_dir, exist_ok=True)

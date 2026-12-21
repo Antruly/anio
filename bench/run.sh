@@ -3,8 +3,11 @@
 #
 # Usage: bench/run.sh [--quick|--full] [options]
 #   --quick            small counts, finishes in well under 2 minutes (default)
-#   --full             full matrix (100k timers; 1/64/256 conns x 64B/4KiB,
+#   --full             full matrix (100k timers, 10k cancels, TCP/UDP
+#                      1/64/256 conns x 64B/4KiB, 1k DNS burst, RSS cells;
 #                      5 repetitions per row by default)
+#   --matrix           Phase 1/2 acceptance matrix (same full counts, mode
+#                      labeled "matrix", 5 repetitions per row by default)
 #   --reps N           override repetitions per row
 #   --anl-mode MODE    native (default) | interpreter | both
 #   --no-pin           do not pin the harness/children to one CPU
@@ -43,6 +46,11 @@ while [ $# -gt 0 ]; do
       ;;
     --full)
       MODE="full"
+      MODE_EXPLICIT="1"
+      shift
+      ;;
+    --matrix)
+      MODE="matrix"
       MODE_EXPLICIT="1"
       shift
       ;;
@@ -407,16 +415,23 @@ if [ "$ASIO_STATUS" != "ok" ] && [ -z "$ASIO_REASON" ]; then
 fi
 
 # Build AnLang drivers.
+ANL_WORKLOADS=(timer timer_cancel tcp udp dns)
+declare -A ANL_SRC
+ANL_SRC[timer]="${SCRIPT_DIR}/anl/anio_timer_bench.anl"
+ANL_SRC[timer_cancel]="${SCRIPT_DIR}/anl/anio_timer_cancel_bench.anl"
+ANL_SRC[tcp]="${SCRIPT_DIR}/anl/anio_tcp_echo.anl"
+ANL_SRC[udp]="${SCRIPT_DIR}/anl/anio_udp_echo.anl"
+ANL_SRC[dns]="${SCRIPT_DIR}/anl/anio_dns_burst.anl"
+declare -A ANL_OUT
+ANL_OUT[timer]="anio_timer_bench"
+ANL_OUT[timer_cancel]="anio_timer_cancel_bench"
+ANL_OUT[tcp]="anio_tcp_echo"
+ANL_OUT[udp]="anio_udp_echo"
+ANL_OUT[dns]="anio_dns_burst"
 if [ -x "$ANLANG" ] && [ -d "$STDLIB" ]; then
-  declare -A ANL_SRC
-  ANL_SRC[timer]="${SCRIPT_DIR}/anl/anio_timer_bench.anl"
-  ANL_SRC[tcp]="${SCRIPT_DIR}/anl/anio_tcp_echo.anl"
-  for workload in timer tcp; do
+  for workload in "${ANL_WORKLOADS[@]}"; do
     src="${ANL_SRC[$workload]}"
-    out="${BUILD_DIR}/anio_${workload}_bench"
-    if [ "$workload" = "tcp" ]; then
-      out="${BUILD_DIR}/anio_tcp_echo"
-    fi
+    out="${BUILD_DIR}/${ANL_OUT[$workload]}"
     log="${BUILD_DIR}/build_anio_${workload}.log"
     if [ ! -f "$src" ]; then
       record_status anio-native "$workload" failed "" "missing AnLang driver source: $src"
@@ -433,7 +448,7 @@ if [ -x "$ANLANG" ] && [ -d "$STDLIB" ]; then
   done
 else
   reason="anlangc missing at $ANLANG or stdlib missing at $STDLIB"
-  for workload in timer tcp; do
+  for workload in "${ANL_WORKLOADS[@]}"; do
     record_status anio-native "$workload" failed "" "$reason"
     record_status anio-interp "$workload" failed "" "$reason"
   done
@@ -457,13 +472,26 @@ if [ "$LIBUV_STATUS" = "ok" ]; then
     "$CC_BIN" $REF_CFLAGS $LIBUV_CFLAGS \
     "${SCRIPT_DIR}/ref/uv_timer_bench.c" $LIBUV_LIBS \
     -o "${BUILD_DIR}/uv_timer_bench"
+  compile_ref libuv timer_cancel "${BUILD_DIR}/uv_timer_cancel" "${BUILD_DIR}/compile_uv_timer_cancel.log" \
+    "$CC_BIN" $REF_CFLAGS $LIBUV_CFLAGS \
+    "${SCRIPT_DIR}/ref/uv_timer_cancel.c" $LIBUV_LIBS \
+    -o "${BUILD_DIR}/uv_timer_cancel"
   compile_ref libuv tcp "${BUILD_DIR}/uv_tcp_echo" "${BUILD_DIR}/compile_uv_tcp.log" \
     "$CC_BIN" $REF_CFLAGS $LIBUV_CFLAGS \
     "${SCRIPT_DIR}/ref/uv_tcp_echo.c" $LIBUV_LIBS \
     -o "${BUILD_DIR}/uv_tcp_echo"
+  compile_ref libuv udp "${BUILD_DIR}/uv_udp_echo" "${BUILD_DIR}/compile_uv_udp.log" \
+    "$CC_BIN" $REF_CFLAGS $LIBUV_CFLAGS \
+    "${SCRIPT_DIR}/ref/uv_udp_echo.c" $LIBUV_LIBS \
+    -o "${BUILD_DIR}/uv_udp_echo"
+  compile_ref libuv dns "${BUILD_DIR}/uv_dns_burst" "${BUILD_DIR}/compile_uv_dns.log" \
+    "$CC_BIN" $REF_CFLAGS $LIBUV_CFLAGS \
+    "${SCRIPT_DIR}/ref/uv_dns_burst.c" $LIBUV_LIBS \
+    -o "${BUILD_DIR}/uv_dns_burst"
 else
-  record_status libuv timer failed "" "$LIBUV_REASON"
-  record_status libuv tcp failed "" "$LIBUV_REASON"
+  for workload in timer timer_cancel tcp udp dns; do
+    record_status libuv "$workload" failed "" "$LIBUV_REASON"
+  done
 fi
 
 if [ "$ASIO_STATUS" = "ok" ]; then
@@ -471,13 +499,26 @@ if [ "$ASIO_STATUS" = "ok" ]; then
     "$CXX_BIN" $REF_CXXFLAGS $ASIO_DEFINE -I"$ASIO_INC" \
     "${SCRIPT_DIR}/ref/asio_timer_bench.cpp" -lpthread \
     -o "${BUILD_DIR}/asio_timer_bench"
+  compile_ref asio timer_cancel "${BUILD_DIR}/asio_timer_cancel" "${BUILD_DIR}/compile_asio_timer_cancel.log" \
+    "$CXX_BIN" $REF_CXXFLAGS $ASIO_DEFINE -I"$ASIO_INC" \
+    "${SCRIPT_DIR}/ref/asio_timer_cancel.cpp" -lpthread \
+    -o "${BUILD_DIR}/asio_timer_cancel"
   compile_ref asio tcp "${BUILD_DIR}/asio_tcp_echo" "${BUILD_DIR}/compile_asio_tcp.log" \
     "$CXX_BIN" $REF_CXXFLAGS $ASIO_DEFINE -I"$ASIO_INC" \
     "${SCRIPT_DIR}/ref/asio_tcp_echo.cpp" -lpthread \
     -o "${BUILD_DIR}/asio_tcp_echo"
+  compile_ref asio udp "${BUILD_DIR}/asio_udp_echo" "${BUILD_DIR}/compile_asio_udp.log" \
+    "$CXX_BIN" $REF_CXXFLAGS $ASIO_DEFINE -I"$ASIO_INC" \
+    "${SCRIPT_DIR}/ref/asio_udp_echo.cpp" -lpthread \
+    -o "${BUILD_DIR}/asio_udp_echo"
+  compile_ref asio dns "${BUILD_DIR}/asio_dns_burst" "${BUILD_DIR}/compile_asio_dns.log" \
+    "$CXX_BIN" $REF_CXXFLAGS $ASIO_DEFINE -I"$ASIO_INC" \
+    "${SCRIPT_DIR}/ref/asio_dns_burst.cpp" -lpthread \
+    -o "${BUILD_DIR}/asio_dns_burst"
 else
-  record_status asio timer failed "" "$ASIO_REASON"
-  record_status asio tcp failed "" "$ASIO_REASON"
+  for workload in timer timer_cancel tcp udp dns; do
+    record_status asio "$workload" failed "" "$ASIO_REASON"
+  done
 fi
 
 meta mode "$MODE"

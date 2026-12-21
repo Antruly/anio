@@ -1,0 +1,309 @@
+(anl 1
+  (module anio_dns_burst)
+
+  (import "../../src/anio.anl"
+    (only loop_new loop_free poll completion_count completion_op
+          completion_token))
+  (import "../../src/anio_dns.anl"
+    (only submit_query qtype_a take_result result_free result_answer_count))
+  (import "std/args.anl" (only (count args_count) (get args_get)))
+  (import "std/time.anl" (only monotonic_ns))
+  (import "std/string.anl" (only (equals str_eq) parse_u64_or println_string))
+  (import "std/io.anl" (only eprintln_string))
+
+  ; Async DNS burst benchmark for anio.dns + the pure AnLang loop.
+  ; Submits N concurrent connected-UDP DNS A queries against a local mock
+  ; resolver, polls until all complete, consumes completion records by index
+  ; (no per-op scans in the driver), parses/validates each response with
+  ; take_result, and reports resolves/s plus per-query latency percentiles.
+  ; Usage: --lookups N --port P [--timeout-ms T]
+  ; Output: BENCH_RESULT completed=.. validated=.. lookups=.. elapsed_ns=..
+  ;         submit_ns=.. p50_ns=.. p99_ns=.. max_ns=..
+
+  (fn fail_msg
+    (params (msg string)) (ret unit) (effects io abort)
+    (call eprintln_string msg)
+    (abort))
+
+  (fn arg_u64
+    (params (name string) (fallback u64)) (ret u64) (effects io alloc abort)
+    (let c (call args_count))
+    (let i (const u64 0))
+    (let out fallback)
+    (let done (const bool false))
+    (let cur "")
+    (while (and (not done) (lt i c)) (do
+      (set cur (call args_get i))
+      (if (call str_eq cur name)
+        (do
+          (set done (const bool true))
+          (if (lt (add i (const u64 1)) c)
+            (do
+              (set out (call parse_u64_or
+                             (call args_get (add i (const u64 1)))
+                             fallback)))
+            (do (set out fallback))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return out))
+
+  (fn qs_get
+    (params (buf i64) (i u64)) (ret u64) (effects alloc)
+    (return (bytes.load_u64_le buf (mul i (const u64 8)) (const u64 0))))
+
+  (fn qs_set
+    (params (buf i64) (i u64) (v u64)) (ret unit) (effects alloc)
+    (let ok (bytes.store_u64_le buf (mul i (const u64 8)) v))
+    (return (const unit)))
+
+  (fn qs_put
+    (params (buf i64) (i u64) (v u64)) (ret bool) (effects alloc)
+    (return (bytes.store_u64_le buf (mul i (const u64 8)) v)))
+
+  (fn qs_swap
+    (params (buf i64) (a u64) (b u64)) (ret unit) (effects alloc)
+    (if (eq a b) (do (return (const unit))) (do))
+    (let va (call qs_get buf a))
+    (let vb (call qs_get buf b))
+    (call qs_set buf a vb)
+    (call qs_set buf b va)
+    (return (const unit)))
+
+  (fn select_k
+    (params (buf i64) (n u64) (k u64)) (ret u64) (effects alloc)
+    (if (eq n (const u64 0)) (do (return (const u64 0))) (do))
+    (let lo (const u64 0))
+    (let hi (sub n (const u64 1)))
+    (let done (const bool false))
+    (let res (const u64 0))
+    (let mid (const u64 0))
+    (let pivot (const u64 0))
+    (let lt (const u64 0))
+    (let i (const u64 0))
+    (let gt (const u64 0))
+    (let v (const u64 0))
+    (while (not done) (do
+      (if (ge lo hi)
+        (do
+          (set res (call qs_get buf lo))
+          (set done (const bool true)))
+        (do
+          (set mid (add lo (shr (sub hi lo) (const u64 1))))
+          (set pivot (call qs_get buf mid))
+          (set lt lo)
+          (set i lo)
+          (set gt hi)
+          (while (le i gt) (do
+            (set v (call qs_get buf i))
+            (if (lt v pivot)
+              (do
+                (call qs_swap buf lt i)
+                (set lt (add lt (const u64 1)))
+                (set i (add i (const u64 1))))
+              (do
+                (if (gt v pivot)
+                  (do
+                    (call qs_swap buf i gt)
+                    (set gt (sub gt (const u64 1))))
+                  (do
+                    (set i (add i (const u64 1)))))))))
+          (if (lt k lt)
+            (do
+              (set hi (sub lt (const u64 1))))
+            (do
+              (if (gt k gt)
+                (do
+                  (set lo (add gt (const u64 1))))
+                (do
+                  (set res pivot)
+                  (set done (const bool true))))))))))
+    (return res))
+
+  (fn percentile_of
+    (params (buf i64) (n u64) (pct u64)) (ret u64) (effects alloc)
+    (if (eq n (const u64 0)) (do (return (const u64 0))) (do))
+    (let rank0 (div (add (mul n pct) (const u64 99)) (const u64 100)))
+    (let rank (match rank0 (ok v) v (err) (const u64 1)))
+    (if (lt rank (const u64 1)) (do (set rank (const u64 1))) (do))
+    (if (gt rank n) (do (set rank n)) (do))
+    (return (call select_k buf n (sub rank (const u64 1)))))
+
+  (fn build_line
+    (params (completed u64) (validated u64) (lookups u64) (elapsed_ns u64)
+            (submit_ns u64) (p50 u64) (p99 u64) (max_ns u64))
+    (ret string) (effects io alloc)
+    (let line "BENCH_RESULT completed=")
+    (set line (str.concat line (str.from_u64 completed)))
+    (set line (str.concat line " validated="))
+    (set line (str.concat line (str.from_u64 validated)))
+    (set line (str.concat line " lookups="))
+    (set line (str.concat line (str.from_u64 lookups)))
+    (set line (str.concat line " elapsed_ns="))
+    (set line (str.concat line (str.from_u64 elapsed_ns)))
+    (set line (str.concat line " submit_ns="))
+    (set line (str.concat line (str.from_u64 submit_ns)))
+    (set line (str.concat line " p50_ns="))
+    (set line (str.concat line (str.from_u64 p50)))
+    (set line (str.concat line " p99_ns="))
+    (set line (str.concat line (str.from_u64 p99)))
+    (set line (str.concat line " max_ns="))
+    (set line (str.concat line (str.from_u64 max_ns)))
+    (return line))
+
+  (fn consume_completion
+    (params (loop i64) (submit_ts i64) (latencies i64) (lookups u64)
+            (cidx_total u64) (obs_ns u64)) (ret u64)
+    (effects io alloc abort)
+    (let tok (call completion_token loop cidx_total))
+    (if (or (eq tok (const u64 0)) (gt tok lookups))
+      (do
+        (call fail_msg "anio_dns_burst: invalid completion token")
+        (return (const u64 0)))
+      (do))
+    (let cur_op (call completion_op loop cidx_total))
+    (let res (call take_result loop cur_op))
+    (if (le res (const i64 0))
+      (do
+        (call fail_msg "anio_dns_burst: take_result failed")
+        (return (const u64 0)))
+      (do))
+    (let answers (call result_answer_count res))
+    (call result_free res)
+    (if (eq answers (const u64 0))
+      (do
+        (call fail_msg "anio_dns_burst: empty DNS answer")
+        (return (const u64 0)))
+      (do))
+    (let cidx (sub tok (const u64 1)))
+    (let ts_val (call qs_get submit_ts cidx))
+    (let lat (select (gt obs_ns ts_val) (sub obs_ns ts_val) (const u64 0)))
+    (if (not (call qs_put latencies cidx lat))
+      (do
+        (call fail_msg "anio_dns_burst: latency store failed")
+        (return (const u64 0)))
+      (do))
+    (return lat))
+
+  (fn main
+    (params) (ret u32) (effects io alloc abort)
+    (let lookups (call arg_u64 "--lookups" (const u64 1000)))
+    (let port_u (call arg_u64 "--port" (const u64 0)))
+    (let timeout_ms_u (call arg_u64 "--timeout-ms" (const u64 5000)))
+    (let bad (or (eq lookups (const u64 0))
+                 (or (gt lookups (const u64 4000))
+                     (or (eq port_u (const u64 0))
+                         (gt port_u (const u64 65535))))))
+    (if bad
+      (do
+        (call fail_msg "anio_dns_burst: invalid benchmark parameters")
+        (return (const u32 1)))
+      (do))
+    (let port (cast wrap u32 port_u))
+    (let timeout_ms (cast wrap i64 timeout_ms_u))
+    (let loop (call loop_new))
+    (if (le loop (const i64 0))
+      (do
+        (call fail_msg "anio_dns_burst: loop_new failed")
+        (return (const u32 1)))
+      (do))
+    (let buf_bytes (mul lookups (const u64 8)))
+    (let submit_ts (bytes.new buf_bytes))
+    (let latencies (bytes.new buf_bytes))
+    (if (or (le submit_ts (const i64 0)) (le latencies (const i64 0)))
+      (do
+        (call fail_msg "anio_dns_burst: buffer allocation failed")
+        (call loop_free loop)
+        (return (const u32 1)))
+      (do))
+    (if (not (and (bytes.set_len submit_ts buf_bytes)
+                  (bytes.set_len latencies buf_bytes)))
+      (do
+        (call fail_msg "anio_dns_burst: buffer set_len failed")
+        (call loop_free loop)
+        (return (const u32 1)))
+      (do))
+
+    (let start_ns (call monotonic_ns))
+    (let i (const u64 0))
+    (let submit_ok (const bool true))
+    (let now (const u64 0))
+    (let host "")
+    (let op (const i64 0))
+    (let stored (const bool false))
+    (while (and submit_ok (lt i lookups)) (do
+      (set host (str.concat "h" (str.concat (str.from_u64 i) ".test")))
+      (set now (call monotonic_ns))
+      (set stored (call qs_put submit_ts i now))
+      (set op (call submit_query loop "127.0.0.1" port host
+                  (call qtype_a) (add i (const u64 1)) timeout_ms))
+      (if (or (le op (const i64 0)) (not stored))
+        (do (set submit_ok (const bool false)))
+        (do (set i (add i (const u64 1)))))))
+    (if (not submit_ok)
+      (do
+        (call fail_msg "anio_dns_burst: submit_query failed")
+        (bytes.free submit_ts)
+        (bytes.free latencies)
+        (call loop_free loop)
+        (return (const u32 1)))
+      (do))
+    (let submit_end_ns (call monotonic_ns))
+
+    (let remaining lookups)
+    (let validated (const u64 0))
+    (let samples (const u64 0))
+    (let max_lat (const u64 0))
+    (let polls (const u64 0))
+    (let max_polls (const u64 200000))
+    (let next_comp (const u64 0))
+    (let cc (const u64 0))
+    (let lat (const u64 0))
+    (let batch (const i64 0))
+    (let obs_ns (const u64 0))
+    (while (and (gt remaining (const u64 0)) (lt polls max_polls)) (do
+      (set batch (call poll loop (const i64 1000)))
+      (if (lt batch (const i64 0))
+        (do (call fail_msg "anio_dns_burst: poll failed"))
+        (do))
+      (set obs_ns (call monotonic_ns))
+      (set cc (call completion_count loop))
+      (while (lt next_comp cc) (do
+        (set lat (call consume_completion loop submit_ts latencies lookups
+                     next_comp obs_ns))
+        (if (gt lat max_lat) (do (set max_lat lat)) (do))
+        (set validated (add validated (const u64 1)))
+        (set samples (add samples (const u64 1)))
+        (if (gt remaining (const u64 0))
+          (do (set remaining (sub remaining (const u64 1))))
+          (do))
+        (set next_comp (add next_comp (const u64 1)))))
+      (set polls (add polls (const u64 1)))))
+    (if (ne remaining (const u64 0))
+      (do
+        (call fail_msg "anio_dns_burst: incomplete query burst")
+        (bytes.free submit_ts)
+        (bytes.free latencies)
+        (call loop_free loop)
+        (return (const u32 1)))
+      (do))
+    (let end_ns (call monotonic_ns))
+    (if (ne samples lookups)
+      (do
+        (call fail_msg "anio_dns_burst: sample count mismatch")
+        (bytes.free submit_ts)
+        (bytes.free latencies)
+        (call loop_free loop)
+        (return (const u32 1)))
+      (do))
+    (let elapsed_ns (sub end_ns start_ns))
+    (let submit_ns (sub submit_end_ns start_ns))
+    (let p50 (call percentile_of latencies samples (const u64 50)))
+    (let p99 (call percentile_of latencies samples (const u64 99)))
+    (let line (call build_line validated validated lookups elapsed_ns
+                  submit_ns p50 p99 max_lat))
+    (call println_string line)
+
+    (bytes.free submit_ts)
+    (bytes.free latencies)
+    (call loop_free loop)
+    (return (const u32 0))))

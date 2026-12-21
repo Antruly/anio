@@ -380,6 +380,14 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
 - No backend beyond Linux epoll and the Windows IOCP slice (IOCP supports one
   in-flight submission per fd, copied send/recv strings and no overlapped file/
   UDP primitives yet; see [IOCP.md](IOCP.md)).
+- **Observed scaling gap (2026-12-22 benchmark matrix):** the op slot table is
+  scanned linearly for `op_begin`/lookup/dispatch, and `anio.dns.submit_query`
+  allocates a 65,535-byte receive buffer per in-flight query. A 1,000-query
+  concurrent DNS burst measured 7,942 resolves/s with 65.1 MiB RSS versus
+  libuv 107,012/s (3.5 MiB) and Asio 105,501/s (5.6 MiB); the submit phase alone
+  took 35.3 ms versus 4.2/5.3 ms. This is recorded as a Phase 1 gate failure in
+  [BENCHMARKS.md](BENCHMARKS.md); no hidden indexing/slab optimization is
+  claimed in this surface.
 
 ## 9. Verification
 
@@ -425,7 +433,13 @@ interpreter and native modes (with AddressSanitizer when available).
 `tests/anio_dns_smoke.py` covers `anio.dns` wire vectors/bad packets,
 resolver config, cache TTL/LRU and async connected-UDP queries against a local
 mock with deadline timeout, cancellation and owned-fd cleanup in interpreter
-and native modes. `tests/anio_evidence_smoke.py` (`make evidence-test`)
+and native modes. `tests/anio_bench_matrix_smoke.py` (`make bench-matrix-test`) runs the
+benchmark drivers in quick interpreter+native mode and the full matrix
+(`bench/run.sh --matrix --reps 5`) and validates medians, Phase 1 gate ratios,
+Phase 2 target status and unverified workload markers in
+`bench/results/<date>-<host>.json`/`.md`; the committed 2026-12-22 result is a
+Phase 1 gate FAIL (1k concurrent DNS burst: 0.074x throughput, 16.72x p99) and
+Phase 2 NOT_MET; all timer/cancellation/TCP/UDP/RSS cells pass. `tests/anio_evidence_smoke.py` (`make evidence-test`)
 validates the committed cross-platform logs/screenshot/benchmark artifacts and
 re-runs the portable op-model/timer/TCP consistency probe locally in both
 AnLang modes. `tests/anio_net_advanced_smoke.py` covers multiple listeners

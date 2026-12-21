@@ -1128,12 +1128,14 @@ def validate_evidence():
             p = json.loads(jp.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             fail(f"invalid benchmark JSON {jp}: {exc}")
-        if p.get("schema") == 1 and p.get("mode") == "full" and p.get("gate"):
+        if (p.get("schema") in (1, 2)
+                and p.get("mode") in ("full", "matrix")
+                and p.get("gate")):
             payload = p
             used = jp
             break
     if payload is None:
-        fail(f"no full-mode schema-1 benchmark JSON with gate block under {RESULTS}")
+        fail(f"no full/matrix benchmark JSON with gate block under {RESULTS}")
     md = used.with_suffix(".md")
     if not md.is_file():
         fail(f"missing benchmark markdown next to {used}: {md}")

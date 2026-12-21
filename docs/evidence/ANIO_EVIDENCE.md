@@ -42,8 +42,12 @@ Raw provenance is repeated inside each log. Repository-root artifact paths:
 `docs/evidence/bench-2026-12-22-reps5.json`,
 `docs/evidence/bench-2026-12-22-reps5.md`,
 `docs/evidence/bench-2026-12-22-reps9.log`,
+`docs/evidence/bench-2026-12-22-reps9.json`,
+`docs/evidence/bench-2026-12-22-reps9.md`,
 `bench/results/2026-12-22-zwy-unbuntu26.json`,
-`bench/results/2026-12-22-zwy-unbuntu26.md`.
+`bench/results/2026-12-22-zwy-unbuntu26.md` (the latter two now hold the
+2026-12-22 expanded matrix result; the earlier reps9 run is archived under
+`docs/evidence/`).
 
 - [linux-epoll.log](linux-epoll.log) — command, `uname`, kernel, commit,
   compiler and AnLang binary hashes, probe output for interpreter and native,
@@ -100,7 +104,7 @@ set (usually because the backend is not implemented yet).
 | Cross-backend behavior consistency probe | passed (epoll backend 1) | unverified (no backend) | unverified (no backend) | passed (IOCP backend 2) for the common 11 checks |
 | Native binary mode on the platform | passed (Linux native) | unverified (no backend) | unverified (no host) | unverified (no Windows native codegen) |
 | Sanitizer (ASan/UBSan/TSan) gate | unverified (not run here) | unverified | unverified | unverified |
-| libuv/Asio Phase 1 benchmark gate | failed on one TCP cell in both 2026-12-22 reruns; see below | unverified | unverified | unverified |
+| libuv/Asio Phase 1 benchmark gate | failed on one TCP cell in both 2026-12-22 reruns; expanded matrix also fails DNS burst (2026-12-22); see below | unverified | unverified | unverified |
 
 Backend-level summary:
 
@@ -161,7 +165,7 @@ Two independent full runs were archived (same host, same compilers, same
 | Run | Command | Result JSON | Markdown | Raw log | Gate |
 | --- | --- | --- | --- | --- | --- |
 | 1 | `./bench/run.sh --full --reps 5` | `docs/evidence/bench-2026-12-22-reps5.json` | `docs/evidence/bench-2026-12-22-reps5.md` | [bench-2026-12-22.log](bench-2026-12-22.log) | **FAIL** |
-| 2 | `./bench/run.sh --full --reps 9` | `bench/results/2026-12-22-zwy-unbuntu26.json` | `bench/results/2026-12-22-zwy-unbuntu26.md` | [bench-2026-12-22-reps9.log](bench-2026-12-22-reps9.log) | **FAIL** |
+| 2 | `./bench/run.sh --full --reps 9` | `docs/evidence/bench-2026-12-22-reps9.json` | `docs/evidence/bench-2026-12-22-reps9.md` | [bench-2026-12-22-reps9.log](bench-2026-12-22-reps9.log) | **FAIL** |
 
 Phase 1 criteria (from `docs/BENCHMARKS.md`): each cell needs throughput
 >= 0.97x and p50/p99 <= 1.05x of the better reference, with geometric mean
@@ -181,9 +185,16 @@ regression. The 2026-12-21 baseline in `docs/BENCHMARKS.md` passed with 9
 repetitions; the reruns do not reproduce that PASS on this loaded host. No
 result was cherry-picked and no Phase 1 PASS is claimed for 2026-12-22.
 
-Known benchmark gaps remain: repeating timers, pipelined request/response, UDP
-echo, file I/O, DNS burst, cancellation stress, 4096-connection and 64 KiB
-payload cells, and a sanitizer gate are not implemented/run by the harness.
+The expanded matrix (`make bench-matrix-test`, `bench/run.sh --matrix --reps 5`)
+now measures 100k timer storm, 10k timer cancellation, TCP echo, UDP echo, 1k
+DNS burst and RSS per 1k timers/connections against libuv/Asio; its 2026-12-22
+result (`bench/results/2026-12-22-zwy-unbuntu26.json`) records Phase 1 gate
+FAIL on the 1k concurrent DNS burst (0.074x throughput, 65.1 MiB RSS); all
+timer/cancellation/TCP/UDP/RSS cells pass in that run, and Phase 2 is NOT_MET
+(+2.6% throughput uplift, +10.9% p99 reduction).
+Known benchmark gaps remain: repeating timers, pipelined request/response, file
+I/O, 4096-connection and 64 KiB payload cells, DNS warm-cache comparison, and a
+sanitizer gate are not implemented/run by the harness.
 
 ## Known gaps
 

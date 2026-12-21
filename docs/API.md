@@ -21,7 +21,14 @@ benchmark reruns: [evidence/ANIO_EVIDENCE.md](evidence/ANIO_EVIDENCE.md).
 Linux epoll is verified in interpreter and native modes; Windows IOCP is
 verified in interpreter mode on the Windows 10 VM for the implemented
 overlapped subset; Linux io_uring is verified in interpreter and native modes;
-kqueue remains unverified (no backend in this tree). `make evidence-test` checks those artifacts.
+kqueue remains unverified (no backend in this tree). `make evidence-test` checks those artifacts. The benchmark acceptance
+matrix (`make bench-matrix-test`, see [BENCHMARKS.md](BENCHMARKS.md)) now covers
+100k-timer storm, 10k timer cancellation, TCP echo, UDP echo, 1k DNS burst and
+RSS per 1k timers/connections against libuv 1.51.0 and Asio 1.30.2 on the same
+machine; its 2026-12-22 result records **Phase 1 gate FAIL** (only the 1k
+concurrent DNS burst cell fails; all timer, cancellation, TCP, UDP and RSS
+cells pass in that run) and **Phase 2 NOT_MET**, with unimplemented workloads
+labeled unverified. No public API changed for this benchmark slice.
 
 ## Types and conventions
 
@@ -556,6 +563,31 @@ Windows IOCP uses `iocp_create`, `iocp_associate`, `iocp_wait`,
 `iocp_recv_data` (the post/cancel builtins are exported by AnLangCode main).
 They validate fds/handles and preserve errno; epoll ready events are
 thread-local in the runtime. See [IOCP.md](IOCP.md).
+
+## Performance verification (benchmark matrix)
+
+`make bench-matrix-test` (`tests/anio_bench_matrix_smoke.py`) runs the new
+benchmark drivers in interpreter+native smoke mode and then the full matrix
+(`bench/run.sh --matrix --reps 5`), producing
+`bench/results/<yyyy-mm-dd>-<host>.json` and `.md`. Each result records kernel,
+compiler, flags, dependency commits, raw per-repetition runs and medians, plus:
+
+- `gate` — Phase 1 parity: per-cell throughput >= 0.97x, p50/p99 <= 1.05x of
+  the better of libuv/Asio, RSS per 1k timers/connections <= 1.05x, geomean
+  throughput >= 1.00x.
+- `phase2` — the +30–50% target evaluation with an explicit `unverified_workloads`
+  list (pipelined request/response, file I/O, repeating timers, larger TCP
+  cells and DNS warm-cache lookups are not implemented by the harness yet).
+
+The 2026-12-22 matrix (`bench/results/2026-12-22-zwy-unbuntu26.json`) reports
+anio ahead on timer storm (1.92x throughput), timer cancellation (1.61x), all
+six UDP echo cells (1.11–1.27x), all TCP echo cells and RSS cells, but the
+Phase 1 gate **FAIL**s on the 1k concurrent DNS burst (7,942 resolves/s,
+0.074x throughput, 16.72x p99 ratio, 65.1 MiB vs 3.5/5.6 MiB RSS); Phase 2 is
+**NOT_MET** (+2.6% geomean throughput uplift, +10.9% geomean p99 reduction).
+The full tables, per-cell ratios and unverified markers are in
+[BENCHMARKS.md](BENCHMARKS.md); the result is recorded as measured, not
+cherry-picked. `anio.udp` and `anio.dns` have no new API in this change.
 
 ## Planned Phase 1 surface
 
