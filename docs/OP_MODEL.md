@@ -2,7 +2,9 @@
 
 Status: implemented in `src/anio.anl` (module `anio`), pure AnLang with a
 per-loop `std.mem` arena for the state and table storage and a reusable
-`bytes` timer heap. Normative requirements come from
+`bytes` timer heap; Linux epoll, Windows IOCP and Linux io_uring backends share
+the same op model, with io_uring integration in `src/anio.anl` and the provider
+facade `src/anio_uring.anl` (`anio.uring`). Normative requirements come from
 [STDLIB_CONTRACT.md](STDLIB_CONTRACT.md) §2 and RFC Antruly/anio#6.
 
 This document describes the low-level polling/op model exported by the loop:
@@ -57,6 +59,13 @@ every pending op, clears pending timers, sets the stop flag and wakes a blocked
 `poll`, returning the number of cancelled ops. `loop_post`/`loop_post_stop`
 carry ready-event and stop requests over the same cross-thread queue; no
 operation is created or completed off the loop thread.
+
+io_uring-specific submission helpers (`submit_read`, `submit_write`,
+`submit_poll`, `submit_close`, `submit_timeout`) and loop provider selectors
+(`loop_new_with_backend`, `loop_fallback_error`, `loop_provider_requested`,
+`backend_*`, `io_uring_probe*`, `io_uring_*` stats) are additive public
+functions described in [API.md](API.md) and [STABLE_API.md](STABLE_API.md);
+their operation kinds and ready-event mapping are listed in §10.
 
 Tokens may be any `u64` at the op layer, including `0`; only `add_fd` reserves
 token `0` for the loop's wakeup eventfd (and epoll post-queue pipe). Kinds
@@ -243,7 +252,7 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
 
 - **Loop state and arena**: `loop_new` allocates one `std.mem` arena (initial
   payload 262144 bytes, growing up to the `std.mem` 16 MiB cap) containing the
-  256-byte state block at arena offset 32, followed by the ready table, op
+  288-byte state block at arena offset 32, followed by the ready table, op
   table, completion queue and IOCP registration/pending/metadata tables. The
   state block fields are: `0` backend handle, `8` wakeup handle, `16` timer
   heap `bytes` handle, `24` heap count, `32` next timer id, `40` stopped, `48`
@@ -252,14 +261,17 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
   sequence, `104` pending count, `112` completion arena offset, `120`
   completion count, `128` loop tag, `136` op-slot high-water count, `144`
   reuse-list head (slot + 1 encoded, `0` empty), `152` backend tag (`1` epoll,
-  `2` IOCP), `160` IOCP registration-table arena offset, `168` IOCP
-  pending-submission table arena offset, `176` IOCP receive-data `bytes`
-  handle, `184` IOCP delivery-order counter, `192` IOCP ready-metadata arena
-  offset, `200` full tagged loop handle, `208` loop magic, `216` post-pipe
-  read fd (epoll; `0` on IOCP), `224` post-pipe write fd, `232` 4 KiB post
-  drain buffer `bytes` handle, `240..255` reserved. Ready entries remain 16 bytes (token, events); IOCP completion
-  metadata (result, error, op_id, data_off, data_len) lives in a parallel
-  40-byte record per entry in the ready-metadata region.
+  `2` IOCP, `3` io_uring), `160` IOCP/io_uring registration-table arena offset,
+  `168` IOCP pending-submission table arena offset, `176` IOCP receive-data
+  `bytes` handle, `184` IOCP delivery-order counter, `192` ready-metadata
+  arena offset, `200` full tagged loop handle, `208` loop magic, `216` post-pipe
+  read fd (epoll; `0` on IOCP/io_uring), `224` post-pipe write fd, `232` 4 KiB
+  post drain buffer `bytes` handle, `240..248` reserved, `256` io_uring ctl
+  arena offset, `264` recorded provider fallback errno, `272` requested
+  provider id. The state block is 288 bytes. Ready entries remain 16 bytes
+  (token, events); IOCP/io_uring completion metadata (result, error, op_id,
+  data_off, data_len) lives in a parallel 40-byte record per entry in the
+  ready-metadata region.
 - **Loop handle**: a positive generation-tagged arena `bytes` handle. Bits
   `0..3` and `48..62` hold a nonzero 19-bit generation, bits `4..47` hold the
   16-byte-aligned arena handle, and bit `63` is zero. `valid_loop` decodes the
@@ -306,6 +318,19 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
   bounded ready list and looking up each token's pending record; no allocation
   occurs, and an action op is skipped (left pending) when the completion queue
   is full.
+- **io_uring tables**: backend tag `3` allocates a 512-byte ctl block in the
+  loop arena (ring handle, request-table handle, fd-registration arena offset,
+  loop-timeout list, wake eventfd poll state and counters), a 64 x 64-byte fd
+  registration table in the arena, and a separate fixed 128 x 192-byte request
+  table `bytes` buffer (kept outside the arena so kernel-owned buffer/pointer
+  lifetimes cannot be invalidated by arena growth). The request table tracks
+  `state` (`0` free, `1` active, `3` deferred delivery, `4` cancelled/dead),
+  kind, bound op id, token, runtime `user_data`, fd, buffer handle, length,
+  offset, events, ready data offsets, result/error, deferred order and owned
+  buffer flag. `loop_free` destroys the io_uring ring (closing/unmapping and
+  cancelling pending kernel requests), frees any remaining owned request
+  buffers, closes the wake eventfd, frees the request table, rbuf and timer
+  heap, then releases the arena.
 - **Memory boundedness**: a loop that repeatedly begins/finishes/cancels
   operations reuses slots and keeps its tables at the peak-concurrency size;
   clearing completions resets the queue count without allocation. Repeated
@@ -365,6 +390,7 @@ programs in interpreter and native modes (plus AddressSanitizer passes when
 ```sh
 ANLANG_ROOT=/home/zwy/AnLangCode make op-test
 ANLANG_ROOT=/home/zwy/AnLangCode make mem-test
+ANLANG_ROOT=/home/zwy/AnLangCode make uring-test
 ```
 
 Coverage: begin/finish/result/error/token/kind and token 0; cancel pending
@@ -408,3 +434,78 @@ loopback client workers, cross-thread `loop_post`/`loop_wake`/
 `loop_post_cancel`/`loop_post_stop`, `loop_shutdown` graceful cancellation of
 action/generic ops and timers, and `anio.worker` helpers in interpreter and
 native modes.
+`tests/anio_uring_smoke.py` (`make uring-test`) covers both epoll and io_uring
+loop/timer/fd/op scenarios, raw setup/enter/register probe,
+read/write/accept/connect/poll/close/timeout submissions, completion mapping,
+cancellation/dead-letter cleanup, environment provider selection and explicit
+`ENOSYS` fallback to epoll in interpreter and native modes.
+
+## 10. io_uring backend operation mapping
+
+The Linux io_uring backend (`loop_backend(loop) == 3`) exposes the same
+operation ids, states, completion queue, deadlines and cancellation rules as
+epoll/IOCP, adding kernel-completion request slots over the `std.os` io_uring
+primitives (`io_uring_init`/`io_uring_prep_*`/`io_uring_submit`/`io_uring_peek`/
+`io_uring_result`/`io_uring_user_data`/`io_uring_destroy`). Raw
+`io_uring_setup`/`io_uring_enter`/`io_uring_register` are exercised by the
+availability probe (`io_uring_probe_raw`; `ANIO_IO_URING_DISABLE=1` forces
+`ENOSYS`); mapping/initialization failures are recorded in
+`loop_fallback_error` when setup falls back to epoll.
+
+| Kind | API | Submission / completion |
+| --- | --- | --- |
+| `1` | `submit_recv` (legacy) | `IORING_OP_READ` into a ring-owned `bytes` buffer; completion result = bytes read (0 EOF) or `-1` with errno; successful bytes are copied into the loop receive buffer and exposed by `ready_data` for the completion ready entry. |
+| `2` | `submit_send` (legacy) | `IORING_OP_WRITE` from a ring-owned copy of the string; result = bytes written or partial bytes/errno. |
+| `3` | `submit_accept` | `IORING_OP_ACCEPT` with `SOCK_NONBLOCK\|SOCK_CLOEXEC`; result = accepted fd or `-1` with errno. |
+| `4` | `submit_connect` | `IORING_OP_CONNECT` to dotted-quad IPv4 `ip:port`; result 0 or `-1` with errno. |
+| `10` | `submit_read` | `IORING_OP_READ` into a caller-owned `bytes` buffer (zero-copy; caller keeps it live/unmodified until completion); result bytes read or `-1`/errno. |
+| `11` | `submit_write` | `IORING_OP_WRITE` from a caller-owned `bytes` buffer; result bytes written or `-1`/errno. |
+| `12` | `submit_poll` | `IORING_OP_POLL_ADD` for unified mask `1..7`; result raw kernel `revents`; ready events map to loop read/write/error bits. |
+| `13` | `submit_close` | `IORING_OP_CLOSE`; on successful submission fd ownership transfers to the kernel (caller must not close again, including on cancellation). Result 0 or `-1`/errno. |
+| `14` | `submit_timeout` | `IORING_OP_TIMEOUT` (`timeout_ms > 0`); on expiry completion result 0, error `err_timeout()` (`110`), ready event timer (`8`). |
+
+Completion mapping and bounds:
+
+- Each CQE snapshot from `io_uring_peek` is matched by `user_data` against the
+  request table (and internal wait-timeout trackers/fd poll registrations) and
+  maps to: (a) `op_finish` with `result`/`error`, appending one completion
+  record, and (b) a ready entry (`ready_token`, `ready_events`,
+  `ready_result`, `ready_error`, `ready_op`, and `ready_data` for legacy recv)
+  unless the kind is an explicit timeout op or the 128-entry ready buffer is
+  full. Negative kernel `res` values become `result = -1`, `error = -res`;
+  timeout `-ETIME` maps to the stable `err_timeout()` code.
+- `add_fd` arms an `IORING_OP_POLL_ADD` per registration and re-arms after
+  delivery; completions map raw `revents` to read (`1`), write (`2`) and
+  error/hangup (`4`) bits. `remove_fd` clears the registration immediately;
+  a late poll completion for it is discarded as a dead letter.
+- Deadlines use the same monotonic op deadline and expiry order as epoll/IOCP.
+  `poll` computes the wait from timers, op deadlines and caller timeout and
+  queues a tracked internal `IORING_OP_TIMEOUT` SQE when needed (reusing an
+  existing tracked timeout that expires no later than the target). Internal
+  timeout CQEs are consumed silently; non-timeout completions wake the wait.
+- Cancellation and dead-letter cleanup: because the current `std.os` io_uring
+  surface does not expose `IORING_OP_ASYNC_CANCEL`, `op_cancel`/deadline
+  expiry transition the op to terminal state immediately and mark its request
+  slot `4` (dead). The kernel operation may still complete later; that CQE is
+  matched to the dead slot and discarded, incrementing
+  `io_uring_dead_letters`, without appending a second completion or ready
+  event. Ring-owned buffers are freed only when the late CQE is harvested (or
+  when `loop_free` destroys the ring), never while a kernel request may still
+  reference them. A cancelled request slot retains its slot until its CQE
+  arrives or the loop is freed, so table capacity is bounded (128 request
+  slots; exhaustion reports `EAGAIN`).
+- If the 4096-record completion queue is full when a CQE is harvested, the
+  request slot enters state `3` (deferred) with result/error/data offsets
+  preserved; `poll` uses zero wait while deferred records exist and delivers
+  them in harvest order once `clear_completions` frees queue space.
+- Provider selection: `ANIO_BACKEND` (`epoll` default, `io_uring`/`uring`,
+  `auto`, `iocp`) and `loop_new_with_backend(0..3)`; `io_uring`/`auto` fall
+  back to epoll on setup failure while recording `loop_fallback_error(loop)`.
+  Diagnostic `ANIO_IO_URING_DISABLE=1` forces the probe to `ENOSYS`.
+- Interpreters and native builds share the same `std.os` high-level ring
+  primitives, so buffer copyback/translation (`bytes.data_addr` simulated
+  memory) and CQE snapshots produce parity behavior; the raw setup/enter/
+  register probe also works in both modes. Known Phase 2 gaps: no kernel
+  async-cancel/multishot/provided-buffer/SQPOLL/registered-file path yet, and
+  one internal wake-eventfd poll plus up to 24 tracked wait-timeout SQEs count
+  against the bounded ring request budget.

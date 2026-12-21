@@ -1,0 +1,156 @@
+(anl 1
+  (module anio.uring)
+
+  (import "anio.anl"
+    (only (loop_new_with_backend anio_loop_new_with_backend)
+          (loop_fallback_error anio_loop_fallback_error)
+          (loop_provider_requested anio_loop_provider_requested)
+          (io_uring_probe anio_io_uring_probe)
+          (io_uring_probe_raw anio_io_uring_probe_raw)
+          (submit_recv anio_submit_recv)
+          (submit_send anio_submit_send)
+          (submit_accept anio_submit_accept)
+          (submit_connect anio_submit_connect)
+          (submit_read anio_submit_read)
+          (submit_write anio_submit_write)
+          (submit_poll anio_submit_poll)
+          (submit_close anio_submit_close)
+          (submit_timeout anio_submit_timeout)
+          (io_uring_cq_harvested anio_io_uring_cq_harvested)
+          (io_uring_dead_letters anio_io_uring_dead_letters)
+          (io_uring_pending_requests anio_io_uring_pending_requests)
+          (io_uring_cancels anio_io_uring_cancels)
+          (io_uring_loop_timeouts anio_io_uring_loop_timeouts)))
+
+  ; Public io_uring provider facade. Loop/timer/fd/op compatibility lives in
+  ; module anio (backend id 3); this module exposes provider probing/selection,
+  ; the io_uring read/write/accept/connect/poll/close/timeout submission
+  ; helpers and completion-queue/dead-letter observability counters.
+
+  (fn provider_auto
+    (doc "provider id 0: automatic (io_uring then epoll fallback)")
+    (params) (ret u32) (effects)
+    (return (const u32 0)))
+
+  (fn provider_epoll
+    (doc "provider id 1: Linux epoll + eventfd")
+    (params) (ret u32) (effects)
+    (return (const u32 1)))
+
+  (fn provider_iocp
+    (doc "provider id 2: Windows IOCP")
+    (params) (ret u32) (effects)
+    (return (const u32 2)))
+
+  (fn provider_io_uring
+    (doc "provider id 3: Linux io_uring")
+    (params) (ret u32) (effects)
+    (return (const u32 3)))
+
+  (fn probe_raw
+    (doc "probe raw io_uring_setup/enter/register support; 0 available or positive errno")
+    (params) (ret i64) (effects io alloc)
+    (return (call anio_io_uring_probe_raw)))
+
+  (fn probe
+    (doc "probe full io_uring backend availability; 0 available or positive errno")
+    (params) (ret i64) (effects io alloc)
+    (return (call anio_io_uring_probe)))
+
+  (fn available
+    (doc "true when the io_uring backend is available on this host/kernel")
+    (params) (ret bool) (effects io alloc)
+    (return (eq (call anio_io_uring_probe) (const i64 0))))
+
+  (fn loop_new_io_uring
+    (doc "create a loop requesting io_uring with explicit recorded epoll fallback on setup failure")
+    (params) (ret i64) (effects io alloc)
+    (return (call anio_loop_new_with_backend (const u32 3))))
+
+  (fn loop_new_with_backend
+    (doc "create a loop for provider id (0 auto, 1 epoll, 2 IOCP, 3 io_uring with epoll fallback)")
+    (params (backend u32)) (ret i64) (effects io alloc)
+    (return (call anio_loop_new_with_backend backend)))
+
+  (fn loop_fallback_error
+    (doc "positive OS errno recorded when the requested io_uring/auto backend fell back to epoll; 0 otherwise")
+    (params (loop i64)) (ret i64) (effects io alloc)
+    (return (call anio_loop_fallback_error loop)))
+
+  (fn loop_provider_requested
+    (doc "provider requested at loop creation (0 auto, 1 epoll, 2 IOCP, 3 io_uring)")
+    (params (loop i64)) (ret u32) (effects io alloc)
+    (return (call anio_loop_provider_requested loop)))
+
+  (fn submit_read
+    (doc "submit an io_uring read into a caller bytes buffer (zero-copy, buffer must stay live); op id or -1")
+    (params (loop i64) (fd i64) (buf i64) (len u64) (offset u64)
+            (token u64) (deadline_ms i64)) (ret i64) (effects io alloc)
+    (return (call anio_submit_read loop fd buf len offset token deadline_ms)))
+
+  (fn submit_write
+    (doc "submit an io_uring write from a caller bytes buffer (zero-copy, buffer must stay live); op id or -1")
+    (params (loop i64) (fd i64) (buf i64) (len u64) (offset u64)
+            (token u64) (deadline_ms i64)) (ret i64) (effects io alloc)
+    (return (call anio_submit_write loop fd buf len offset token deadline_ms)))
+
+  (fn submit_accept
+    (doc "submit an io_uring accept on listening fd; completion result is the accepted fd")
+    (params (loop i64) (fd i64) (token u64) (deadline_ms i64)) (ret i64) (effects io alloc)
+    (return (call anio_submit_accept loop fd token deadline_ms)))
+
+  (fn submit_connect
+    (doc "submit an io_uring connect from fd to IPv4 ip:port; completion result 0 or -1 with errno")
+    (params (loop i64) (fd i64) (ip string) (port u32) (token u64)
+            (deadline_ms i64)) (ret i64) (effects io alloc)
+    (return (call anio_submit_connect loop fd ip port token deadline_ms)))
+
+  (fn submit_poll
+    (doc "submit an io_uring poll_add on fd (events 1 read/2 write/4 error); completion result is raw revents")
+    (params (loop i64) (fd i64) (events u32) (token u64) (deadline_ms i64)) (ret i64) (effects io alloc)
+    (return (call anio_submit_poll loop fd events token deadline_ms)))
+
+  (fn submit_close
+    (doc "submit an io_uring close op for fd (ownership transfers to kernel on submission); completion result 0 or -1")
+    (params (loop i64) (fd i64) (token u64) (deadline_ms i64)) (ret i64) (effects io alloc)
+    (return (call anio_submit_close loop fd token deadline_ms)))
+
+  (fn submit_timeout
+    (doc "submit an io_uring kernel timeout op (timeout_ms > 0); completion result 0, error err_timeout() (110) on expiry")
+    (params (loop i64) (timeout_ms u64) (token u64)) (ret i64) (effects io alloc)
+    (return (call anio_submit_timeout loop timeout_ms token)))
+
+  (fn submit_recv
+    (doc "submit a ring-owned recv op (copied payload into ready_data); op id or -1")
+    (params (loop i64) (fd i64) (max_len u64) (token u64) (deadline_ms i64)) (ret i64) (effects io alloc)
+    (return (call anio_submit_recv loop fd max_len token deadline_ms)))
+
+  (fn submit_send
+    (doc "submit a ring-owned send of data (copied into ring-owned buffer); op id or -1")
+    (params (loop i64) (fd i64) (data string) (token u64) (deadline_ms i64)) (ret i64) (effects io alloc)
+    (return (call anio_submit_send loop fd data token deadline_ms)))
+
+  (fn dead_letters
+    (doc "count of stale/cancelled/late io_uring completions discarded by the loop")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_io_uring_dead_letters loop)))
+
+  (fn cq_harvested
+    (doc "count of completion-queue entries harvested into the loop model")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_io_uring_cq_harvested loop)))
+
+  (fn pending_requests
+    (doc "request slots currently active, deferred or dead-draining")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_io_uring_pending_requests loop)))
+
+  (fn cancels
+    (doc "count of pending io_uring ops marked cancelled/dead-letter")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_io_uring_cancels loop)))
+
+  (fn loop_timeouts
+    (doc "count of internal loop wait timeout SQEs submitted")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_io_uring_loop_timeouts loop))))

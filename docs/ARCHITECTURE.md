@@ -11,19 +11,23 @@ syscall-thin `std.os` wrappers in AnLangCode:
   `PostQueuedCompletionStatus` / `CancelIoEx` and Winsock overlapped
   `WSARecv` / `WSASend` / `AcceptEx` / `ConnectEx` wrappers exposed as
   `iocp_*` in `std.os` (see [IOCP.md](IOCP.md)).
-- io_uring and kqueue wrappers will be added to `std.os` as their AnLang
-  backends land; loop, timer and handle logic always stays in `.anl`.
+- Linux io_uring wrappers (`io_uring_init`/`prep_*`/`submit`/`peek`/`destroy`
+  and raw `io_uring_setup`/`enter`/`register`) live in `std.os`; the io_uring
+  loop/provider logic lives in `src/anio.anl`, `src/anio_uring.anl` and
+  `src/anio_uring_core.anl` (see [API.md](API.md) and [OP_MODEL.md](OP_MODEL.md)).
+  kqueue wrappers/backend remain future work; loop, timer and handle logic
+  always stays in `.anl`.
 
 The engine owns no C heap object for its state except the byte buffers managed
-by AnLang's `bytes` builtin and one `std.mem` arena per loop. The 256-byte state
+by AnLang's `bytes` builtin and one `std.mem` arena per loop. The 288-byte state
 block is the first `std.mem.arena_alloc` region in that arena and contains
 little-endian `u64` fields (the source accesses them at absolute arena offsets
 `32 + field`; fields are listed at their logical offsets):
 
 | Offset | Field |
 | --- | --- |
-| 0 | backend handle (epoll fd, or IOCP port handle) |
-| 8 | wakeup eventfd (epoll) or 0 (IOCP) |
+| 0 | backend handle (epoll fd, IOCP port handle, or io_uring ring handle) |
+| 8 | wakeup eventfd (epoll/io_uring) or 0 (IOCP) |
 | 16 | timer heap `bytes` handle |
 | 24 | heap count |
 | 32 | next timer id |
@@ -41,7 +45,7 @@ little-endian `u64` fields (the source accesses them at absolute arena offsets
 | 128 | 32-bit loop tag (mixed tagged-handle fingerprint) |
 | 136 | op table high-water used slot count |
 | 144 | completed/cancelled slot reuse-list head (slot + 1 encoded) |
-| 152 | backend tag (`1` epoll, `2` IOCP; `0` invalid) |
+| 152 | backend tag (`1` epoll, `2` IOCP, `3` io_uring; `0` invalid) |
 | 160 | IOCP registration table arena offset (64 x 32-byte records) |
 | 168 | IOCP pending-submission table arena offset (64 x 96-byte records) |
 | 176 | IOCP receive-data `bytes` handle |
@@ -52,7 +56,10 @@ little-endian `u64` fields (the source accesses them at absolute arena offsets
 | 216 | epoll post-queue pipe read fd (0 on IOCP) |
 | 224 | epoll post-queue pipe write fd (0 on IOCP) |
 | 232 | 4 KiB post-queue drain `bytes` handle |
-| 240..255 | reserved (zero) |
+| 240..248 | reserved (zero) |
+| 256 | io_uring ctl arena offset (backend 3) |
+| 264 | recorded provider fallback errno |
+| 272 | requested provider id |
 
 The ready, op, completion and IOCP registration/pending/metadata tables are
 allocated from the loop's `std.mem` arena, so `loop_free` releases the state
@@ -177,7 +184,9 @@ The Linux epoll backend and the Windows IOCP backend implement the same polling
 API behind the internal `backend_tag` dispatch in `src/anio.anl`; on non-target
 platforms the `std.os` primitives are ENOSYS stubs so `loop_new` falls back only
 when `epoll_create` reports `ENOSYS`. `loop_new` chooses epoll first and IOCP
-only on that ENOSYS signal. kqueue and io_uring backends are still future work.
+only on that ENOSYS signal. Linux io_uring is selected explicitly via
+`ANIO_BACKEND=io_uring`/`auto` or `loop_new_with_backend(3)` with recorded
+epoll fallback on setup failure; kqueue remains future work.
 IOCP limitations (completion-based `submit_*`, one in-flight per fd, copied
 send/recv strings, no overlapped file/UDP primitives yet,
 `loop_post_cancel`/`loop_post_stop` unsupported) are documented in

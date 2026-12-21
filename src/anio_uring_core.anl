@@ -1,0 +1,97 @@
+(anl 1
+  (module anio.uring_core)
+
+  (import "std/os.anl" (only io_uring_setup io_uring_enter io_uring_register
+                             io_uring_init io_uring_destroy fd_close
+                             (errno os_errno)))
+  (import "std/errno.anl" (only enosys einval enomem))
+  (import "std/env.anl" (only (get env_get)))
+
+  ; Linux io_uring availability probe. These helpers are the only place in
+  ; anio that touch raw io_uring_setup/enter/register directly; the loop
+  ; backend itself uses the std.os high-level ring primitives so interpreter
+  ; and native pointer-buffer translation stay in parity.
+
+  (fn probe_disabled
+    (private)
+    (params) (ret bool) (effects io alloc)
+    (let v (call env_get "ANIO_IO_URING_DISABLE"))
+    (return (and (ne (str.len v) (const u64 0))
+                 (not (str.eq v "0")))))
+
+  (fn probe_raw
+    (doc "probe raw io_uring_setup/io_uring_enter/io_uring_register support; 0 when available or positive errno (ENOSYS when disabled)")
+    (params) (ret i64) (effects io alloc)
+    (if (call probe_disabled)
+      (do (return (call enosys)))
+      (do))
+    (let p (bytes.new (const u64 256)))
+    (if (le p (const i64 0))
+      (do (return (call enomem)))
+      (do))
+    (if (not (bytes.set_len p (const u64 256)))
+      (do
+        (bytes.free p)
+        (return (call enomem)))
+      (do))
+    (let paddr (bytes.data_addr p))
+    (if (eq paddr (const u64 0))
+      (do
+        (bytes.free p)
+        (return (call einval)))
+      (do))
+    (let fd (call io_uring_setup (const u32 8) paddr))
+    (if (lt fd (const i64 0))
+      (do
+        (let e (call os_errno))
+        (bytes.free p)
+        (return (select (gt e (const i64 0)) e (call einval))))
+      (do))
+    (let entered (call io_uring_enter fd (const u32 0) (const u32 0) (const u32 0)))
+    (if (lt entered (const i64 0))
+      (do
+        (let e1 (call os_errno))
+        (let closed1 (call fd_close fd))
+        (bytes.free p)
+        (return (select (gt e1 (const i64 0)) e1 (call einval))))
+      (do))
+    ;; IORING_REGISTER_PERSONALITY (9) needs no user pointer and verifies the
+    ;; register syscall path on both interpreter and native builds.
+    (let reg (call io_uring_register fd (const u32 9) (const u64 0) (const u32 0)))
+    (if (lt reg (const i64 0))
+      (do
+        (let e2 (call os_errno))
+        (let closed2 (call fd_close fd))
+        (bytes.free p)
+        (return (select (gt e2 (const i64 0)) e2 (call einval))))
+      (do))
+    (let closed3 (call fd_close fd))
+    (if (not closed3)
+      (do
+        (let e3 (call os_errno))
+        (bytes.free p)
+        (return (select (gt e3 (const i64 0)) e3 (call einval))))
+      (do))
+    (bytes.free p)
+    (return (const i64 0)))
+
+  (fn probe
+    (doc "probe full io_uring availability (raw setup/enter/register plus mapped ring init); 0 when available or positive errno")
+    (params) (ret i64) (effects io alloc)
+    (let r (call probe_raw))
+    (if (ne r (const i64 0))
+      (do (return r))
+      (do))
+    (let h (call io_uring_init (const u32 8)))
+    (if (lt h (const i64 0))
+      (do
+        (let e (call os_errno))
+        (return (select (gt e (const i64 0)) e (call einval))))
+      (do))
+    (let d (call io_uring_destroy h))
+    (if (not d)
+      (do
+        (let e2 (call os_errno))
+        (return (select (gt e2 (const i64 0)) e2 (call einval))))
+      (do))
+    (return (const i64 0))))

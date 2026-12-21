@@ -160,23 +160,29 @@ event), so a single `poll` never needs to allocate.
    DNS wire/cache/resolver plus async UDP query paths in `anio.dns`
    (`make test`, `make tcp-test`, `make op-test`, `make op-tcp-test`,
    `make pipe-test`, `make dns-test`, `make mem-test`,
-   `make net-advanced-test`). The IOCP slice is
+   `make net-advanced-test`, `make tls-transport-test`, `make uring-test`).
+   The io_uring slice is covered by `tests/anio_uring_smoke.py` on real Linux
+   epoll+io_uring dual backends and explicit unavailable fallback; the IOCP slice is
    covered by `make iocp-test` on Linux (epoll compatibility + helper
    fallbacks) and by `tests/anio_iocp_smoke.py --vm` on the Windows 10 guest;
    see [IOCP.md](IOCP.md). Cross-platform evidence (raw logs, VM screenshot,
    capability matrix and benchmark reruns) is in
    [evidence/ANIO_EVIDENCE.md](evidence/ANIO_EVIDENCE.md) and validated by
-   `make evidence-test` / `tests/anio_evidence_smoke.py`. io_uring and kqueue
-   remain unverified because their backends are not implemented yet.
+   `make evidence-test` / `tests/anio_evidence_smoke.py`. kqueue remains unverified
+   because its backend is not implemented yet; io_uring is implemented and
+   covered by `make uring-test`.
 2. Standard library integration: provider/conformance tests replacing the
    current `std.async` runtime path; keep the existing fallback semantics green.
 3. Ports: add `std.os` wrappers for io_uring, kqueue and IOCP and implement the
    corresponding backends in `.anl`, keeping the same public module API.
    The Windows IOCP slice is now implemented in `src/anio.anl` (completion
    port lifecycle, overlapped submit helpers, `PostQueuedCompletionStatus`
-   wakeup and op-model integration); io_uring/kqueue backends remain future
-   work. Windows native codegen is still unported, so the IOCP evidence is
-   interpreter-only on the VM.
+   wakeup and op-model integration), and Linux io_uring is implemented in pure
+   AnLang in `src/anio.anl` + `src/anio_uring.anl` (provider selection,
+   setup/enter/register probe, read/write/accept/connect/poll/close/timeout,
+   completion mapping, cancellation/dead-letter cleanup and epoll fallback);
+   kqueue remains future work. Windows native codegen is still unported, so the
+   IOCP evidence is interpreter-only on the VM.
 4. Benchmarks against libuv/Asio using the same matrix as `docs/BENCHMARKS.md`.
 
 ## Performance notes for the AnLang implementation

@@ -19,8 +19,12 @@ lacks a stepwise `close_notify` output primitive. Loop state, ready/op/
 completion and IOCP tables are allocated from a per-loop `std.mem` arena, and
 loop handles are generation-tagged so `loop_free` releases the arena and
 timer/receive buffers with no tombstone leak while stale/forged handles are
-rejected (`make mem-test`). Coroutine integration, callback layers and
-non-epoll backends remain follow-up work.
+rejected (`make mem-test`). Linux io_uring is implemented in pure AnLang with
+provider selection, setup/enter/register probe,
+read/write/accept/connect/poll/close/timeout, completion mapping,
+cancellation/dead-letter cleanup and explicit epoll fallback (`make uring-test`);
+coroutine integration, callback layers, kqueue and Windows native codegen
+remain follow-up work.
 
 ## 1. Position
 
@@ -150,7 +154,7 @@ Required semantics for the op model:
    `add_fd`/`remove_fd` registration and raw non-blocking IPv4 TCP helpers in
    `src/anio_tcp.anl`; operation-id/completion/cancel/deadline layer
    implemented in `src/anio.anl`, TCP operations not yet mapped to op ids)
-2. Linux `io_uring` (primitives in progress in AnLangCode `std.os`; backend here)
+2. Linux `io_uring` (implemented in AnLang here using `std.os` primitives; provider/fallback documented in `API.md`/`OP_MODEL.md`)
 3. `kqueue` for macOS/BSD (optional early; same public API)
 4. Windows `IOCP`/Winsock: depends on AnLangCode gaining a Windows runtime and
    build; schedule together with that work. Platform differences stay inside

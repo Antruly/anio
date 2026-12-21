@@ -14,7 +14,7 @@ guidance and [ARCHITECTURE.md](ARCHITECTURE.md) for the shared loop layout.
 ## 1. Architecture
 
 `src/anio.anl` keeps the same public polling/op API on both backends. The loop
-state is a 256-byte little-endian `u64` block in the loop's `std.mem` arena
+state is a 288-byte little-endian `u64` block in the loop's `std.mem` arena
 (see [ARCHITECTURE.md](ARCHITECTURE.md)); `backend_tag` at offset 152 selects
 the backend:
 

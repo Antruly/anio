@@ -89,6 +89,32 @@ Entries are generated from conventional commit subjects.
   session resumption, timeout, cancel, error, close and provider fallback in
   interpreter and native modes, plus docs updates (`API.md`, `STABLE_API.md`,
   `OP_MODEL.md`, `ANLANG.md`, `STDLIB_CONTRACT.md`).
+- Linux io_uring loop backend in pure AnLang (`src/anio.anl` backend id `3`,
+  provider facade `anio.uring` in `src/anio_uring.anl`, raw availability probe
+  in `src/anio_uring_core.anl`): uses `std.os` io_uring primitives
+  (`io_uring_setup`/`enter`/`register` probe plus
+  `io_uring_init`/`prep_read`/`prep_write`/`prep_poll`/`prep_timeout`/
+  `prep_close`/`prep_accept`/`prep_connect`/`submit`/`peek`/`result`/
+  `user_data`/`destroy`) with interpreter/native parity and no C/C++ engine
+  code. Adds provider selection via `loop_new_with_backend(0..3)`,
+  `backend_*` constants and `ANIO_BACKEND` (`epoll` default, `io_uring`/`uring`
+  and `auto` with explicit epoll fallback recording `loop_fallback_error`,
+  `iocp`, unknown -> `EINVAL`), `ANIO_IO_URING_DISABLE=1` explicit ENOSYS
+  fallback testing, and io_uring operations `submit_read`/`submit_write`
+  (zero-copy caller `bytes` buffers), `submit_recv`/`submit_send`/`submit_accept`/
+  `submit_connect` legacy dispatch, `submit_poll`, `submit_close` (fd ownership
+  transfer), `submit_timeout` (err_timeout `110`), completion-queue mapping
+  into completion records and ready metadata (`ready_result`/`ready_error`/
+  `ready_op`/`ready_data`), tracked internal wait timeouts, deferred
+  completion delivery when the 4096-record queue is full, and
+  cancellation/dead-letter cleanup for late CQEs (`io_uring_dead_letters`,
+  `io_uring_cq_harvested`, `io_uring_pending_requests`, `io_uring_cancels`,
+  `io_uring_loop_timeouts`). Adds `tests/anio_uring_smoke.py` and
+  `make uring-test` covering real Linux epoll+io_uring dual backends, raw
+  setup/enter/register, all listed ops, cancel/dead-letter cleanup, provider
+  env selection and explicit unavailable fallback/skip in interpreter and
+  native modes, and updates `docs/API.md`, `docs/OP_MODEL.md` and
+  `docs/STABLE_API.md`.
 - Async DNS module `anio.dns` (`src/anio_dns.anl`, pure AnLang): DNS wire
   builder/parser for A/AAAA/CNAME with compressed names, TTLs, TC/rcode
   reporting and malformed-packet rejection; resolver config handles with

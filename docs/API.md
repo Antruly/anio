@@ -6,7 +6,8 @@ Operation-model design (states, ids, deadlines, completions, bounds):
 [OP_TCP.md](OP_TCP.md). Async DNS wire/query helpers live in module `anio.dns`
 (`src/anio_dns.anl`, see the section below). The asynchronous TLS transport
 over `std.tls` stepwise handles lives in module `anio.tls`
-(`src/anio_tls.anl`, see the section below).
+(`src/anio_tls.anl`, see the section below). The Linux io_uring provider facade
+lives in module `anio.uring` (`src/anio_uring.anl`, see the section below).
 
 Authoritative AnLang module: `src/anio.anl` (module `anio`). It imports the
 syscall wrappers from `std.os` (AnLangCode). API is polling/event-iteration
@@ -19,14 +20,24 @@ Cross-platform verification status, raw logs, Windows VM screenshot and
 benchmark reruns: [evidence/ANIO_EVIDENCE.md](evidence/ANIO_EVIDENCE.md).
 Linux epoll is verified in interpreter and native modes; Windows IOCP is
 verified in interpreter mode on the Windows 10 VM for the implemented
-overlapped subset; io_uring and kqueue remain unverified (no backend in this
-tree). `make evidence-test` checks those artifacts.
+overlapped subset; Linux io_uring is verified in interpreter and native modes;
+kqueue remains unverified (no backend in this tree). `make evidence-test` checks those artifacts.
 
 ## Types and conventions
 
-- Loop handle: opaque positive `i64` returned by `loop_new()` (0 invalid, stale/freed handles rejected). `loop_backend(loop)`
-  reports `1` for Linux epoll, `2` for Windows IOCP and `0` for invalid/freed
-  loops.
+- Loop handle: opaque positive `i64` returned by `loop_new_with_backend()` or
+  `loop_new()` (0 invalid, stale/freed handles rejected). `loop_backend(loop)`
+  reports `1` for Linux epoll, `2` for Windows IOCP, `3` for Linux io_uring and
+  `0` for invalid/freed loops.
+- Provider selection: `loop_new()` reads `ANIO_BACKEND` — unset/`epoll` selects
+  epoll (Windows IOCP only on `ENOSYS`), `io_uring`/`uring` tries io_uring and
+  falls back to epoll recording the failing OS errno, `auto` tries io_uring
+  then epoll, `iocp` selects IOCP, unknown values fail explicitly (`0` with
+  `EINVAL`). `ANIO_IO_URING_DISABLE=1` is a diagnostic/test switch that makes
+  io_uring probe return `ENOSYS` so the fallback path can be exercised on hosts
+  where io_uring works. `loop_fallback_error(loop)` reports the recorded
+  positive errno (`0` when no fallback), and `loop_provider_requested(loop)`
+  reports the requested provider id.
 - Timer id: positive `i64`.
 - Operation id (`op_id`): positive `i64` from `op_begin`, monotonic per loop
   and never reused for the loop lifetime. Operation states: 0 free/unknown,
@@ -37,9 +48,9 @@ tree). `make evidence-test` checks those artifacts.
 - Deadline timeout error code: `err_timeout()` = `110`.
 - Event mask: `u32` bits — 1 read, 2 write, 4 error/hangup, 8 timer.
 - Reserved token 0 is used internally by the wakeup path (eventfd on epoll,
-  `PostQueuedCompletionStatus` key 0 on IOCP) and by the epoll post-queue pipe,
-  and is never returned in ready events; `add_fd` rejects it. The op layer
-  allows token 0.
+  an internal wake-eventfd poll SQE on io_uring, `PostQueuedCompletionStatus`
+  key 0 on IOCP) and by the epoll post-queue pipe, and is never returned in
+  ready events; `add_fd` rejects it. The op layer allows token 0.
 - Threading: loops are single-threaded owners; loop-mutating functions
   (`poll`, `op_*`, `timer_*`, `add_fd`, `loop_shutdown`, `loop_free`, ...) are
   loop-thread only. Other threads may call `loop_post`, `loop_post_cancel`,
@@ -52,22 +63,29 @@ tree). `make evidence-test` checks those artifacts.
   a documented gap (see `docs/STDLIB_CONTRACT.md`).
 - Ready entry metadata: `ready_result`/`ready_error`/`ready_op`/`ready_data`
   expose completion result, mapped error, bound op id and received bytes for
-  IOCP completions; they are `0`/empty for timers and epoll readiness entries.
+  IOCP and io_uring completions; they are `0`/empty for timers and epoll
+  readiness entries (io_uring legacy `submit_recv` fills `ready_data`).
 
 ## Functions
 
 | Function | Description |
 | --- | --- |
-| `loop_new() -> i64` | Create a loop (epoll + wakeup eventfd on Linux, IOCP completion port on Windows; timer heap plus arena-backed ready/op/completion/IOCP tables). Returns a positive generation-tagged handle, or 0 on failure. |
+| `loop_new() -> i64` | Create a loop selected by `ANIO_BACKEND` (default epoll + wakeup eventfd on Linux, IOCP completion port on Windows; `io_uring`/`auto` try io_uring with explicit fallback). Returns a positive generation-tagged handle, or 0 on failure (`errno` preserved/EINVAL for unknown provider). |
+| `loop_new_with_backend(backend u32) -> i64` | Create a loop for provider id `0` auto (io_uring then epoll), `1` epoll, `2` IOCP, `3` io_uring with epoll fallback. Invalid ids return `0` with `EINVAL`. |
+| `loop_fallback_error(loop i64) -> i64` | Positive OS errno recorded when a requested io_uring/auto backend failed setup and fell back to epoll; `0` when no fallback or invalid/freed loop. |
+| `loop_provider_requested(loop i64) -> u32` | Provider id requested at loop creation (`0` auto, `1` epoll, `2` IOCP, `3` io_uring); `0` invalid/freed. |
+| `backend_auto()/backend_epoll()/backend_iocp()/backend_io_uring() -> u32` | Pure constants `0/1/2/3`. |
+| `io_uring_probe_raw() -> i64` | Probe raw `io_uring_setup`/`io_uring_enter`/`io_uring_register`; `0` available or positive OS errno (`ENOSYS` when `ANIO_IO_URING_DISABLE=1`). |
+| `io_uring_probe() -> i64` | Probe full io_uring availability (raw probe plus mapped ring init/destroy); `0` available or positive OS errno. |
 | `loop_free(loop i64) -> unit` | Release backend resources and loop-owned buffers/arena. Safe on 0, stale or freed loop; stale handles are rejected afterwards. |
-| `loop_wake(loop i64) -> unit` | Wake a blocked `poll` without stopping the loop (eventfd signal / IOCP `PostQueuedCompletionStatus` key 0). |
+| `loop_wake(loop i64) -> unit` | Wake a blocked `poll` without stopping the loop (eventfd signal on epoll/io_uring / IOCP `PostQueuedCompletionStatus` key 0). |
 | `loop_stop(loop i64) -> unit` | Set stop flag and wake a blocked `poll` via `loop_wake`. |
 | `loop_stopped(loop i64) -> bool` | Query stop flag. |
 | `loop_shutdown(loop i64) -> u64` | Gracefully shut down on the loop thread: cancel all pending operations without completions, clear pending timers, set the stop flag and wake a blocked `poll`. Returns the number of cancelled operations; `0` on invalid/freed/already-stopped loops. |
 | `loop_post(loop i64, token u64, events u32) -> bool` | Thread-safe: enqueue a ready event (nonzero token and events) and wake a blocked `poll`; delivered by the next `poll` as ready entries (bounded post queue). `false` on invalid/freed/stopped loop, zero token/events or full queue. Epoll writes a 32-byte record to a loop-owned nonblocking pipe; IOCP uses `iocp_post`. |
 | `loop_post_cancel(loop i64, op i64) -> bool` | Thread-safe request to cancel pending `op` on the loop thread; processed by the next `poll` via `op_cancel` (unregistering action fds/freeing owned buffers). `false` on invalid/freed/stopped loop, non-positive op, full queue or IOCP in this slice. |
 | `loop_post_stop(loop i64) -> bool` | Thread-safe request to stop the loop; processed by the next `poll` (sets stop flag, clears ready state, returns `0`). `false` on invalid/freed/already-stopped loop, full queue or IOCP in this slice. |
-| `loop_backend(loop i64) -> u32` | Backend id: 1 epoll (Linux), 2 IOCP (Windows), 0 invalid/freed. |
+| `loop_backend(loop i64) -> u32` | Backend id: 1 epoll (Linux), 2 IOCP (Windows), 3 io_uring (Linux), 0 invalid/freed. |
 | `timer_start(loop i64, delay_ms u64, repeat_ms u64) -> i64` | Schedule timer; `repeat_ms == 0` is one-shot. Returns id, 0 on failure/stopped. |
 | `timer_stop(loop i64, id i64) -> bool` | Cancel a pending timer. |
 | `timer_count(loop i64) -> i64` | Pending timer count. |
@@ -77,14 +95,44 @@ tree). `make evidence-test` checks those artifacts.
 | `ready_events(loop i64, index u64) -> u32` | Event mask; 0 out of range. |
 | `ready_result(loop i64, index u64) -> i64` | Completion result (bytes for send/recv, new fd for accept, 0 otherwise); 0 out of range. |
 | `ready_error(loop i64, index u64) -> i64` | Completion error (mapped AnLang errno, 0 success); 0 out of range. |
-| `ready_op(loop i64, index u64) -> i64` | Operation id bound to an IOCP completion ready entry; 0 for timers/epoll/out of range. |
-| `ready_data(loop i64, index u64) -> string` | Received bytes for an IOCP recv ready entry (copy valid until next poll); empty otherwise. |
-| `add_fd(loop i64, fd i64, events u32, token u64) -> bool` | Register `fd` with mask `events` (1 read, 2 write) and nonzero `token`. Epoll registers readiness; IOCP associates the fd with completion key = fd and stores the token/interest. Rejects invalid loops, negative fds, zero token, zero mask and duplicate IOCP registration. |
+| `ready_op(loop i64, index u64) -> i64` | Operation id bound to an IOCP/io_uring completion ready entry; 0 for timers/epoll/out of range. |
+| `ready_data(loop i64, index u64) -> string` | Received bytes for an IOCP/io_uring legacy recv ready entry (copy valid until next poll); empty otherwise. |
+| `add_fd(loop i64, fd i64, events u32, token u64) -> bool` | Register `fd` with mask `events` (1 read, 2 write) and nonzero `token`. Epoll registers readiness; io_uring arms a poll_add SQE per registration and re-arms on delivery; IOCP associates the fd with completion key = fd and stores token/interest. Rejects invalid loops, negative fds, zero token, zero mask and duplicate active registration. |
 | `event_read() -> u32` | 1 |
 | `event_write() -> u32` | 2 |
 | `event_error() -> u32` | 4 |
 | `event_timer() -> u32` | 8 |
-| `remove_fd(loop i64, fd i64) -> bool` | Unregister `fd` from the loop. On IOCP, also cancels a pending submission on that fd (leaving the kernel handle associated but inert). False on invalid loop/fd, unknown registration or backend error. |
+| `remove_fd(loop i64, fd i64) -> bool` | Unregister `fd` from the loop. On IOCP also cancels a pending submission on that fd; on io_uring drops the registration and marks any in-flight poll_add completion dead-letter. False on invalid loop/fd, unknown registration or backend error. |
+
+## io_uring operations (Linux)
+
+These additive helpers require the io_uring backend (id `3`); on epoll/IOCP
+they return `-1` with `errno = ENOSYS` for the new operations, while the
+legacy `submit_recv`/`submit_send`/`submit_accept`/`submit_connect` helpers
+dispatch to IOCP or io_uring depending on the loop backend and return `-1` on
+epoll. Each submission begins a stable op id (kinds `1..4` legacy and
+`10 read`, `11 write`, `12 poll`, `13 close`, `14 timeout`), queues an SQE
+through `std.os` io_uring primitives, and completes through the loop
+completion queue and ready metadata.
+
+| Function | Description |
+| --- | --- |
+| `submit_read(loop, fd, buf i64, len u64, offset u64, token u64, deadline_ms i64) -> i64` | Queue `IORING_OP_READ` into caller `bytes` buffer `buf[0..len)` (zero-copy; buffer must stay live and unmodified until completion). `offset = 0xFFFFFFFFFFFFFFFF` means current offset. Completion result is bytes read (0 EOF) or `-1` with positive errno. |
+| `submit_write(loop, fd, buf i64, len u64, offset u64, token u64, deadline_ms i64) -> i64` | Queue `IORING_OP_WRITE` from caller `bytes` buffer `buf[0..len)` (zero-copy; caller keeps it live). Completion result is bytes written or `-1` with errno. |
+| `submit_poll(loop, fd, events u32, token u64, deadline_ms i64) -> i64` | Queue `IORING_OP_POLL_ADD` for unified mask `1..7`; completion result is raw kernel `revents` (or `-1` with errno) and ready events map to loop read/write/error bits. |
+| `submit_close(loop, fd, token u64, deadline_ms i64) -> i64` | Queue `IORING_OP_CLOSE`. On successful submission ownership of `fd` transfers to the kernel/ring; callers must not close it again even if the op is later cancelled. Completion result `0` or `-1` with errno. |
+| `submit_timeout(loop, timeout_ms u64, token u64) -> i64` | Queue `IORING_OP_TIMEOUT` (`timeout_ms > 0`). Completion on expiry is `result 0`, `error err_timeout()` (`110`), ready event timer (`8`). |
+| `io_uring_cq_harvested(loop) -> u64` | Number of completion-queue entries harvested into the loop model; `0` for non-io_uring/invalid loops. |
+| `io_uring_dead_letters(loop) -> u64` | Number of stale/cancelled/late completions discarded; `0` for non-io_uring/invalid loops. |
+| `io_uring_pending_requests(loop) -> u64` | Request slots currently active, deferred or dead-draining; `0` for non-io_uring/invalid loops. |
+| `io_uring_cancels(loop) -> u64` | Pending io_uring operations marked cancelled/dead-letter (`op_cancel`/deadline). |
+| `io_uring_loop_timeouts(loop) -> u64` | Internal wait-timeout SQEs submitted by `poll`. |
+
+Legacy `submit_recv`/`submit_send`/`submit_accept`/`submit_connect` on io_uring
+use kinds `1..4`, copy recv/send data into ring-owned buffers, and fill
+`ready_result`/`ready_error`/`ready_op`/`ready_data` for completed legacy
+recv operations. `submit_accept` returns a non-blocking close-on-exec accepted
+fd in the completion result.
 
 ## IOCP overlapped operations (Windows)
 
@@ -439,6 +487,45 @@ Semantics:
   `anio.tls` to flush it before local close. Server listeners/SNI/mTLS reuse
   `std.tls` `server_ctx_*` helpers over an accepted fd from `anio.op_tcp`.
 
+## Module `anio.uring` (source `src/anio_uring.anl`)
+
+Provider facade and io_uring operation wrappers over module `anio` (the
+internal `src/anio_uring_core.anl` module only probes raw setup/enter/register
+for availability). All functions except `provider_*` constants have effects
+`io alloc`.
+
+| Function | Description |
+| --- | --- |
+| `provider_auto/epoll/iocp/io_uring() -> u32` | Pure provider ids `0/1/2/3`. |
+| `probe_raw() -> i64` | Raw setup/enter/register probe; `0` or positive errno. |
+| `probe() -> i64` | Full availability probe including mapped ring init/destroy; `0` or positive errno. |
+| `available() -> bool` | `probe() == 0`. |
+| `loop_new_io_uring() -> i64` | Create a loop requesting io_uring (`loop_new_with_backend(3)`); on setup failure falls back to epoll and records the error. |
+| `loop_new_with_backend(backend u32) -> i64` | Provider selecting constructor (`0` auto, `1` epoll, `2` IOCP, `3` io_uring). |
+| `loop_fallback_error(loop) -> i64`, `loop_provider_requested(loop) -> u32` | Loop provider introspection. |
+| `submit_read/write/accept/connect/poll/close/timeout(...) -> i64` | Forwarders to module `anio` io_uring submission helpers with identical signatures/semantics. |
+| `submit_recv/send(...) -> i64` | Forwarders to legacy ring-owned recv/send helpers. |
+| `dead_letters(loop) -> u64`, `cq_harvested(loop) -> u64`, `pending_requests(loop) -> u64`, `cancels(loop) -> u64`, `loop_timeouts(loop) -> u64` | Forwarders to module `anio` counters. |
+
+io_uring backend notes: `loop_new`/`loop_new_with_backend` verify availability
+with raw `io_uring_setup`/`io_uring_enter`/`io_uring_register` (personality)
+and create the ring through `std.os` `io_uring_init`; all ring operations use
+the `std.os` `io_uring_prep_*`/`io_uring_submit`/`io_uring_peek` helpers so
+interpreter simulated-pointer buffer translation and native execution stay in
+parity. Wait deadlines are served by tracked internal `IORING_OP_TIMEOUT`
+SQEs (reused while still earlier than needed); completion-queue snapshots map
+`user_data` to the loop request table, ready entries and completion records,
+with deferred delivery when the 4096-record completion queue is full. The
+current `std.os` surface exposes no kernel async-cancel opcode, so
+cancellation/deadline expiry marks the request slot dead immediately (op
+state cancelled/completed) and drains the late CQE as a dead letter, freeing
+ring-owned buffers only then or during `loop_free`'s ring destroy. Request
+tables are bounded (128 request slots, 64 fd registrations, 24 loop wait
+timeout trackers); SQ/request-table exhaustion reports `errno = EAGAIN`.
+`ANIO_IO_URING_DISABLE=1` forces raw probe to `ENOSYS` for fallback testing,
+and a kernel/qemu rejecting setup/enter/register or mapping records the
+positive errno in `loop_fallback_error` when falling back to epoll.
+
 ## `std.os` primitives used (AnLangCode)
 
 `epoll_create`, `epoll_add`, `epoll_mod`, `epoll_del`, `epoll_wait`,
@@ -457,7 +544,12 @@ UDP helpers use `socket_dgram`, `set_reuseaddr`, `bind_v4`, `local_port`,
 connected UDP/socket primitives (with `recv_into` in the loop action dispatch)
 and `file_open_read`/`read`/`fd_close` for optional resolv.conf loading. Pipe helpers use
 `pipe`, `pipe_write`, `read`, `write`, `errno`, `fd_close`,
-`fd_set_nonblock`, and `fd_set_cloexec` (the last two wrap `fcntl`).
+`fd_set_nonblock`, and `fd_set_cloexec` (the last two wrap `fcntl`). The
+io_uring backend uses `io_uring_init`, `io_uring_prep_read/write/poll/timeout/
+close/accept/connect`, `io_uring_submit`, `io_uring_peek`, `io_uring_result`,
+`io_uring_user_data`, `io_uring_destroy`, `set_errno`, plus raw
+`io_uring_setup`/`io_uring_enter`/`io_uring_register` for availability
+probing.
 Windows IOCP uses `iocp_create`, `iocp_associate`, `iocp_wait`,
 `iocp_event_key/bytes/status/token`, `iocp_post`, `iocp_cancel`, `iocp_close`,
 `iocp_overlapped_recv/send/accept/connect`, `iocp_event_fd` and
@@ -489,3 +581,7 @@ thread-local in the runtime. See [IOCP.md](IOCP.md).
   still missing from `std.tls`.
 - Higher-level callback API once AnLang has first-class function values; the
   standard library coroutine scheduler wraps the polling API in the meantime.
+- io_uring kernel async-cancel/multishot/provided-buffer/registered-file Phase
+  2 tuning once `std.os` exposes those request pieces; the current slice maps
+  the existing setup/enter/register and prep/submit/peek primitives and keeps
+  epoll fallback.
