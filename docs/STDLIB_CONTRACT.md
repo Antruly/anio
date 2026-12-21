@@ -124,7 +124,12 @@ Required semantics for the op model:
 - **UDP/datagram**: datagram boundaries, batch send/recv, optional GSO.
 - **Async DNS** with a cache interface; eviction policy is upper-layer policy.
 - **Multiple listeners**, `SO_REUSEPORT`, multiple loop threads/workers with
-  `std.thread`, and thread-safe wakeup/post.
+  `std.thread`, and thread-safe wakeup/post. Multiple listeners on distinct
+  ports, multiple loop+thread workers (`anio.worker`), and thread-safe
+  `loop_post`/`loop_post_cancel`/`loop_post_stop`/`loop_wake` plus
+  `loop_shutdown` are implemented in the network-advanced slice;
+  `SO_REUSEPORT` remains a documented gap because AnLangCode `std.os` does not
+  expose the socket option.
 - Socket options including `TCP_NODELAY` and keepalive.
 - **Benchmarks**: keep the libuv/Asio matrix and publish loop/timer/TCP echo/UDP
   echo numbers; protocol-layer benchmarks (for example HTTP/2 decode) can feed

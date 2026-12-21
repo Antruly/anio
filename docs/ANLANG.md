@@ -16,7 +16,9 @@ AnLangCode (`runtime/anl_os_runtime.c` plus the compiler op lowering). Those
 wrappers are syscall-thin only:
 
 - Linux: `epoll_create/add/mod/del/wait`, ready token/events accessors,
-  `eventfd_create/signal/drain`, `fd_close`, `fd_set_nonblock`, `errno`.
+  `eventfd_create/signal/drain`, `fd_close`, `fd_set_nonblock`, `errno`, and
+  `pipe`/`pipe_write`/`read_into`/`write_from` for the loop's cross-thread post
+  queue.
 - Windows: `iocp_create/associate/wait/event_*/close`, `iocp_post`
   (`PostQueuedCompletionStatus`), `iocp_cancel` (`CancelIoEx`) and
   `iocp_overlapped_recv/send/accept/connect` with `iocp_event_fd`/
@@ -46,6 +48,10 @@ Module `anio` (source `src/anio.anl`):
 | `loop_wake(loop i64) -> unit` | Wake a blocked `poll` without stopping (eventfd / `PostQueuedCompletionStatus` key 0). |
 | `loop_stop(loop i64) -> unit` | Mark stopped and wake a blocked `poll` via `loop_wake`. |
 | `loop_stopped(loop i64) -> bool` | Query stop flag. |
+| `loop_shutdown(loop i64) -> u64` | Loop-thread graceful shutdown: cancel pending ops (no completions), clear pending timers, set stop flag and wake; returns cancelled op count. |
+| `loop_post(loop i64, token u64, events u32) -> bool` | Thread-safe ready-event post (nonzero token/events) waking a blocked `poll`; false on invalid/freed/stopped loop or full queue. |
+| `loop_post_cancel(loop i64, op i64) -> bool` | Thread-safe request to cancel pending `op` on the loop thread (processed by next `poll` via `op_cancel`); epoll only in this slice. |
+| `loop_post_stop(loop i64) -> bool` | Thread-safe request to stop the loop (processed by next `poll`); epoll only in this slice. |
 | `loop_backend(loop i64) -> u32` | Backend id: 1 epoll, 2 IOCP, 0 invalid/freed. |
 | `timer_start(loop i64, delay_ms u64, repeat_ms u64) -> i64` | Schedule a timer. Returns positive timer id, 0 on failure. `repeat_ms == 0` is one-shot. |
 | `timer_stop(loop i64, id i64) -> bool` | Cancel a pending timer; false if unknown/already fired. |
@@ -72,10 +78,12 @@ Module `anio` (source `src/anio.anl`):
 | `clear_completions(loop) -> u64` | Drop queued completions and return the cleared count. |
 | `err_timeout() -> i64` | Stable deadline-expiry error code `110`. |
 
-Reserved token `0` is internal to the wakeup eventfd and is never reported;
-`add_fd` rejects it (the op layer allows token 0). Operation states,
-transitions, id/deadline rules, bounds and error codes are specified in
-[OP_MODEL.md](OP_MODEL.md).
+Reserved token `0` is internal to the wakeup eventfd and the epoll post-pipe
+and is never reported; `add_fd` rejects it (the op layer allows token 0).
+Loops are single-threaded owners; cross-thread interaction is limited to
+`loop_post`, `loop_post_cancel`, `loop_post_stop`, `loop_wake` and `loop_stop`
+while the loop remains valid. Operation states, transitions, id/deadline rules,
+bounds and error codes are specified in [OP_MODEL.md](OP_MODEL.md).
 
 Module `anio.tcp` (source `src/anio_tcp.anl`): raw non-blocking IPv4 TCP
 helpers returning plain `i64` fds (`socket_v4`, `listen_v4`, `local_port`,
@@ -95,6 +103,16 @@ helpers (`submit_connect`, `submit_accept`, `submit_recv`, `submit_send`,
 `op_data`, `kind_*`) that register caller fds with the op model and complete
 through the loop completion queue; `poll` dispatches ready I/O entries to
 pending action ops. See [OP_TCP.md](OP_TCP.md).
+
+Module `anio.worker` (source `src/anio_worker.anl`): helpers for one loop per
+`std.thread` worker (`run_until_stopped`, `poll_bounded`, `shutdown`). Worker
+entry points are static `(fnref NAME)` + `u64` context pairs passed to
+`std.thread.spawn_io_alloc`. Multiple listeners use distinct ports (including
+ephemeral `port 0`); same-port `SO_REUSEPORT` binding is a documented gap
+because AnLangCode `std.os` does not expose the socket option. OS signal
+handler/`signalfd` integration is likewise not exposed; cross-thread
+`loop_post_stop`/`loop_wake`/`loop_post_cancel` cover the signal-style wakeup
+and cancellation path.
 
 Module `anio.dns` (source `src/anio_dns.anl`): DNS wire query building and
 response parsing (A/AAAA/CNAME, compressed names, TTL, truncation and error
@@ -126,7 +144,8 @@ event), so a single `poll` never needs to allocate.
    `anio.pipe` handles, the operation-submitting TCP path in `anio.op_tcp`, and
    DNS wire/cache/resolver plus async UDP query paths in `anio.dns`
    (`make test`, `make tcp-test`, `make op-test`, `make op-tcp-test`,
-   `make pipe-test`, `make dns-test`, `make mem-test`). The IOCP slice is
+   `make pipe-test`, `make dns-test`, `make mem-test`,
+   `make net-advanced-test`). The IOCP slice is
    covered by `make iocp-test` on Linux (epoll compatibility + helper
    fallbacks) and by `tests/anio_iocp_smoke.py --vm` on the Windows 10 guest;
    see [IOCP.md](IOCP.md). Cross-platform evidence (raw logs, VM screenshot,

@@ -8,7 +8,10 @@ Operation-model design (states, ids, deadlines, completions, bounds):
 
 Authoritative AnLang module: `src/anio.anl` (module `anio`). It imports the
 syscall wrappers from `std.os` (AnLangCode). API is polling/event-iteration
-based until AnLang gains first-class closures.
+based until AnLang gains first-class closures. Worker-loop helpers live in
+`src/anio_worker.anl` (module `anio.worker`); each loop is owned by one thread
+and other threads interact through the thread-safe `loop_post` /
+`loop_post_cancel` / `loop_post_stop` / `loop_wake` paths.
 
 Cross-platform verification status, raw logs, Windows VM screenshot and
 benchmark reruns: [evidence/ANIO_EVIDENCE.md](evidence/ANIO_EVIDENCE.md).
@@ -32,8 +35,19 @@ tree). `make evidence-test` checks those artifacts.
 - Deadline timeout error code: `err_timeout()` = `110`.
 - Event mask: `u32` bits — 1 read, 2 write, 4 error/hangup, 8 timer.
 - Reserved token 0 is used internally by the wakeup path (eventfd on epoll,
-  `PostQueuedCompletionStatus` key 0 on IOCP) and is never returned in ready
-  events; `add_fd` rejects it. The op layer allows token 0.
+  `PostQueuedCompletionStatus` key 0 on IOCP) and by the epoll post-queue pipe,
+  and is never returned in ready events; `add_fd` rejects it. The op layer
+  allows token 0.
+- Threading: loops are single-threaded owners; loop-mutating functions
+  (`poll`, `op_*`, `timer_*`, `add_fd`, `loop_shutdown`, `loop_free`, ...) are
+  loop-thread only. Other threads may call `loop_post`, `loop_post_cancel`,
+  `loop_post_stop`, `loop_wake` and `loop_stop` while the loop remains valid.
+  Multiple workers use one independent loop per `std.thread` thread.
+- Multi-listener / `SO_REUSEPORT`: multiple listeners are supported on
+  distinct ports (bind `port 0` to allocate ephemeral ports). Same-port
+  multi-listener binding with `SO_REUSEPORT` is **not** provided because
+  AnLangCode `std.os` does not expose `setsockopt`/`SO_REUSEPORT`; this remains
+  a documented gap (see `docs/STDLIB_CONTRACT.md`).
 - Ready entry metadata: `ready_result`/`ready_error`/`ready_op`/`ready_data`
   expose completion result, mapped error, bound op id and received bytes for
   IOCP completions; they are `0`/empty for timers and epoll readiness entries.
@@ -47,6 +61,10 @@ tree). `make evidence-test` checks those artifacts.
 | `loop_wake(loop i64) -> unit` | Wake a blocked `poll` without stopping the loop (eventfd signal / IOCP `PostQueuedCompletionStatus` key 0). |
 | `loop_stop(loop i64) -> unit` | Set stop flag and wake a blocked `poll` via `loop_wake`. |
 | `loop_stopped(loop i64) -> bool` | Query stop flag. |
+| `loop_shutdown(loop i64) -> u64` | Gracefully shut down on the loop thread: cancel all pending operations without completions, clear pending timers, set the stop flag and wake a blocked `poll`. Returns the number of cancelled operations; `0` on invalid/freed/already-stopped loops. |
+| `loop_post(loop i64, token u64, events u32) -> bool` | Thread-safe: enqueue a ready event (nonzero token and events) and wake a blocked `poll`; delivered by the next `poll` as ready entries (bounded post queue). `false` on invalid/freed/stopped loop, zero token/events or full queue. Epoll writes a 32-byte record to a loop-owned nonblocking pipe; IOCP uses `iocp_post`. |
+| `loop_post_cancel(loop i64, op i64) -> bool` | Thread-safe request to cancel pending `op` on the loop thread; processed by the next `poll` via `op_cancel` (unregistering action fds/freeing owned buffers). `false` on invalid/freed/stopped loop, non-positive op, full queue or IOCP in this slice. |
+| `loop_post_stop(loop i64) -> bool` | Thread-safe request to stop the loop; processed by the next `poll` (sets stop flag, clears ready state, returns `0`). `false` on invalid/freed/already-stopped loop, full queue or IOCP in this slice. |
 | `loop_backend(loop i64) -> u32` | Backend id: 1 epoll (Linux), 2 IOCP (Windows), 0 invalid/freed. |
 | `timer_start(loop i64, delay_ms u64, repeat_ms u64) -> i64` | Schedule timer; `repeat_ms == 0` is one-shot. Returns id, 0 on failure/stopped. |
 | `timer_stop(loop i64, id i64) -> bool` | Cancel a pending timer. |
@@ -109,7 +127,9 @@ bit and at most one live submission per fd, and rolls back cleanly on failure.
 Raw non-blocking IPv4 TCP stream helpers. Sockets are plain `i64` file
 descriptors returned to the caller; no fds are embedded in handles. The caller
 owns each fd, registers it with the loop via `add_fd`, and closes it with
-`close`. All functions have effects `io alloc`.
+`close`. All functions have effects `io alloc`. Multiple listeners are created
+on distinct ports (bind `port 0` for an ephemeral port); `SO_REUSEPORT`
+same-port sharing is not exposed by `std.os` and is a documented gap.
 
 | Function | Description |
 | --- | --- |
@@ -145,6 +165,21 @@ All functions have effects `io alloc`, except the pure kind accessors.
 | `kind_accept() -> u32` | Kind `4098`. |
 | `kind_recv() -> u32` | Kind `4099`. |
 | `kind_send() -> u32` | Kind `4100`. |
+
+## Module `anio.worker` (source `src/anio_worker.anl`)
+
+Helpers for driving one loop per `std.thread` worker. Each worker thread owns
+and mutates its own loop; other threads interact only through `loop_post`,
+`loop_post_cancel`, `loop_post_stop` or `loop_wake`/`loop_stop`/`loop_shutdown`.
+Worker entry points are static `(fnref NAME)` functions with a single `u64`
+context argument passed to `std.thread.spawn_io_alloc`. All functions have
+effects `io alloc` except where noted.
+
+| Function | Description |
+| --- | --- |
+| `run_until_stopped(loop i64, timeout_ms i64) -> i64` | Run `poll` (each call waits up to `timeout_ms`) until `loop_stopped` is true; returns `0` when stopped, or `-1` on invalid/freed loop or poll error. |
+| `poll_bounded(loop i64, max_polls u64, timeout_ms i64) -> i64` | Run at most `max_polls` `poll` iterations, stopping early if the loop is stopped or poll fails; returns the summed ready-event count, or `-1` on invalid/freed loop or poll error. |
+| `shutdown(loop i64) -> u64` | Call `loop_shutdown` on the loop thread: cancel pending ops, clear pending timers, set stopped and wake; returns cancelled op count. |
 
 ## Module `anio.udp` (source `src/anio_udp.anl`)
 
@@ -281,7 +316,8 @@ by `create()`); calling `read`/`write` on a blocking fd will block.
 `epoll_create`, `epoll_add`, `epoll_mod`, `epoll_del`, `epoll_wait`,
 `epoll_event_token`, `epoll_event_events`, `eventfd_create`, `eventfd_signal`,
 `eventfd_drain`, `fd_close`, `fd_set_nonblock`, `errno`, plus constants
-`read_event`/`write_event`/`error_event`. TCP helpers also use
+`read_event`/`write_event`/`error_event`. The epoll cross-thread post queue
+uses `pipe`, `pipe_write`, `read_into` and `write_from`. TCP helpers also use
 `socket_stream`, `set_reuseaddr`, `bind_v4`, `listen`, `accept`,
 `local_port`, `connect_v4`, `socket_error`, `send`, `recv`, `send_from`,
 `recv_into`, `shutdown`. `recv_into`/`send_from`/`accept`/`socket_error` are
@@ -301,6 +337,15 @@ thread-local in the runtime. See [IOCP.md](IOCP.md).
 
 ## Planned Phase 1 surface
 
+- Implemented network-advanced slice: multiple independent loops with
+  `std.thread` workers (`anio.worker`), thread-safe `loop_post` /
+  `loop_post_cancel` / `loop_post_stop` ready-event and control requests, and
+  graceful `loop_shutdown`. Multiple listeners bind distinct ports (including
+  ephemeral `port 0`) and each listener can be served by its own loop+thread
+  worker. `SO_REUSEPORT` remains a documented gap (AnLangCode `std.os` does not
+  expose the socket option) and OS signal handler/`signalfd` integration is not
+  exposed by `std.os`; a signal-free wakeup/cancel path is provided by
+  cross-thread `loop_post_stop` / `loop_wake` / `loop_post_cancel`.
 - TCP shutdown/close and higher-level handles on top of the `anio.op_tcp`
   helpers (connect/accept/recv/send with op ids and deadlines are implemented).
 - UDP unconnected `sendto`/`recvfrom` with source addresses (connected UDP is

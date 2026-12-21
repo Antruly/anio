@@ -49,7 +49,10 @@ little-endian `u64` fields (the source accesses them at absolute arena offsets
 | 192 | IOCP ready-entry metadata arena offset (128 x 40-byte records) |
 | 200 | full tagged loop handle (self handle) |
 | 208 | loop magic (`4705779265580257104`) |
-| 216..248 | reserved (zero) |
+| 216 | epoll post-queue pipe read fd (0 on IOCP) |
+| 224 | epoll post-queue pipe write fd (0 on IOCP) |
+| 232 | 4 KiB post-queue drain `bytes` handle |
+| 240..255 | reserved (zero) |
 
 The ready, op, completion and IOCP registration/pending/metadata tables are
 allocated from the loop's `std.mem` arena, so `loop_free` releases the state
@@ -86,10 +89,28 @@ are recycled through a LIFO reuse list. The completion buffer is a fixed
 
 ## Loop model
 
-- Single-threaded loop; timer APIs are loop-thread only. `loop_wake` signals the
-  eventfd (epoll) or posts key 0 via `PostQueuedCompletionStatus` (IOCP);
-  `loop_stop` sets the stop flag and calls `loop_wake` so a blocked `poll`
-  returns promptly.
+- Single-threaded loop ownership; timer APIs and loop mutation are loop-thread
+  only. `loop_wake` signals the eventfd (epoll) or posts key 0 via
+  `PostQueuedCompletionStatus` (IOCP); `loop_stop` sets the stop flag and calls
+  `loop_wake` so a blocked `poll` returns promptly.
+- Cross-thread ready posts and control requests: on epoll each loop owns a
+  nonblocking pipe registered in epoll with internal token 0 plus a 4 KiB
+  drain buffer. `loop_post`, `loop_post_cancel` and `loop_post_stop` may be
+  called from other threads and atomically write one 32-byte record
+  (`kind`, `a`, `b`, reserved) to the pipe, waking `poll`; `collect_io`
+  recognizes token 0, drains the eventfd and the post pipe on the loop thread,
+  appends posted `(token, events)` entries to the ready list (up to the
+  128-entry cap), calls `op_cancel` for cancel records and sets the stop flag
+  for stop records. On IOCP, `loop_post` uses `iocp_post` (key=token,
+  bytes=events) for ready events while cancel/stop requests return `false` in
+  this slice. Multiple loops run independently on `std.thread` worker threads;
+  `anio.worker` (`run_until_stopped`, `poll_bounded`, `shutdown`) drives one
+  loop per worker.
+- Graceful shutdown: `loop_shutdown` on the loop thread cancels all pending
+  ops via `op_cancel` (unregistering action fds and freeing owned buffers),
+  clears the timer heap count, sets the stop flag, resets ready counters and
+  wakes a blocked `poll`; it returns the cancelled op count. Caller-owned
+  listener/socket fds are not closed.
 - `poll(loop, timeout_ms)` computes the wait from the earliest timer/op
   deadline and the caller timeout, runs one `epoll_wait` (Linux) or
   `GetQueuedCompletionStatusEx` batch (`iocp_wait`, Windows), then fires due
@@ -142,11 +163,13 @@ the unchecked `bytes.*_unchecked` primitives on bounds-checked indices; all
 external entry points validate handles, counts and indexes first.
 
 `loop_free` scans the op table for owned action-op buffers, closes loop-owned
-backend handles (and cancels/drains pending IOCP requests best-effort), frees
-the timer heap and receive-data buffer, and calls `arena_free` on the loop
-arena, releasing the state block and all arena-backed tables. No per-loop
-tombstone header remains allocated; stale handles are rejected through the
-tagged handle self-check and `bytes.is_live`.
+backend handles (and cancels/drains pending IOCP requests best-effort), closes
+the epoll post-pipe fds, frees the timer heap, post-drain buffer and
+receive-data buffer, and calls `arena_free` on the loop arena, releasing the
+state block and all arena-backed tables. No per-loop tombstone header remains
+allocated; stale handles are rejected through the tagged handle self-check and
+`bytes.is_live`. `loop_post*` allocates a transient 32-byte `bytes` record per
+call; `poll` draining uses the preallocated 4 KiB buffer with no allocation.
 
 ## Platform notes
 
@@ -156,5 +179,8 @@ platforms the `std.os` primitives are ENOSYS stubs so `loop_new` falls back only
 when `epoll_create` reports `ENOSYS`. `loop_new` chooses epoll first and IOCP
 only on that ENOSYS signal. kqueue and io_uring backends are still future work.
 IOCP limitations (completion-based `submit_*`, one in-flight per fd, copied
-send/recv strings, no overlapped file/UDP primitives yet) are documented in
-[IOCP.md](IOCP.md).
+send/recv strings, no overlapped file/UDP primitives yet,
+`loop_post_cancel`/`loop_post_stop` unsupported) are documented in
+[IOCP.md](IOCP.md). Multiple listeners bind distinct ports (including
+ephemeral `port 0`); `SO_REUSEPORT` is not available because `std.os` does not
+expose the socket option.

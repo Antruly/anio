@@ -47,6 +47,27 @@ Entries are generated from conventional commit subjects.
   for an 80 ms timer so the Windows interpreter's coarse clock granularity does
   not cause flakes on the VM; it still asserts the same token/event/result.
 
+- Network-advanced vertical slice (pure AnLang, no C/C++): multiple
+  independent listeners on distinct ports (including ephemeral `port 0`) each
+  served by its own loop + `std.thread` worker; new `anio.worker` module
+  (`src/anio_worker.anl`: `poll_bounded`, `run_until_stopped`, `shutdown`) for
+  driving one loop per worker thread; thread-safe cross-thread APIs
+  `loop_post` (ready-event post queue), `loop_post_cancel`, `loop_post_stop`
+  and `loop_shutdown` with an epoll nonblocking-pipe post queue (32-byte
+  records drained on token-0 wakeup, bounded ready-list delivery; IOCP
+  ready-event posts via `iocp_post`) and loop-thread graceful shutdown
+  cancelling pending ops, clearing timers, unregistering action fds and
+  waking a blocked `poll`. Adds `tests/anio_net_advanced_smoke.py` and
+  `make net-advanced-test` covering multi-listener workers on distinct ports,
+  multi-worker loopback stress through `anio.op_tcp`, cross-thread post/wakeup/
+  cancel/stop, graceful shutdown and `anio.worker` helpers in interpreter and
+  native modes. Documented gaps: `SO_REUSEPORT` same-port multi-listener
+  binding is not implemented because AnLangCode `std.os` does not expose the
+  socket option (use distinct listeners/ports), and OS signal handler/
+  `signalfd` integration is not exposed by `std.os` (cross-thread
+  `loop_post_stop`/`loop_wake`/`loop_post_cancel` provide the signal-style
+  wakeup/cancel path). `loop_post_cancel`/`loop_post_stop` return `false` on
+  the IOCP backend in this slice.
 - Async DNS module `anio.dns` (`src/anio_dns.anl`, pure AnLang): DNS wire
   builder/parser for A/AAAA/CNAME with compressed names, TTLs, TC/rcode
   reporting and malformed-packet rejection; resolver config handles with

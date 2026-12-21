@@ -12,7 +12,12 @@ actions. TCP stream helpers built on this model are specified in
 [OP_TCP.md](OP_TCP.md); DNS wire/async query helpers live in `anio.dns`
 (`src/anio_dns.anl`, kind `4101`, action `aux3 = 5`), documented in
 [API.md](API.md) and [STABLE_API.md](STABLE_API.md). Existing loop, timer,
-ready-event, fd-registration and `anio.tcp` APIs are unchanged.
+ready-event, fd-registration and `anio.tcp` APIs are unchanged. The
+network-advanced slice adds graceful bulk cancellation (`loop_shutdown`),
+cross-thread ready-event posts (`loop_post`) and cross-thread cancel/stop
+requests (`loop_post_cancel`/`loop_post_stop`) processed by the loop thread on
+its next `poll`, plus `anio.worker` helpers for one loop per `std.thread`
+worker; operations themselves remain loop-thread owned.
 
 ## 1. Public API
 
@@ -41,8 +46,18 @@ All functions below are in module `anio` (`src/anio.anl`) and have effects
 | `clear_completions(loop i64) -> u64` | Drop all queued completion records and return the number cleared. |
 | `err_timeout() -> i64` | Stable deadline-expiry completion error code `110` (`ANIO_ERR_TIMEOUT`). |
 
+Cross-thread control APIs interacting with this model (module `anio`):
+`loop_post_cancel(loop, op)` queues a cancellation request from another thread;
+the loop thread processes it during the next `poll` by calling `op_cancel`
+(same pending -> cancelled transition, no completion, action fd/buffer
+cleanup). `loop_shutdown(loop)` runs on the loop thread, calls `op_cancel` for
+every pending op, clears pending timers, sets the stop flag and wakes a blocked
+`poll`, returning the number of cancelled ops. `loop_post`/`loop_post_stop`
+carry ready-event and stop requests over the same cross-thread queue; no
+operation is created or completed off the loop thread.
+
 Tokens may be any `u64` at the op layer, including `0`; only `add_fd` reserves
-token `0` for the loop's wakeup eventfd. Kinds may be any `u32`; `anio.op_tcp`
+token `0` for the loop's wakeup eventfd (and epoll post-queue pipe). Kinds may be any `u32`; `anio.op_tcp`
 reserves kinds `4097..4100` for connect/accept/recv/send and `anio.dns`
 reserves kind `4101` for async query (`anio.dns.submit_query`). `aux3` values
 `1..4` are `anio.op_tcp` action codes and `5` is the loop-built-in DNS query
@@ -218,8 +233,9 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
   `2` IOCP), `160` IOCP registration-table arena offset, `168` IOCP
   pending-submission table arena offset, `176` IOCP receive-data `bytes`
   handle, `184` IOCP delivery-order counter, `192` IOCP ready-metadata arena
-  offset, `200` full tagged loop handle, `208` loop magic, `216..248`
-  reserved. Ready entries remain 16 bytes (token, events); IOCP completion
+  offset, `200` full tagged loop handle, `208` loop magic, `216` post-pipe
+  read fd (epoll; `0` on IOCP), `224` post-pipe write fd, `232` 4 KiB post
+  drain buffer `bytes` handle, `240..255` reserved. Ready entries remain 16 bytes (token, events); IOCP completion
   metadata (result, error, op_id, data_off, data_len) lives in a parallel
   40-byte record per entry in the ready-metadata region.
 - **Loop handle**: a positive generation-tagged arena `bytes` handle. Bits
@@ -280,8 +296,11 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
 
 ## 8. Non-goals
 
-- No thread-safe or cross-thread operation submission/completion; loops stay
-  single-threaded and cross-thread wakeup is limited to `loop_wake`/`loop_stop`.
+- No thread-safe or cross-thread operation submission/completion or direct
+  loop mutation; loops stay single-threaded. Cross-thread interaction is
+  limited to ready-event posts (`loop_post`), cancel/stop requests
+  (`loop_post_cancel`/`loop_post_stop`, epoll only in this slice) and
+  `loop_wake`/`loop_stop`. `loop_shutdown` is loop-thread only.
 - No process-wide monotonic id counter (no hidden global mutable state).
 - No general UDP or Unix-socket operation model; TCP connect/accept/recv/send
   live in `anio.op_tcp` (see [OP_TCP.md](OP_TCP.md)), and `anio.dns` adds one
@@ -343,6 +362,7 @@ ANLANG_ROOT=/home/zwy/AnLangCode make test        # timer smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make tcp-test    # TCP smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make op-tcp-test # TCP op integration smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make dns-test    # DNS wire/cache/async UDP smoke
+ANLANG_ROOT=/home/zwy/AnLangCode make net-advanced-test # workers/cross-thread post/shutdown smoke
 ```
 
 `tests/anio_op_tcp_smoke.py` covers `anio.op_tcp` loopback
@@ -356,4 +376,9 @@ mock with deadline timeout, cancellation and owned-fd cleanup in interpreter
 and native modes. `tests/anio_evidence_smoke.py` (`make evidence-test`)
 validates the committed cross-platform logs/screenshot/benchmark artifacts and
 re-runs the portable op-model/timer/TCP consistency probe locally in both
-AnLang modes.
+AnLang modes. `tests/anio_net_advanced_smoke.py` covers multiple listeners
+on distinct ephemeral ports with one loop+thread worker per listener, multiple
+loopback client workers, cross-thread `loop_post`/`loop_wake`/
+`loop_post_cancel`/`loop_post_stop`, `loop_shutdown` graceful cancellation of
+action/generic ops and timers, and `anio.worker` helpers in interpreter and
+native modes.

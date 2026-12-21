@@ -1,0 +1,67 @@
+(anl 1
+  (module anio.worker)
+
+  (import "anio.anl" (only loop_backend loop_stopped loop_shutdown poll))
+
+  ; Helpers for driving one loop per std.thread worker. Each worker thread owns
+  ; its loop and calls poll/poll_bounded/run_until_stopped on that thread only;
+  ; other threads interact through loop_post/loop_post_cancel/loop_post_stop or
+  ; loop_wake/loop_stop/loop_shutdown. AnLang worker function values are static
+  ; (fnref NAME) + u64 arg pairs passed to std.thread.spawn*.
+
+  (fn run_until_stopped
+    (doc "run poll on the loop thread until loop_stopped becomes true; returns 0 when stopped, -1 on invalid loop or poll error")
+    (params (loop i64) (timeout_ms i64)) (ret i64) (effects io alloc)
+    (if (eq (call loop_backend loop) (const u32 0))
+      (do (return (const i64 -1)))
+      (do))
+    (let result (const i64 0))
+    (let running (const bool true))
+    (while running (do
+      (if (call loop_stopped loop)
+        (do (set running (const bool false)))
+        (do
+          (let p (call poll loop timeout_ms))
+          (if (lt p (const i64 0))
+            (do
+              (set result (const i64 -1))
+              (set running (const bool false)))
+            (do))
+        )
+      )
+    )
+    )
+    (return result))
+
+  (fn poll_bounded
+    (doc "run poll up to max_polls iterations (stopping early when loop_stopped or poll fails); returns summed ready-event count or -1 on invalid loop/poll error")
+    (params (loop i64) (max_polls u64) (timeout_ms i64)) (ret i64) (effects io alloc)
+    (if (eq (call loop_backend loop) (const u32 0))
+      (do (return (const i64 -1)))
+      (do))
+    (let i (const u64 0))
+    (let total (const i64 0))
+    (let running (const bool true))
+    (let failed (const bool false))
+    (while (and running (lt i max_polls)) (do
+      (if (call loop_stopped loop)
+        (do (set running (const bool false)))
+        (do
+          (let p (call poll loop timeout_ms))
+          (if (lt p (const i64 0))
+            (do
+              (set failed (const bool true))
+              (set running (const bool false)))
+            (do (set total (add total p))))
+          (set i (add i (const u64 1)))
+        )
+      )
+    )
+    )
+    (return (select failed (const i64 -1) total)))
+
+  (fn shutdown
+    (doc "cancel pending ops, clear pending timers, stop and wake the loop; returns cancelled op count")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call loop_shutdown loop)))
+)
