@@ -1,6 +1,8 @@
 # API overview
 
 Normative stable surface and versioning rules: [STABLE_API.md](STABLE_API.md).
+Operation-model design (states, ids, deadlines, completions, bounds):
+[OP_MODEL.md](OP_MODEL.md).
 
 Authoritative AnLang module: `src/anio.anl` (module `anio`). It imports the
 syscall wrappers from `std.os` (AnLangCode). API is polling/event-iteration
@@ -10,9 +12,16 @@ based until AnLang gains first-class closures.
 
 - Loop handle: `i64` returned by `loop_new()` (0 invalid).
 - Timer id: positive `i64`.
+- Operation id (`op_id`): positive `i64` from `op_begin`, monotonic per loop
+  and never reused for the loop lifetime. Operation states: 0 free/unknown,
+  1 pending, 2 completed, 3 cancelled. Tokens are any `u64` at the op layer
+  (including 0); kinds are any `u32`.
+- Completion index: `u64` in `[0, completion_count(loop))`; out-of-range
+  indexes return 0.
+- Deadline timeout error code: `err_timeout()` = `110`.
 - Event mask: `u32` bits — 1 read, 2 write, 4 error/hangup, 8 timer.
 - Reserved token 0 is used internally by the wakeup eventfd and is never
-  returned in ready events.
+  returned in ready events; `add_fd` rejects it. The op layer allows token 0.
 
 ## Functions
 
@@ -25,7 +34,7 @@ based until AnLang gains first-class closures.
 | `timer_start(loop i64, delay_ms u64, repeat_ms u64) -> i64` | Schedule timer; `repeat_ms == 0` is one-shot. Returns id, 0 on failure/stopped. |
 | `timer_stop(loop i64, id i64) -> bool` | Cancel a pending timer. |
 | `timer_count(loop i64) -> i64` | Pending timer count. |
-| `poll(loop i64, timeout_ms i64) -> i64` | One loop iteration. `timeout_ms` < 0 waits for I/O/wakeup, 0 non-blocking, > 0 max wait. Returns ready count or -1 on syscall error. |
+| `poll(loop i64, timeout_ms i64) -> i64` | One loop iteration. `timeout_ms` < 0 waits for I/O/wakeup, 0 non-blocking, > 0 max wait; the wait is shortened to the earliest timer or pending operation deadline. Fires due timers, expires due operations (up to 64 per poll, deterministic order), collects I/O readiness. Returns ready-event count or -1 on syscall error. |
 | `ready_count(loop i64) -> i64` | Events stored by the last poll. |
 | `ready_token(loop i64, index u64) -> u64` | Event token (timer id for timers, user token for I/O); 0 out of range. |
 | `ready_events(loop i64, index u64) -> u32` | Event mask; 0 out of range. |
@@ -35,6 +44,28 @@ based until AnLang gains first-class closures.
 | `event_error() -> u32` | 4 |
 | `event_timer() -> u32` | 8 |
 | `remove_fd(loop i64, fd i64) -> bool` | Unregister `fd` from the loop. False on invalid loop/fd or epoll error. |
+
+## Operation model
+
+| Function | Description |
+| --- | --- |
+| `op_begin(loop i64, kind u32, token u64, deadline_ms i64) -> i64` | Begin a pending operation with stable monotonic id; `deadline_ms == 0` means no deadline, `> 0` is relative milliseconds from now. Returns id > 0, or -1 on invalid/freed/stopped loop, negative/overflowing deadline, or exhaustion. |
+| `op_finish(loop i64, op i64, result i64, err i64) -> bool` | Complete a pending op, store result/error and append one completion record. False if not pending/unknown, or completion queue is full (4096 fixed records). |
+| `op_cancel(loop i64, op i64) -> bool` | Cancel a pending op without appending a completion. False if not pending/unknown. |
+| `op_state(loop i64, op i64) -> u32` | 0 free/unknown, 1 pending, 2 completed, 3 cancelled. |
+| `op_token(loop i64, op i64) -> u64` | Stored token, 0 when unknown/invalid. |
+| `op_kind(loop i64, op i64) -> u32` | Stored kind, 0 when unknown/invalid. |
+| `op_result(loop i64, op i64) -> i64` | Stored result, 0 when unknown/invalid. |
+| `op_error(loop i64, op i64) -> i64` | Stored error, 0 when unknown/invalid. |
+| `op_pending_count(loop i64) -> u64` | Pending operation count. |
+| `completion_count(loop i64) -> u64` | Queued completion record count (bounded by 4096). |
+| `completion_op(loop i64, idx u64) -> i64` | Completion record op id at `idx`, 0 out of range/invalid. |
+| `completion_token(loop i64, idx u64) -> u64` | Completion token at `idx`, 0 out of range/invalid. |
+| `completion_kind(loop i64, idx u64) -> u32` | Completion kind at `idx`, 0 out of range/invalid. |
+| `completion_result(loop i64, idx u64) -> i64` | Completion result at `idx`, 0 out of range/invalid. |
+| `completion_error(loop i64, idx u64) -> i64` | Completion error at `idx`, 0 out of range/invalid. |
+| `clear_completions(loop i64) -> u64` | Drop all queued completions and return the number cleared. |
+| `err_timeout() -> i64` | Stable deadline-expiry completion error code (`110`). |
 
 ## Module `anio.tcp` (source `src/anio_tcp.anl`)
 
@@ -70,7 +101,7 @@ the runtime.
 ## Planned Phase 1 surface
 
 - Higher-level TCP read/write/shutdown/close with cancellation and handles on top
-  of the raw `anio.tcp` helpers.
+  of the raw `anio.tcp` helpers, integrated with operation ids and deadlines.
 - UDP bind/send/recv, pipe/Unix sockets, async filesystem operations, DNS.
 - Higher-level callback API once AnLang has first-class function values; the
   standard library coroutine scheduler wraps the polling API in the meantime.

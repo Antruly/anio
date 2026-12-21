@@ -4,6 +4,13 @@ This document records the agreed boundary between `anio` and the AnLang
 standard library, following RFC issue Antruly/anio#6. It is normative for both
 repositories until superseded by a later revision.
 
+Status note: the §2 low-level operation model (stable op ids/tokens, bounded
+completion queue, deterministic cancellation, per-operation deadlines with
+`err_timeout()`) is implemented in `src/anio.anl`; see
+[OP_MODEL.md](OP_MODEL.md) for states, transitions, bounds, error codes and
+memory strategy. Coroutine integration, callback layers and non-epoll
+backends remain follow-up work.
+
 ## 1. Position
 
 **anio is the standard asynchronous I/O interface and engine; it owns transport
@@ -117,7 +124,8 @@ Required semantics for the op model:
 
 1. Linux `epoll` (implemented in AnLang in this repository, with generic
    `add_fd`/`remove_fd` registration and raw non-blocking IPv4 TCP helpers in
-   `src/anio_tcp.anl`; cancellation/handle layer still pending)
+   `src/anio_tcp.anl`; operation-id/completion/cancel/deadline layer
+   implemented in `src/anio.anl`, TCP operations not yet mapped to op ids)
 2. Linux `io_uring` (primitives in progress in AnLangCode `std.os`; backend here)
 3. `kqueue` for macOS/BSD (optional early; same public API)
 4. Windows `IOCP`/Winsock: depends on AnLangCode gaining a Windows runtime and

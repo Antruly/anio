@@ -11,8 +11,8 @@ syscall-thin `std.os` wrappers in AnLangCode:
   AnLang backends land; loop, timer and handle logic always stays in `.anl`.
 
 The engine owns no C heap object for its state except the byte buffers managed
-by AnLang's `bytes` builtin; all loop fields are little-endian `u64` slots in an
-80-byte state buffer:
+by AnLang's `bytes` builtin; all loop fields are little-endian `u64` slots in a
+160-byte state buffer:
 
 | Offset | Field |
 | --- | --- |
@@ -26,9 +26,23 @@ by AnLang's `bytes` builtin; all loop fields are little-endian `u64` slots in an
 | 56 | timer-ready count |
 | 64 | ready buffer handle |
 | 72 | heap capacity (records) |
+| 80 | op table handle |
+| 88 | op table slot capacity (64 initial, grows by 64 up to 16384) |
+| 96 | next op sequence number |
+| 104 | pending op count |
+| 112 | completion buffer handle |
+| 120 | completion count |
+| 128 | 32-bit loop tag (mixed state-handle fingerprint) |
+| 136 | op table high-water used slot count |
+| 144 | completed/cancelled slot reuse-list head (slot + 1 encoded) |
+| 152 | reserved |
 
 Timer heap records are 32 bytes: `id`, `deadline_ns`, `repeat_ns`, reserved.
 The ready buffer holds up to 128 entries of 16 bytes: `token`, `events`.
+Op records are 64 bytes: `state`, `kind`, `token`, `op_id`, `result`, `error`,
+`deadline_ns`, reuse link, in a `bytes` table scanned only up to its high-water
+used count; terminal slots are recycled through a LIFO reuse list. The completion buffer is a fixed 4096 x 40-byte queue (`op_id`,
+`token`, `kind`, `result`, `error`).
 
 ## Loop model
 
@@ -43,14 +57,23 @@ The ready buffer holds up to 128 entries of 16 bytes: `token`, `events`.
   are user tokens (nonzero).
 - `timer_stop` removes a pending timer from the heap; already-fired or unknown
   ids return false.
+- Operation ids are `(seq << 32) | loop_tag`; `poll` waits for the earliest
+  timer or pending op deadline and expires up to 64 due ops in
+  `(deadline_ns, op_id)` order, appending completions with
+  `error = err_timeout() = 110`. Op table slots are reused after completion,
+  cancellation or free; completion records stay in the bounded FIFO queue until
+  `clear_completions`. See [OP_MODEL.md](OP_MODEL.md).
 
 ## Memory and hot path
 
-The loop preallocates heap slots (64 records, growing by 32) and the 128-entry
-ready buffer. `poll` does no heap allocation; it performs byte-buffer loads and
-stores plus one syscall. A freed loop marks its state header as a tombstone so
-stale handles are rejected without a use-after-free (the 80-byte header stays
-allocated; noted in `src/anio.anl`).
+The loop preallocates heap slots (64 records, growing by 32), the 128-entry
+ready buffer, the 64-slot op table and the 4096-record completion queue. `poll`
+does no heap allocation; it performs byte-buffer loads and stores plus one
+syscall. The op table grows only in `op_begin` when there is no reusable slot
+and free/terminal slots are reused so repeated operations stay bounded. A freed
+loop marks its state header as a tombstone so stale handles are rejected
+without a use-after-free (the 160-byte header stays allocated; noted in
+`src/anio.anl`).
 
 ## Platform notes
 

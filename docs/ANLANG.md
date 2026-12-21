@@ -50,9 +50,21 @@ Module `anio` (source `src/anio.anl`):
 | `add_fd(loop i64, fd i64, events u32, token u64) -> bool` | Register a raw fd with mask 1 read / 2 write and a nonzero token. |
 | `remove_fd(loop i64, fd i64) -> bool` | Unregister a raw fd from the loop. |
 | `event_read/write/error/timer() -> u32` | Constants 1/2/4/8. |
+| `op_begin(loop, kind u32, token u64, deadline_ms i64) -> i64` | Begin a pending operation with a stable monotonic id (per loop, never reused); `deadline_ms == 0` is no deadline. |
+| `op_finish(loop, op, result i64, err i64) -> bool` | pending -> completed, append one completion record. |
+| `op_cancel(loop, op) -> bool` | pending -> cancelled, no completion. |
+| `op_state(loop, op) -> u32` | 0 free/unknown, 1 pending, 2 completed, 3 cancelled. |
+| `op_token/op_kind/op_result/op_error(loop, op)` | Per-op accessors (`u64`/`u32`/`i64`/`i64`), 0 when unknown. |
+| `op_pending_count(loop) -> u64` | Pending operation count. |
+| `completion_count(loop) -> u64` | Queued completion count (bounded queue, capacity 4096). |
+| `completion_op/token/kind/result/error(loop, idx u64)` | Completion record accessors; 0 when `idx` is out of range. |
+| `clear_completions(loop) -> u64` | Drop queued completions and return the cleared count. |
+| `err_timeout() -> i64` | Stable deadline-expiry error code `110`. |
 
 Reserved token `0` is internal to the wakeup eventfd and is never reported;
-`add_fd` rejects it.
+`add_fd` rejects it (the op layer allows token 0). Operation states,
+transitions, id/deadline rules, bounds and error codes are specified in
+[OP_MODEL.md](OP_MODEL.md).
 
 Module `anio.tcp` (source `src/anio_tcp.anl`): raw non-blocking IPv4 TCP
 helpers returning plain `i64` fds (`socket_v4`, `listen_v4`, `local_port`,
@@ -62,9 +74,12 @@ helpers returning plain `i64` fds (`socket_v4`, `listen_v4`, `local_port`,
 full table.
 
 Timers are stored in a binary min-heap in an AnLang `bytes` buffer; the loop
-state and ready-event buffer are also AnLang `bytes` buffers. One `poll` call
-fires at most 64 due timers and copies at most 64 I/O events (excluding the
-wakeup event), so a single `poll` never needs to allocate.
+state, ready-event buffer, 64-byte op-record table (starting at 64 slots,
+growing in 64-slot steps up to 16384 slots with free/terminal slot reuse) and
+fixed 4096-record completion queue are also AnLang `bytes` buffers. One `poll`
+call fires at most 64 due timers, expires at most 64 due operations in
+deterministic order, and copies at most 64 I/O events (excluding the wakeup
+event), so a single `poll` never needs to allocate.
 
 ## Verification path
 

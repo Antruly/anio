@@ -17,6 +17,11 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- Operation model in `src/anio.anl`: stable monotonic op ids/loop-tagged
+  tokens, pending/completed/cancelled states, deterministic cancel and finish,
+  per-op deadlines expired by `poll` with `err_timeout()` (110), bounded
+  4096-record completion queue with cleared-count/index accessors, and
+  `make op-test` covering interpreter/native parity and memory-bounded cycles.
 - Phase 0 foundation: MIT licence, C ABI (`include/anio/anio.h`), C++20 backend
   interface (`src/backend.hpp`), loop lifecycle, backend selection and smoke test.
 - Cross-platform CI (Linux/macOS/Windows), PR title and author-readiness gates,
