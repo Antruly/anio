@@ -96,13 +96,18 @@ helpers (`submit_connect`, `submit_accept`, `submit_recv`, `submit_send`,
 through the loop completion queue; `poll` dispatches ready I/O entries to
 pending action ops. See [OP_TCP.md](OP_TCP.md).
 
-Timers are stored in a binary min-heap in an AnLang `bytes` buffer; the loop
-state, ready-event buffer, 128-byte op-record table (starting at 64 slots,
-growing in 64-slot steps up to 16384 slots with free/terminal slot reuse) and
-fixed 4096-record completion queue are also AnLang `bytes` buffers. One `poll`
-call fires at most 64 due timers, expires at most 64 due operations in
-deterministic order, and copies at most 64 I/O events (excluding the wakeup
-event), so a single `poll` never needs to allocate.
+Timers are stored in a binary min-heap of 24-byte records (`id`, `deadline_ns`,
+`repeat_ns`) in an AnLang `bytes` buffer that starts at 64 records and doubles
+capacity with `bytes.reserve` + `bytes.set_len`; zero-delay timers use an
+immediate deadline fast path. The loop state, ready-event buffer, 96-byte
+op-record table (starting at 64 slots, doubling up to 16384 slots with
+free/terminal slot reuse) and fixed 4096-record completion queue are also
+AnLang `bytes` buffers. Ready entries are written inline in the timer/IO
+collection paths. One `poll` call fires at most 64 due timers, expires at most
+64 due operations in deterministic order, and copies at most 64 I/O events
+(excluding the wakeup event), so a single `poll` never needs to allocate; when
+there are no timers or pending operations it skips the monotonic clock read,
+wait computation and op deadline/readiness scans.
 
 ## Verification path
 
@@ -130,7 +135,11 @@ event), so a single `poll` never needs to allocate.
 ## Performance notes for the AnLang implementation
 
 The hot path avoids allocation after loop creation: timers live in a
-preallocated `bytes` heap, ready events in a fixed buffer, and `poll` only
-calls the syscall layer once. Phase 2 optimization (multishot, provided
-buffers, IOCP batching, SIMD scans) will be implemented in AnLang modules with
-the syscall surface extended only where the kernel interface requires it.
+geometrically grown `bytes` heap, ready events in a fixed buffer written
+inline, and `poll` only calls the syscall layer once. The Phase 2 engine
+hot-path slice (compact 24-byte timer and 96-byte op records, reserve/set_len
+heap growth, inline ready writes, idle-poll early-outs) is measured in
+[BENCHMARKS.md](BENCHMARKS.md). Remaining Phase 2 work (io_uring multishot and
+provided buffers, IOCP batching, SIMD scans) will be implemented in AnLang
+modules with the syscall surface extended only where the kernel interface
+requires it.

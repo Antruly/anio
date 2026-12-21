@@ -207,11 +207,11 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
   Ready entries remain 16 bytes (token, events); IOCP completion metadata
   (result, error, op_id, data_off, data_len) lives in a parallel 40-byte
   record per entry in the ready-metadata buffer.
-- **Op table**: one `bytes` buffer of 128-byte records:
+- **Op table**: one `bytes` buffer of 96-byte records:
   `0 state`, `8 kind`, `16 token`, `24 op_id`, `32 result`, `40 error`,
   `48 deadline_ns`, `56 reuse link`, `64 aux0`, `72 aux1`, `80 aux2`,
-  `88 aux3`, `96..127` reserved. It starts at 64 slots (8192 bytes),
-  allocated in `loop_new`, and grows by 64 slots (8192 bytes via
+  `88 aux3`. It starts at 64 slots (6144 bytes) allocated in `loop_new`, and
+  doubles capacity on growth (64 -> 128 -> ... -> 16384 slots, via
   `bytes.reserve` + `bytes.set_len`) up to 16384 slots only when the reuse list
   is empty and the high-water count reached capacity. A completed or cancelled
   slot is pushed onto a LIFO reuse list (stored in recorded offset 56 and loop
@@ -231,15 +231,17 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
   handles are rejected without use-after-free. Owned action-op `aux1`
   buffers are freed while scanning the op table before it is freed.
 - **Hot path**: epoll `poll` performs no heap allocation; deadline checks scan
-  at most `op_used` records twice (wait computation + expiry selection) and
-  completion appends write into the preallocated buffer. IOCP `poll` uses
-  preallocated registration/pending tables; only the receive-data buffer may
-  grow when recv payloads are appended. Operation-table growth happens only in
-  `op_begin` when concurrency exceeds the current slot capacity.
-  Ready I/O entries are dispatched to pending action ops by scanning the
-  bounded ready list and looking up each token's pending record; no allocation
-  occurs, and an action op is skipped (left pending) when the completion queue
-  is full.
+  at most `op_used` records twice (wait computation + expiry selection), and
+  both scans are skipped when `op_pending_count == 0`; completion appends write
+  into the preallocated buffer. IOCP `poll` uses preallocated
+  registration/pending tables; only the receive-data buffer may grow when recv
+  payloads are appended. Operation-table growth happens only in `op_begin` when
+  concurrency exceeds the current slot capacity, and capacity doubles per
+  growth. Ready entries are written inline in `poll`'s timer/IO collection
+  paths (with IOCP metadata cleared only when the metadata buffer exists);
+  ready I/O entries are dispatched to pending action ops by scanning the bounded
+  ready list and looking up each token's pending record; no allocation occurs,
+  and an action op is skipped (left pending) when the completion queue is full.
 - **Memory boundedness**: a loop that repeatedly begins/finishes/cancels
   operations reuses slots and keeps its buffers at the peak-concurrency size;
   clearing completions resets the queue count without allocation. The test

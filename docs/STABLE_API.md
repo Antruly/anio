@@ -103,10 +103,12 @@ Handle and value conventions:
 ## 3. Stable function surface
 
 Exported count in the current source (baseline snapshot `ecb4328` plus the
-unreleased op model, TCP-op helpers and IOCP slice): **46** functions in module
-`anio` (plus **60** private helpers), **10** functions in module `anio.tcp` and
-**9** functions in module `anio.op_tcp` (plus **6** private helpers). Every
-row below is `stable`.
+unreleased op model, TCP-op helpers, IOCP slice and Phase 2 hot-path slice):
+**46** functions in module `anio` (plus **59** private helpers), **10** functions
+in module `anio.tcp` and **9** functions in module `anio.op_tcp` (plus **6**
+private helpers). Every row below is `stable`. Internal buffer layouts are not
+part of this contract; the current snapshot uses 24-byte timer records, 96-byte
+op records and geometric heap/op-table growth.
 
 ### Module `anio` (`src/anio.anl`)
 
@@ -428,9 +430,10 @@ Guarantees the thin adapter may depend on:
   `loop_free` never closes caller-owned fds.
 - No hidden allocation on the epoll `poll` hot path once timers fit the
   existing heap capacity; allocation happens in `loop_new`, when `timer_start`
-  grows the timer heap, and when `op_begin` grows the op table. IOCP `poll`
-  only grows the loop receive-data buffer when a completed recv payload is
-  appended; deferral/ready buffers are preallocated.
+  grows the timer heap (geometric capacity doubling via `bytes.reserve` +
+  `bytes.set_len`), and when `op_begin` grows the op table (geometric doubling
+  up to 16384 slots). IOCP `poll` only grows the loop receive-data buffer when a
+  completed recv payload is appended; deferral/ready buffers are preallocated.
 - Single-threaded loop ownership: loop-mutating functions are loop-thread only;
   errno via `last_errno()` is thread-local. `std.anio` must not mutate a loop
   from another thread (`loop_stop`'s wakeup signal is the only intended

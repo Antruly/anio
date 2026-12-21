@@ -226,6 +226,19 @@ Windows IOCP uses `iocp_create`, `iocp_associate`, `iocp_wait`,
 They validate fds/handles and preserve errno; epoll ready events are
 thread-local in the runtime. See [IOCP.md](IOCP.md).
 
+## Performance notes (Phase 2 engine slice)
+
+Public functions, signatures and semantics are unchanged. Internally the engine
+uses a binary min-heap of 24-byte timer records grown geometrically with
+`bytes.reserve`/`bytes.set_len`, with an immediate-deadline fast path for
+zero-delay timers; preallocated ready entries written inline in `poll` (IOCP
+metadata cleared only when present); 96-byte op records with geometric op-table
+growth; and an idle `poll` fast path that skips clock reads, wait computation
+and op scans when no timers or pending operations exist. Loop validity is
+checked through the `backend_tag` word. Same-machine before/after measurements
+and reproducibility commands are in [BENCHMARKS.md](BENCHMARKS.md); `make
+perf-test` runs the optimized-path regression smoke.
+
 ## Planned Phase 1 surface
 
 - TCP shutdown/close and higher-level handles on top of the `anio.op_tcp`

@@ -311,4 +311,70 @@ the gate.
   pass `make udp-test`, but no harness driver exists), file I/O, DNS burst,
   cancellation stress, and TCP cells at 4096 connections / 64 KiB payloads.
 - **Unverified platforms**: only Linux x86_64 was measured; other platforms
-  remain unknown. Phase 2 tuning has not started.
+  remain unknown. Phase 2 tuning started with the engine hot-path slice below.
+
+### Phase 2 engine hot-path slice — 2026-12-22, zwy-unbuntu26
+
+Status: **measured** before/after on the same host, kernel, compiler and
+benchmark command (`./bench/run.sh --full --reps 9 --anl-mode native`, medians
+of 9 repetitions, native anio rows). Before artifact:
+`bench/results/2026-12-22-zwy-unbuntu26-before.json` (measured at commit
+`9fd8312`); after artifact: `bench/results/2026-12-22-zwy-unbuntu26.json`
+(measured at commit `ca230be`). Both artifacts retain raw per-repetition runs
+and the Phase 1 gate block.
+
+Optimizations in this slice (all pure AnLang in `src/anio.anl`):
+
+- 24-byte timer heap records (dropped unused reserved word), geometric heap
+  growth via `bytes.reserve` + `bytes.set_len` instead of per-byte
+  `bytes.append_u8` loops, and an immediate-deadline fast path for zero-delay
+  timers (no clock read per `timer_start`).
+- Inline ready-entry writes in `fire_due`/`collect_io`, clearing IOCP metadata
+  only when that buffer exists, and avoiding double metadata clears.
+- 96-byte op records (dropped four reserved words) and geometric op-table
+  growth up to 16384 slots.
+- Idle-loop `poll` fast path: skip clock read, wait computation, timer/op
+  scans and ready op-dispatch when there are no timers and no pending ops, plus
+  pending-count guards on op deadline/readiness scans.
+- Single-word loop validity through `backend_tag` and leaner ready accessors.
+
+#### Loop/timer storm (one-shot timers)
+
+| Metric | Before (`9fd8312`) | After (`ca230be`) | Change |
+| --- | ---: | ---: | ---: |
+| Throughput (timers/s) | 4,937,514.5 | 16,738,553.2 | 3.39x (+239.0%) |
+| Schedule time (`schedule_ns`) | 7.263 ms | 3.465 ms | -52.3% |
+| p50 latency | 10.112 ms | 3.004 ms | -70.3% |
+| p99 latency | 12.878 ms | 5.917 ms | -54.1% |
+| Max latency | 12.922 ms | 5.974 ms | -53.8% |
+| CPU% | 92.0% | 82.2% | -10.6% |
+| Max RSS | 7.2 MiB | 6.4 MiB | -11.8% |
+
+#### TCP echo (loopback, 200 messages/connection)
+
+| Conns | Payload | Throughput before (msg/s) | Throughput after (msg/s) | Δ throughput | p50 before | p50 after | p99 before | p99 after |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 64 B | 244,264.9 | 262,665.1 | +7.5% | 3.97 us | 3.67 us | 7.50 us | 6.71 us |
+| 1 | 4096 B | 206,711.1 | 221,075.1 | +6.9% | 4.38 us | 4.10 us | 10.21 us | 9.13 us |
+| 64 | 64 B | 234,406.5 | 249,077.3 | +6.3% | 270.02 us | 253.69 us | 323.08 us | 301.18 us |
+| 64 | 4096 B | 204,160.4 | 217,067.7 | +6.3% | 309.78 us | 291.61 us | 371.59 us | 340.98 us |
+| 256 | 64 B | 209,842.8 | 224,761.8 | +7.1% | 1.208 ms | 1.129 ms | 1.470 ms | 1.350 ms |
+| 256 | 4096 B | 173,401.4 | 188,567.9 | +8.7% | 1.465 ms | 1.341 ms | 1.723 ms | 1.538 ms |
+
+Max RSS for every TCP cell was 1.9 MiB (256 connections: 2.4 MiB before,
+2.3 MiB after). The Phase 1 gate against libuv 1.51.0 and Asio 1.30.2 was
+**PASS** for both artifacts: geomean throughput ratio 1.1894x -> 1.4006x and
+geomean p99 ratio 0.8076x -> 0.7088x (anio / better reference).
+
+Host background load during these runs averaged ~4-5 (shared desktop host), so
+the full-suite TCP deltas include noise. An interleaved direct A/B of the native
+TCP driver binaries on CPU 0 (11 runs each, alternating order) measured median
+elapsed time 1,076,035 -> 1,048,144 ns (-2.6%) at 1 connection x 64 B and
+54,301,963 -> 52,618,618 ns (-3.1%) at 64 connections x 64 B; the full-suite
+medians above moved in the same direction across every cell. A `strace -c`
+sample of the 1-connection driver shows `sendto` (4000), `recvfrom` (4000) and
+`epoll_wait` (4001) dominate wall time, so large TCP gains still require
+io_uring/IOCP batching, multishot and buffer-reuse work rather than loop-only
+tuning. This slice does not claim the Phase 2 +30-50% target across the full
+matrix; it records measured engine-level improvements without fabricating
+results.

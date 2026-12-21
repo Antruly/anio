@@ -31,7 +31,7 @@ by AnLang's `bytes` builtin; all loop fields are little-endian `u64` slots in a
 | 64 | ready buffer handle |
 | 72 | heap capacity (records) |
 | 80 | op table handle |
-| 88 | op table slot capacity (64 initial, grows by 64 up to 16384) |
+| 88 | op table slot capacity (64 initial, doubles up to 16384) |
 | 96 | next op sequence number |
 | 104 | pending op count |
 | 112 | completion buffer handle |
@@ -47,21 +47,26 @@ by AnLang's `bytes` builtin; all loop fields are little-endian `u64` slots in a
 | 192 | IOCP ready-entry metadata buffer handle (128 x 40-byte records) |
 | 200..248 | reserved (zero) |
 
-Timer heap records are 32 bytes: `id`, `deadline_ns`, `repeat_ns`, reserved.
-The ready buffer holds up to 128 entries of 16 bytes: `token`, `events`.
-IOCP completion metadata is stored in a parallel 40-byte record per ready entry
-(`result`, `error`, `op_id`, `data_off`, `data_len`); timers/epoll leave the
-metadata zero. IOCP registration records store `fd`, `token`, `events`,
-`active`; pending-submission records store `fd`, `op_id`, kind, token, state,
-result, error, data offset/length and delivery order. IOCP pending states are
-`1` in-flight, `2` stale/cancelled awaiting kernel drain and `3` harvested
-awaiting completion-queue space.
-Op records are 128 bytes: `state`, `kind`, `token`, `op_id`, `result`, `error`,
-`deadline_ns`, reuse link, `aux0..aux3` extension fields and reserved words, in
-a `bytes` table scanned only up to its high-water used count; terminal slots
-are recycled through a LIFO reuse list. The completion buffer is a fixed
-4096 x 40-byte queue (`op_id`,
-`token`, `kind`, `result`, `error`).
+Timer heap records are 24 bytes: `id`, `deadline_ns`, `repeat_ns`. The heap
+starts with 64 records (1536 bytes) and doubles capacity via `bytes.reserve` +
+`bytes.set_len` when full. Zero-delay timers are stored with an immediate
+deadline (`0`) instead of reading the clock per `timer_start`.
+The ready buffer holds up to 128 entries of 16 bytes: `token`, `events`, and is
+written inline by `fire_due`/`collect_io` (no helper call or allocation per
+event). IOCP completion metadata is stored in a parallel 40-byte record per
+ready entry (`result`, `error`, `op_id`, `data_off`, `data_len`), cleared only
+when the metadata buffer exists; timers/epoll leave the metadata zero. IOCP
+registration records store `fd`, `token`, `events`, `active`;
+pending-submission records store `fd`, `op_id`, kind, token, state, result,
+error, data offset/length and delivery order. IOCP pending states are `1`
+in-flight, `2` stale/cancelled awaiting kernel drain and `3` harvested awaiting
+completion-queue space.
+Op records are 96 bytes: `state`, `kind`, `token`, `op_id`, `result`, `error`,
+`deadline_ns`, reuse link and `aux0..aux3` extension fields, in a `bytes` table
+scanned only up to its high-water used count; terminal slots are recycled
+through a LIFO reuse list. The op table starts at 64 slots (6144 bytes) and
+doubles capacity up to 16384 slots. The completion buffer is a fixed 4096 x
+40-byte queue (`op_id`, `token`, `kind`, `result`, `error`).
 
 ## Loop model
 
@@ -100,18 +105,20 @@ are recycled through a LIFO reuse list. The completion buffer is a fixed
 
 ## Memory and hot path
 
-The loop preallocates heap slots (64 records, growing by 32), the 128-entry
-ready buffer and its IOCP metadata side buffer, the 64-slot op table
-(128-byte records) and the 4096-record completion queue; IOCP loops also
-preallocate 64 registration slots, 64 pending-submission slots and a 4 KiB
-receive-data buffer. Epoll `poll` does no heap allocation; it performs
-byte-buffer loads and stores plus one syscall. IOCP `poll` performs no heap
-allocation except growing the receive-data `bytes` buffer when a completed recv
-payload is appended. The op table grows only in `op_begin` when there is no
-reusable slot and free/terminal slots are reused so repeated operations stay
-bounded. A freed loop marks its state header as a tombstone so stale handles
-are rejected without a use-after-free (the 256-byte header stays allocated;
-noted in `src/anio.anl`).
+The loop preallocates heap slots (64 x 24-byte records, doubling on growth),
+the 128-entry ready buffer and its IOCP metadata side buffer, the 64-slot op
+table (96-byte records, doubling on growth) and the 4096-record completion
+queue; IOCP loops also preallocate 64 registration slots, 64 pending-submission
+slots and a 4 KiB receive-data buffer. Epoll `poll` does no heap allocation; it
+performs byte-buffer loads and stores plus one syscall, and skips the clock
+read, wait computation, timer/op scans and ready dispatch when the loop has no
+timers and no pending operations. IOCP `poll` performs no heap allocation except
+growing the receive-data `bytes` buffer when a completed recv payload is
+appended. Free/terminal op slots are reused so repeated operations stay
+bounded; the table grows only in `op_begin` when there is no reusable slot. A
+freed loop marks its state header as a tombstone (`backend_tag = 0`, backend
+handles cleared) so stale handles are rejected without a use-after-free (the
+256-byte header stays allocated; noted in `src/anio.anl`).
 
 ## Platform notes
 

@@ -9,6 +9,19 @@ Entries are generated from conventional commit subjects.
 
 ### Changed
 
+- Phase 2 engine hot-path slice in `src/anio.anl`: timer heap records are
+  24 bytes with geometric `bytes.reserve`/`bytes.set_len` growth instead of a
+  per-byte append loop, and zero-delay timers use an immediate deadline fast
+  path; ready-buffer writes are inlined and IOCP metadata is cleared only when
+  present; op records are 96 bytes and the op table grows geometrically up to
+  16384 slots; idle `poll` skips clock reads, wait computation and op scans
+  when no timers or pending ops exist; loop validity uses the single
+  `backend_tag` word. Same-host 9-repetition full benchmark: timer storm
+  4.94M -> 16.74M timers/s (3.39x), TCP echo +6-9% across all cells; see
+  `docs/BENCHMARKS.md`.
+- Added `tests/anio_perf_smoke.py` and `make perf-test` covering optimized
+  timer/ready/op paths in interpreter and native modes plus native timer/TCP
+  benchmark regression floors.
 - Rewrote the engine in AnLang: Linux epoll loop, binary-heap timers, ready
   event buffer, wakeup handling and stop/free behavior now live in
   `src/anio.anl`; the C++20 prototype is archived at `cpp-prototype`.
