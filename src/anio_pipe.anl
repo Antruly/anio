@@ -1,0 +1,122 @@
+(anl 1
+  (module anio.pipe)
+
+  (import "std/os.anl" (only
+      (pipe os_pipe)
+      (pipe_write os_pipe_write)
+      (read os_read)
+      (write os_write)
+      (errno os_errno)
+      (fd_close os_fd_close)
+      (fd_set_nonblock os_fd_set_nonblock)
+      (fd_set_cloexec os_fd_set_cloexec)))
+
+  ; Non-blocking pipe helpers driven by the anio loop (add_fd/remove_fd/poll).
+  ; A pipe pair is encoded as one positive i64 handle:
+  ;   bits 0..31  read fd
+  ;   bits 32..63 write fd
+  ; Both ends are plain fds; the caller registers whichever end it needs with
+  ; the loop and closes both with close_pair(pair) or close(fd).
+  ;
+  ; No helper waits for readiness. All calls are non-blocking when the fds are
+  ; non-blocking (as created by create()/set_nonblock()).
+
+  (fn set_nonblock
+    (doc "set O_NONBLOCK on fd via fcntl; false on error (errno preserved)")
+    (params (fd i64)) (ret bool) (effects io alloc)
+    (return (call os_fd_set_nonblock fd)))
+
+  (fn create
+    (doc "create a non-blocking close-on-exec pipe pair; returns encoded pair handle or -1 (closes fds on failure)")
+    (params) (ret i64) (effects io alloc)
+    (let rfd (call os_pipe))
+    (if (lt rfd (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (let wfd (call os_pipe_write))
+    (if (lt wfd (const i64 0))
+      (do
+        (let closed1 (call os_fd_close rfd))
+        (return (const i64 -1)))
+      (do))
+    ; Encoding reserves the high bit for the positive-handle sentinel check,
+    ; so both descriptors must fit in 31 unsigned bits.
+    (if (or (gt rfd (const i64 2147483647))
+            (gt wfd (const i64 2147483647)))
+      (do
+        (let closed2 (call os_fd_close rfd))
+        (let closed3 (call os_fd_close wfd))
+        (return (const i64 -1)))
+      (do))
+    (if (not (and (call os_fd_set_cloexec rfd)
+                  (call os_fd_set_cloexec wfd)))
+      (do
+        (let closed4 (call os_fd_close rfd))
+        (let closed5 (call os_fd_close wfd))
+        (return (const i64 -1)))
+      (do))
+    (if (not (and (call os_fd_set_nonblock rfd)
+                  (call os_fd_set_nonblock wfd)))
+      (do
+        (let closed6 (call os_fd_close rfd))
+        (let closed7 (call os_fd_close wfd))
+        (return (const i64 -1)))
+      (do))
+    (let ru (cast wrap u64 rfd))
+    (let wu (cast wrap u64 wfd))
+    (let enc (bor (shl wu (const u64 32))
+                  (band ru (const u64 4294967295))))
+    (return (cast wrap i64 enc)))
+
+  (fn read_fd
+    (doc "read fd from an encoded pipe pair handle; -1 when handle is invalid")
+    (params (pair i64)) (ret i64) (effects io alloc)
+    (if (le pair (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (let u (cast wrap u64 pair))
+    (return (cast wrap i64 (band u (const u64 4294967295)))))
+
+  (fn write_fd
+    (doc "write fd from an encoded pipe pair handle; -1 when handle is invalid")
+    (params (pair i64)) (ret i64) (effects io alloc)
+    (if (le pair (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (let u (cast wrap u64 pair))
+    (return (cast wrap i64 (shr u (const u64 32)))))
+
+  (fn read
+    (doc "single read up to min(max_len, 16 MiB); empty string on EOF, EAGAIN, or error (errno preserved)")
+    (params (fd i64) (max_len u64)) (ret string) (effects io alloc)
+    (return (call os_read fd max_len)))
+
+  (fn write
+    (doc "write as much of data as possible without blocking; returns bytes written (possibly short), 0 with EAGAIN when full, or -1 on hard error (errno preserved)")
+    (params (fd i64) (data string)) (ret i64) (effects io alloc)
+    (return (call os_write fd data)))
+
+  (fn close
+    (doc "close a pipe fd; return value is ignored")
+    (params (fd i64)) (ret unit) (effects io alloc)
+    (let closed8 (call os_fd_close fd))
+    (return (const unit)))
+
+  (fn close_pair
+    (doc "close both ends of an encoded pipe pair handle; no-op when handle is invalid")
+    (params (pair i64)) (ret unit) (effects io alloc)
+    (if (le pair (const i64 0))
+      (do (return (const unit)))
+      (do))
+    (let rfd (call read_fd pair))
+    (let wfd (call write_fd pair))
+    (call close rfd)
+    (if (ne wfd rfd)
+      (do (call close wfd))
+      (do))
+    (return (const unit)))
+
+  (fn last_errno
+    (doc "current thread errno value after a pipe helper call")
+    (params) (ret i64) (effects io alloc)
+    (return (call os_errno))))

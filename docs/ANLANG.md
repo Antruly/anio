@@ -73,6 +73,12 @@ helpers returning plain `i64` fds (`socket_v4`, `listen_v4`, `local_port`,
 /`remove_fd`; no fd is embedded in a loop handle. See `docs/API.md` for the
 full table.
 
+Module `anio.pipe` (source `src/anio_pipe.anl`): non-blocking pipe helpers
+driven by the loop (`create`, `read_fd`, `write_fd`, `read`, `write`,
+`set_nonblock`, `close`, `close_pair`, `last_errno`). `create()` returns an
+encoded positive pair handle and sets close-on-exec plus `O_NONBLOCK` on both
+ends. See `docs/API.md` for the full table and backpressure rules.
+
 Timers are stored in a binary min-heap in an AnLang `bytes` buffer; the loop
 state, ready-event buffer, 64-byte op-record table (starting at 64 slots,
 growing in 64-slot steps up to 16384 slots with free/terminal slot reuse) and
@@ -87,7 +93,8 @@ event), so a single `poll` never needs to allocate.
    compile the tests with `anlangc` (interpreter and native) and check
    one-shot, repeating self-cancel, stop-before-fire, ordering, timeout, and
    the TCP loopback path through `add_fd`/`remove_fd`, connect/accept, and
-   send/recv on raw `anio.tcp` fds (`make test`, `make tcp-test`).
+   send/recv on raw `anio.tcp` fds, and the non-blocking pipe loopback path on
+   `anio.pipe` handles (`make test`, `make tcp-test`, `make pipe-test`).
 2. Standard library integration: provider/conformance tests replacing the
    current `std.async` runtime path; keep the existing fallback semantics green.
 3. Ports: add `std.os` wrappers for io_uring, kqueue and IOCP and implement the

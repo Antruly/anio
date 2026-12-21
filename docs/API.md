@@ -113,6 +113,47 @@ loop). Unconnected `sendto`/`recvfrom` with per-datagram destination and source
 address reporting remains a Phase 1 follow-up and requires new `std.os`
 primitives.
 
+## Module `anio.pipe` (source `src/anio_pipe.anl`)
+
+Non-blocking pipe helpers driven by the anio loop. `create()` returns one
+opaque positive `i64` pair handle encoding both raw fds: bits `0..31` are the
+read fd and bits `32..63` the write fd. Both ends are plain fds; the caller
+registers whichever end it needs with `add_fd`/`remove_fd` and closes the pair
+with `close_pair`, or extracts fds with `read_fd`/`write_fd` and closes them
+individually. All functions have effects `io alloc`.
+
+| Function | Description |
+| --- | --- |
+| `create() -> i64` | Create a pipe pair, set `FD_CLOEXEC` and `O_NONBLOCK` on both ends, and return the encoded pair handle. Returns `-1` on failure after closing any opened fds. |
+| `read_fd(pair i64) -> i64` | Read fd from an encoded pair handle, or `-1` when the handle is invalid (`<= 0`). |
+| `write_fd(pair i64) -> i64` | Write fd from an encoded pair handle, or `-1` when the handle is invalid (`<= 0`). |
+| `read(fd i64, max_len u64) -> string` | Single non-blocking read up to `min(max_len, 16 MiB)` bytes. Returns the bytes read; empty string on EOF, `EAGAIN`, or error (`last_errno()` preserved — check it to distinguish). |
+| `write(fd i64, data string) -> i64` | Write as much of `data` as possible without blocking: retries `EINTR` and stops at `EAGAIN`. Returns bytes written (possibly short, `0 < n < len(data)`), `0` with `last_errno() == EAGAIN` when the pipe is full and nothing was written, or `-1` on a hard error (`last_errno()` preserved). Writing an empty string returns `0` without a syscall. |
+| `set_nonblock(fd i64) -> bool` | Set `O_NONBLOCK` via `fcntl` (`std.os.fd_set_nonblock`). Returns `false` on error (`last_errno()` preserved). |
+| `close(fd i64) -> unit` | Close a pipe fd; return value ignored. |
+| `close_pair(pair i64) -> unit` | Close both fds in an encoded pair handle. Invalid handles are a no-op. |
+| `last_errno() -> i64` | Current thread errno value after a pipe helper call. |
+
+Backpressure and partial writes: the module never waits for readiness and does
+not queue unwritten bytes. Callers must handle short writes by retaining the
+remaining slice and retrying after the loop reports write readiness, and must
+treat `write` returning `0` with `EAGAIN` as backpressure. On a non-blocking
+pipe the write end is writable whenever buffer space exists; registering the
+write end with `add_fd(..., event_write(), ...)` lets the loop wake the caller
+when space frees up. `read` returning an empty string does not by itself mean
+EOF: check `last_errno()` (`EAGAIN` means no data yet, `0`/unchanged means
+EOF).
+
+Limitations: `create()` relies on `std.os.pipe`/`std.os.pipe_write`, whose write
+fd is thread-local and reflects the most recent successful `pipe()` on the
+calling thread; `create()` captures both fds immediately, so callers must not
+interleave their own `std.os.pipe()` calls with `create()`. Descriptor numbers
+must fit in 31 bits to encode into the pair handle. `std.os.pipe` is
+implemented on Linux (and emulated on Windows); other platforms report
+`ENOSYS`. The module covers anonymous pipes only; Unix-domain sockets are
+separate. Non-blocking behavior requires the fds to have `O_NONBLOCK` set (done
+by `create()`); calling `read`/`write` on a blocking fd will block.
+
 ## `std.os` primitives used (AnLangCode)
 
 `epoll_create`, `epoll_add`, `epoll_mod`, `epoll_del`, `epoll_wait`,
@@ -122,7 +163,9 @@ primitives.
 `socket_stream`, `set_reuseaddr`, `bind_v4`, `listen`, `accept`,
 `local_port`, `connect_v4`, `socket_error`, `send`, `recv`, `shutdown`.
 UDP helpers use `socket_dgram`, `set_reuseaddr`, `bind_v4`, `local_port`,
-`connect_v4`, `send`, `recv`, `errno`, and `fd_close`.
+`connect_v4`, `send`, `recv`, `errno`, and `fd_close`. Pipe helpers use
+`pipe`, `pipe_write`, `read`, `write`, `errno`, `fd_close`,
+`fd_set_nonblock`, and `fd_set_cloexec` (the last two wrap `fcntl`).
 They validate fds and preserve errno; epoll ready events are thread-local in
 the runtime.
 
@@ -131,6 +174,6 @@ the runtime.
 - Higher-level TCP read/write/shutdown/close with cancellation and handles on top
   of the raw `anio.tcp` helpers, integrated with operation ids and deadlines.
 - UDP unconnected `sendto`/`recvfrom` with source addresses (connected UDP is
-  in `anio.udp`), pipe/Unix sockets, async filesystem operations, DNS.
+  in `anio.udp`), Unix sockets, async filesystem operations, DNS.
 - Higher-level callback API once AnLang has first-class function values; the
   standard library coroutine scheduler wraps the polling API in the meantime.
