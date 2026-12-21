@@ -1,0 +1,271 @@
+(anl 1
+  (module anio_timer_bench)
+
+  (import "../../src/anio.anl"
+    (only loop_new loop_free timer_start timer_stop timer_count
+          poll ready_count ready_token ready_events event_timer))
+  (import "std/args.anl" (only (count args_count) (get args_get)))
+  (import "std/time.anl" (only monotonic_ns))
+  (import "std/string.anl" (only (equals str_eq) parse_u64_or println_string))
+  (import "std/io.anl" (only eprintln_string))
+
+  ; One-shot timer storm benchmark for the pure AnLang anio loop.
+  ; Usage: --timers N --delay-ms D
+  ; Output: BENCH_RESULT fired=.. timers=.. elapsed_ns=.. schedule_ns=..
+  ;         p50_ns=.. p99_ns=.. max_ns=..
+
+  (fn fail_msg
+    (params (msg string)) (ret unit) (effects io abort)
+    (call eprintln_string msg)
+    (abort))
+
+  (fn arg_u64
+    (params (name string) (fallback u64)) (ret u64) (effects io alloc abort)
+    (let c (call args_count))
+    (let i (const u64 0))
+    (let out fallback)
+    (let done (const bool false))
+    (let cur "")
+    (while (and (not done) (lt i c)) (do
+      (set cur (call args_get i))
+      (if (call str_eq cur name)
+        (do
+          (set done (const bool true))
+          (if (lt (add i (const u64 1)) c)
+            (do
+              (set out (call parse_u64_or
+                             (call args_get (add i (const u64 1)))
+                             fallback)))
+            (do (set out fallback))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return out))
+
+  (fn qs_get
+    (params (buf i64) (i u64)) (ret u64) (effects alloc)
+    (return (bytes.load_u64_le buf (mul i (const u64 8)) (const u64 0))))
+
+  (fn qs_set
+    (params (buf i64) (i u64) (v u64)) (ret unit) (effects alloc)
+    (let ok (bytes.store_u64_le buf (mul i (const u64 8)) v))
+    (return (const unit)))
+
+  (fn qs_swap
+    (params (buf i64) (a u64) (b u64)) (ret unit) (effects alloc)
+    (if (eq a b) (do (return (const unit))) (do))
+    (let va (call qs_get buf a))
+    (let vb (call qs_get buf b))
+    (call qs_set buf a vb)
+    (call qs_set buf b va)
+    (return (const unit)))
+
+  ; Quickselect: returns the k-th smallest element (0-based) in buf[0..n).
+  (fn select_k
+    (params (buf i64) (n u64) (k u64)) (ret u64) (effects alloc)
+    (if (eq n (const u64 0)) (do (return (const u64 0))) (do))
+    (let lo (const u64 0))
+    (let hi (sub n (const u64 1)))
+    (let done (const bool false))
+    (let res (const u64 0))
+    (let mid (const u64 0))
+    (let pivot (const u64 0))
+    (let lt (const u64 0))
+    (let i (const u64 0))
+    (let gt (const u64 0))
+    (let v (const u64 0))
+    (while (not done) (do
+      (if (ge lo hi)
+        (do
+          (set res (call qs_get buf lo))
+          (set done (const bool true)))
+        (do
+          (set mid (add lo (shr (sub hi lo) (const u64 1))))
+          (set pivot (call qs_get buf mid))
+          (set lt lo)
+          (set i lo)
+          (set gt hi)
+          (while (le i gt) (do
+            (set v (call qs_get buf i))
+            (if (lt v pivot)
+              (do
+                (call qs_swap buf lt i)
+                (set lt (add lt (const u64 1)))
+                (set i (add i (const u64 1))))
+              (do
+                (if (gt v pivot)
+                  (do
+                    (call qs_swap buf i gt)
+                    (set gt (sub gt (const u64 1))))
+                  (do
+                    (set i (add i (const u64 1)))))))))
+          (if (lt k lt)
+            (do
+              (set hi (sub lt (const u64 1))))
+            (do
+              (if (gt k gt)
+                (do
+                  (set lo (add gt (const u64 1))))
+                (do
+                  (set res pivot)
+                  (set done (const bool true))))))))))
+    (return res))
+
+  (fn percentile_of
+    (params (buf i64) (n u64) (pct u64)) (ret u64) (effects alloc)
+    (if (eq n (const u64 0)) (do (return (const u64 0))) (do))
+    (let rank0 (div (add (mul n pct) (const u64 99)) (const u64 100)))
+    (let rank (match rank0 (ok v) v (err) (const u64 1)))
+    (if (lt rank (const u64 1)) (do (set rank (const u64 1))) (do))
+    (if (gt rank n) (do (set rank n)) (do))
+    (return (call select_k buf n (sub rank (const u64 1)))))
+
+  (fn build_line
+    (params (fired u64) (timers u64) (elapsed_ns u64) (schedule_ns u64)
+            (p50 u64) (p99 u64) (max_ns u64))
+    (ret string) (effects io alloc)
+    (let line "BENCH_RESULT fired=")
+    (set line (str.concat line (str.from_u64 fired)))
+    (set line (str.concat line " timers="))
+    (set line (str.concat line (str.from_u64 timers)))
+    (set line (str.concat line " elapsed_ns="))
+    (set line (str.concat line (str.from_u64 elapsed_ns)))
+    (set line (str.concat line " schedule_ns="))
+    (set line (str.concat line (str.from_u64 schedule_ns)))
+    (set line (str.concat line " p50_ns="))
+    (set line (str.concat line (str.from_u64 p50)))
+    (set line (str.concat line " p99_ns="))
+    (set line (str.concat line (str.from_u64 p99)))
+    (set line (str.concat line " max_ns="))
+    (set line (str.concat line (str.from_u64 max_ns)))
+    (return line))
+
+  (fn main
+    (params) (ret u32) (effects io alloc abort)
+    (let timers (call arg_u64 "--timers" (const u64 100000)))
+    (let delay_ms (call arg_u64 "--delay-ms" (const u64 100)))
+    (if (eq timers (const u64 0))
+      (do
+        (call fail_msg "anio_timer_bench: --timers must be > 0")
+        (return (const u32 1)))
+      (do))
+    (let loop (call loop_new))
+    (if (le loop (const i64 0))
+      (do
+        (call fail_msg "anio_timer_bench: loop_new failed")
+        (return (const u32 1)))
+      (do))
+    (let total_bytes (mul timers (const u64 8)))
+    (let deadlines (bytes.new total_bytes))
+    (let latencies (bytes.new total_bytes))
+    (if (or (le deadlines (const i64 0)) (le latencies (const i64 0)))
+      (do
+        (call fail_msg "anio_timer_bench: buffer allocation failed")
+        (return (const u32 1)))
+      (do))
+    (if (or (not (bytes.set_len deadlines total_bytes))
+            (not (bytes.set_len latencies total_bytes)))
+      (do
+        (call fail_msg "anio_timer_bench: buffer set_len failed")
+        (return (const u32 1)))
+      (do))
+
+    (let delay_ns (mul delay_ms (const u64 1000000)))
+    (let start_ns (call monotonic_ns))
+    (let i (const u64 0))
+    (let ok (const bool true))
+    (let now (const u64 0))
+    (let id (const i64 0))
+    (let want_id (const i64 0))
+    (let stored (const bool false))
+    (while (and ok (lt i timers)) (do
+      (set now (call monotonic_ns))
+      (set id (call timer_start loop delay_ms (const u64 0)))
+      (set want_id (cast wrap i64 (add i (const u64 1))))
+      (if (or (le id (const i64 0)) (ne id want_id))
+        (do (set ok (const bool false)))
+        (do
+          (set stored (bytes.store_u64_le deadlines
+                         (mul i (const u64 8))
+                         (add now delay_ns)))
+          (if (not stored)
+            (do (set ok (const bool false)))
+            (do (set i (add i (const u64 1)))))))))
+    (if (not ok)
+      (do
+        (call fail_msg "anio_timer_bench: timer_start failed")
+        (return (const u32 1)))
+      (do))
+    (let schedule_end_ns (call monotonic_ns))
+
+    (let fired (const u64 0))
+    (let sample_count (const u64 0))
+    (let max_lat (const u64 0))
+    (let batch (const i64 0))
+    (let rc (const i64 0))
+    (let idx (const u64 0))
+    (let tok (const u64 0))
+    (let evs (const u32 0))
+    (let fired_now (const u64 0))
+    (let deadline (const u64 0))
+    (let lat (const u64 0))
+    (let ev_ok (const bool false))
+    (let saved (const bool false))
+    (while (lt fired timers) (do
+      (set batch (call poll loop (const i64 -1)))
+      (if (lt batch (const i64 0))
+        (do
+          (call fail_msg "anio_timer_bench: poll failed")
+          (return (const u32 1)))
+        (do))
+      (set rc (call ready_count loop))
+      (set idx (const u64 0))
+      (while (lt idx (cast wrap u64 rc)) (do
+        (set evs (call ready_events loop idx))
+        (if (ne (band (cast wrap u64 evs)
+                      (cast wrap u64 (call event_timer)))
+                (const u64 0))
+          (do
+            (set tok (call ready_token loop idx))
+            (set fired_now (call monotonic_ns))
+            (set ev_ok (and (gt tok (const u64 0)) (le tok timers)))
+            (if (not ev_ok)
+              (do
+                (call fail_msg "anio_timer_bench: invalid timer id")
+                (return (const u32 1)))
+              (do))
+            (set deadline (bytes.load_u64_le deadlines
+                             (mul (sub tok (const u64 1)) (const u64 8))
+                             (const u64 0)))
+            (set lat (select (gt fired_now deadline)
+                             (sub fired_now deadline)
+                             (const u64 0)))
+            (if (gt lat max_lat) (do (set max_lat lat)) (do))
+            (set saved (bytes.store_u64_le latencies
+                          (mul sample_count (const u64 8)) lat))
+            (set sample_count (add sample_count (const u64 1)))
+            (set fired (add fired (const u64 1))))
+          (do))
+        (set idx (add idx (const u64 1)))))))
+    (let end_ns (call monotonic_ns))
+    (if (ne fired timers)
+      (do
+        (call fail_msg "anio_timer_bench: incomplete timer storm")
+        (return (const u32 1)))
+      (do))
+    (if (eq sample_count (const u64 0))
+      (do
+        (call fail_msg "anio_timer_bench: no latency samples")
+        (return (const u32 1)))
+      (do))
+    (let elapsed_ns (sub end_ns start_ns))
+    (let schedule_ns (sub schedule_end_ns start_ns))
+    (let p50 (call percentile_of latencies sample_count (const u64 50)))
+    (let p99 (call percentile_of latencies sample_count (const u64 99)))
+    (let line (call build_line fired timers elapsed_ns schedule_ns
+                  p50 p99 max_lat))
+    (call println_string line)
+
+    (bytes.free deadlines)
+    (bytes.free latencies)
+    (call loop_free loop)
+    (return (const u32 0))))
