@@ -1,6 +1,6 @@
 ANLANG_ROOT ?= $(HOME)/AnLangCode
 
-.PHONY: test tcp-test op-test
+.PHONY: test tcp-test op-test udp-test
 test:
 	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_timer_smoke.py
 
@@ -9,3 +9,6 @@ tcp-test:
 
 op-test:
 	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_op_smoke.py
+
+udp-test:
+	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_udp_smoke.py

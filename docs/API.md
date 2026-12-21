@@ -87,6 +87,32 @@ owns each fd, registers it with the loop via `add_fd`, and closes it with
 | `close(fd i64) -> unit` | Close the socket fd. |
 | `last_errno() -> i64` | Current thread errno value after a socket helper call. |
 
+## Module `anio.udp` (source `src/anio_udp.anl`)
+
+Raw non-blocking IPv4 UDP datagram helpers for connected sockets. Sockets are
+plain `i64` file descriptors returned to the caller; no fds are embedded in
+handles. The caller owns each fd, registers it with the loop via `add_fd`, and
+closes it with `close`. All functions have effects `io alloc`.
+
+| Function | Description |
+| --- | --- |
+| `socket_v4() -> i64` | Create a non-blocking IPv4 UDP datagram socket. Returns fd or -1. |
+| `bind_v4(fd i64, ip string, port u32) -> bool` | Bind UDP socket `fd` to the IPv4 address and port. True on success. |
+| `local_port(fd i64) -> i64` | Local IPv4 port in host byte order, or -1 on error. |
+| `connect_peer(fd i64, ip string, port u32) -> bool` | Connect UDP socket `fd` to a peer IPv4 address and port. True when `connect` returns 0. |
+| `send(fd i64, data string) -> i64` | Send all bytes on a connected datagram socket with `MSG_NOSIGNAL`. Returns bytes sent or -1. |
+| `recv(fd i64, max_len u64) -> string` | Single datagram receive up to `max_len` bytes. Returns empty string on `EAGAIN`, error, or a zero-length datagram (errno preserved; check `last_errno()`). |
+| `last_errno() -> i64` | Current thread errno value after a socket helper call. |
+| `set_reuseaddr(fd i64) -> bool` | Set `SO_REUSEADDR` on the socket fd. |
+| `close(fd i64) -> unit` | Close the socket fd. |
+| `listen_new_v4(ip string, port u32) -> i64` | Create and bind an IPv4 UDP socket. Returns fd, or -1 after closing on failure. `port 0` picks an ephemeral port. |
+
+Limitation: this module currently covers connected datagram sockets only
+(bind local, `connect_peer`, then non-blocking `send`/`recv` driven by the
+loop). Unconnected `sendto`/`recvfrom` with per-datagram destination and source
+address reporting remains a Phase 1 follow-up and requires new `std.os`
+primitives.
+
 ## `std.os` primitives used (AnLangCode)
 
 `epoll_create`, `epoll_add`, `epoll_mod`, `epoll_del`, `epoll_wait`,
@@ -95,6 +121,8 @@ owns each fd, registers it with the loop via `add_fd`, and closes it with
 `read_event`/`write_event`/`error_event`. TCP helpers also use
 `socket_stream`, `set_reuseaddr`, `bind_v4`, `listen`, `accept`,
 `local_port`, `connect_v4`, `socket_error`, `send`, `recv`, `shutdown`.
+UDP helpers use `socket_dgram`, `set_reuseaddr`, `bind_v4`, `local_port`,
+`connect_v4`, `send`, `recv`, `errno`, and `fd_close`.
 They validate fds and preserve errno; epoll ready events are thread-local in
 the runtime.
 
@@ -102,6 +130,7 @@ the runtime.
 
 - Higher-level TCP read/write/shutdown/close with cancellation and handles on top
   of the raw `anio.tcp` helpers, integrated with operation ids and deadlines.
-- UDP bind/send/recv, pipe/Unix sockets, async filesystem operations, DNS.
+- UDP unconnected `sendto`/`recvfrom` with source addresses (connected UDP is
+  in `anio.udp`), pipe/Unix sockets, async filesystem operations, DNS.
 - Higher-level callback API once AnLang has first-class function values; the
   standard library coroutine scheduler wraps the polling API in the meantime.

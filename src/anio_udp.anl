@@ -1,0 +1,79 @@
+(anl 1
+  (module anio.udp)
+
+  (import "std/os.anl" (only af_inet
+                             (socket_dgram os_socket_dgram)
+                             (bind_v4 os_bind_v4)
+                             (local_port os_local_port)
+                             (connect_v4 os_connect_v4)
+                             (send os_send)
+                             (recv os_recv)
+                             (errno os_errno)
+                             (set_reuseaddr os_set_reuseaddr)
+                             fd_close))
+
+  ; Raw non-blocking IPv4 UDP datagram helpers for connected sockets. The
+  ; caller owns the i64 socket fds and drives them through the anio loop
+  ; (add_fd/remove_fd/poll). Unconnected sendto/recvfrom with source address
+  ; reporting requires new std.os primitives and remains a Phase 1 follow-up.
+
+  (fn socket_v4
+    (doc "create a non-blocking IPv4 UDP datagram socket; returns fd or -1")
+    (params) (ret i64) (effects io alloc)
+    (return (call os_socket_dgram (call af_inet))))
+
+  (fn bind_v4
+    (doc "bind UDP socket fd to dotted-quad IPv4 address and port; true on success")
+    (params (fd i64) (ip string) (port u32)) (ret bool) (effects io alloc)
+    (return (call os_bind_v4 fd ip port)))
+
+  (fn local_port
+    (doc "local IPv4 port in host byte order; -1 on error")
+    (params (fd i64)) (ret i64) (effects io alloc)
+    (return (call os_local_port fd)))
+
+  (fn connect_peer
+    (doc "connect UDP socket fd to a peer IPv4 address and port; true when connect returns 0")
+    (params (fd i64) (ip string) (port u32)) (ret bool) (effects io alloc)
+    (let r (call os_connect_v4 fd ip port))
+    (return (eq r (const i64 0))))
+
+  (fn send
+    (doc "send all bytes on a connected datagram socket with MSG_NOSIGNAL; returns bytes sent or -1")
+    (params (fd i64) (data string)) (ret i64) (effects io alloc)
+    (return (call os_send fd data)))
+
+  (fn recv
+    (doc "single datagram receive up to max_len bytes; empty string on EAGAIN/error (errno preserved)")
+    (params (fd i64) (max_len u64)) (ret string) (effects io alloc)
+    (return (call os_recv fd max_len)))
+
+  (fn last_errno
+    (doc "current thread errno value after a socket helper call")
+    (params) (ret i64) (effects io alloc)
+    (return (call os_errno)))
+
+  (fn set_reuseaddr
+    (doc "set SO_REUSEADDR on a socket fd; true on success")
+    (params (fd i64)) (ret bool) (effects io alloc)
+    (return (call os_set_reuseaddr fd)))
+
+  (fn close
+    (doc "close a socket fd")
+    (params (fd i64)) (ret unit) (effects io alloc)
+    (let closed (call fd_close fd))
+    (return (const unit)))
+
+  (fn listen_new_v4
+    (doc "create and bind an IPv4 UDP socket; returns fd or -1 (closes fd on failure)")
+    (params (ip string) (port u32)) (ret i64) (effects io alloc)
+    (let fd (call socket_v4))
+    (if (lt fd (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (if (not (call bind_v4 fd ip port))
+      (do
+        (call close fd)
+        (return (const i64 -1)))
+      (do))
+    (return fd)))
