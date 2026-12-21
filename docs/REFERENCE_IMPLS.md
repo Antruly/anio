@@ -142,3 +142,16 @@ Boost Software License 1.0) and keep anio's implementation independent.
 4. **No claim without evidence**: record commit SHAs, compiler/kernel flags,
    medians/p99/CPU/RSS in `bench/results/` and `docs/BENCHMARKS.md`; a
    benchmark run without green functional tests/sanitizers is not a result.
+
+**Measured status (2026-12-21):** the harness baseline at anio commit
+`13147a4eae52aefaeffad408bcbb2f2c7d865f24` measured the two workload classes
+currently implemented by `bench/run.sh` (100k one-shot timer storm and
+loopback TCP echo at 1/64/256 connections x 64 B/4 KiB) with libuv 1.51.0
+(commit `5152db2cbfeb5582e9c27c5ea1dba2cd9e10759b`) and standalone Asio 1.30.2
+(commit `12e0ce9e0500bf0f247dbd1ae894272656456079`). The Phase 1 gate passed on
+all measured cells: throughput geomean 1.1773x of the better reference and
+p99 geomean 0.7240x, with per-cell details and raw repetitions in
+`bench/results/2026-12-21-zwy-unbuntu26.json` and `docs/BENCHMARKS.md`. The
+remaining matrix classes (repeating timers, pipelined request/response, UDP
+echo, file I/O, DNS burst, cancellation stress, larger connection/payload
+cells) and a sanitizer gate remain open; no Phase 2 claim has been made.

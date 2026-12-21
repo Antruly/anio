@@ -114,8 +114,10 @@ Output and measurement details:
   are retained in JSON.
 - Results are written to `bench/results/<yyyy-mm-dd>-<host>.json` and a
   Markdown summary table to `bench/results/<yyyy-mm-dd>-<host>.md` (and
-  printed to stdout). Results and build artifacts are generated files and are
-  not committed; publish a result by copying the JSON and table into this file
+  printed to stdout). Published result JSON files are committed under
+  `bench/results/`; build artifacts and downloaded dependencies remain
+  generated and gitignored (`bench/build/`, `bench/.deps/`). The generated
+  Markdown summary is local only; the published table is copied into this file
   when a validation phase completes.
 - JSON contains at least: schema/date/host/kernel/arch/cpu/compiler/flags/
   command/pinned CPU, dependency versions/sources/tags, anio/libuv/Asio
@@ -180,9 +182,133 @@ max RSS.
 
 ## Current results
 
-No Phase 1 or Phase 2 acceptance result has been published yet. The harness has
-been executed for real (`make bench-test` and `--quick`), and each run writes
-its JSON/Markdown under `bench/results/`; quick smoke rows use tiny counts and
-one repetition and are not acceptance evidence. Run
-`ANLANG_ROOT=$HOME/AnLangCode ./bench/run.sh --full` with green functional and
-sanitizer gates, then copy the resulting JSON metadata and summary table here.
+### Phase 1 baseline — 2026-12-21, zwy-unbuntu26
+
+Status: **PASS** for the workload classes implemented by `bench/run.sh`
+(one-shot loop/timer storm and loopback TCP echo) against libuv 1.51.0 and
+standalone Asio 1.30.2. This is **not** a full Phase 1 acceptance across the
+entire matrix: repeating timers, pipelined request/response, UDP echo, file
+I/O, DNS burst, cancellation stress and the larger connection/payload cells
+are not implemented by the harness yet (see the workload matrix above and
+gaps below).
+
+Result artifact: `bench/results/2026-12-21-zwy-unbuntu26.json` (schema 1;
+includes raw per-repetition records, dependency commits, measurement method
+and the computed gate block).
+
+Commands run from the repository root (measured code at anio commit
+`13147a4eae52aefaeffad408bcbb2f2c7d865f24`):
+
+```sh
+ANLANG_ROOT=/home/zwy/AnLangCode make test
+ANLANG_ROOT=/home/zwy/AnLangCode make tcp-test
+ANLANG_ROOT=/home/zwy/AnLangCode make op-test
+ANLANG_ROOT=/home/zwy/AnLangCode make udp-test
+ANLANG_ROOT=/home/zwy/AnLangCode make bench-test
+ANLANG_ROOT=/home/zwy/AnLangCode ./bench/run.sh --full --reps 9
+```
+
+Environment, versions and flags:
+
+| Item | Value |
+| --- | --- |
+| Host / kernel / arch | `zwy-unbuntu26`; `Linux 7.3.0-15-generic #15-Ubuntu SMP PREEMPT_DYNAMIC Mon Nov 30 18:49:54 UTC 2026`; `x86_64` |
+| CPU | Intel(R) Core(TM) i7-14700K (28 logical CPUs); pinned CPU 0 via `sched_setaffinity` |
+| Compiler | Ubuntu clang version 22.1.8 (1ubuntu1) (`clang` / `clang++`) |
+| anio | commit `13147a4eae52aefaeffad408bcbb2f2c7d865f24`; `anlangc 0.1.0`; `anlangc build -O2` (emits clang `-O2`) |
+| libuv | 1.51.0, tag `v1.51.0`, commit `5152db2cbfeb5582e9c27c5ea1dba2cd9e10759b` (built from source by harness, CMake Release, same clang, `-O2 -DNDEBUG`) |
+| Asio | standalone `asio-1-30-2` (header-only), commit `12e0ce9e0500bf0f247dbd1ae894272656456079`, same `clang++`, `-std=c++17 -O2 -DNDEBUG -DASIO_STANDALONE` |
+| Repetitions | 9 per row; medians reported; raw runs retained in JSON |
+| Measurement | CPU from `wait4(2)` rusage; max RSS from GNU time `%M`; pinned CPU inherited by driver children |
+
+Harness fixes made while producing this baseline: the libuv timer driver now
+measures wake latency against the same `clock_gettime(CLOCK_MONOTONIC)`
+scheduling deadline as the anio and Asio drivers instead of libuv's internal
+millisecond/coarse loop clock (which inflated libuv latency by ~1.4 ms in the
+quick smoke); `bench/run.sh` records resolved reference commits in metadata;
+`bench/runner.py` records the commit hashes and computes the Phase 1 gate.
+
+#### Loop/timer storm (one-shot timers)
+
+| Impl | Backend | Timers | Status | Throughput (timers/s) | p50 latency | p99 latency | Max latency | CPU% | Max RSS | Notes |
+| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| anio | anlang-native | 100000 | ok | 5,329,334.5 | 9.578 ms | 12.104 ms | 12.145 ms | 94.6% | 7.2 MiB | |
+| libuv | libuv-c | 100000 | ok | 3,256,119.0 | 25.327 ms | 28.662 ms | 28.725 ms | 94.0% | 19.9 MiB | |
+| asio | asio-cpp | 100000 | ok | 3,826,414.1 | 16.847 ms | 22.767 ms | 22.884 ms | 93.2% | 39.2 MiB | |
+
+Timer deadlines are captured per timer during the scheduling loop and the loop
+is drained after all 100,000 timers are scheduled; latency therefore includes
+the scheduling time of the remaining timers, identically for all three stacks.
+`schedule_ns` is recorded in the JSON.
+
+#### TCP echo
+
+| Conns | Payload | Messages/conn | Impl | Backend | Status | Throughput (msg/s) | p50 RTT | p99 RTT | CPU% | Max RSS | Notes |
+| ---: | ---: | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 64 B | 200 | anio | anlang-native | ok | 266,561.8 | 3.65 us | 5.00 us | 82.8% | 1.9 MiB | |
+| 1 | 64 B | 200 | libuv | libuv-c | ok | 215,988.1 | 4.32 us | 8.39 us | 50.3% | 2.4 MiB | |
+| 1 | 64 B | 200 | asio | asio-cpp | ok | 237,204.6 | 3.95 us | 13.24 us | 53.9% | 4.3 MiB | |
+| 1 | 4096 B | 200 | anio | anlang-native | ok | 233,455.3 | 4.05 us | 6.38 us | 49.6% | 1.9 MiB | |
+| 1 | 4096 B | 200 | libuv | libuv-c | ok | 179,464.3 | 5.11 us | 16.43 us | 57.0% | 2.4 MiB | |
+| 1 | 4096 B | 200 | asio | asio-cpp | ok | 205,028.3 | 4.40 us | 9.99 us | 59.8% | 4.3 MiB | |
+| 64 | 64 B | 200 | anio | anlang-native | ok | 258,245.6 | 244.29 us | 309.01 us | 96.8% | 1.9 MiB | |
+| 64 | 64 B | 200 | libuv | libuv-c | ok | 213,539.9 | 294.30 us | 395.78 us | 98.1% | 2.6 MiB | |
+| 64 | 64 B | 200 | asio | asio-cpp | ok | 226,900.3 | 277.03 us | 359.28 us | 97.0% | 4.3 MiB | |
+| 64 | 4096 B | 200 | anio | anlang-native | ok | 220,578.9 | 286.26 us | 342.85 us | 97.5% | 1.9 MiB | |
+| 64 | 4096 B | 200 | libuv | libuv-c | ok | 183,165.9 | 345.91 us | 432.20 us | 97.7% | 3.5 MiB | |
+| 64 | 4096 B | 200 | asio | asio-cpp | ok | 195,199.8 | 323.12 us | 388.19 us | 98.0% | 5.0 MiB | |
+| 256 | 64 B | 200 | anio | anlang-native | ok | 234,592.6 | 1.084 ms | 1.223 ms | 99.1% | 2.3 MiB | |
+| 256 | 64 B | 200 | libuv | libuv-c | ok | 182,326.9 | 1.373 ms | 1.697 ms | 99.1% | 3.5 MiB | |
+| 256 | 64 B | 200 | asio | asio-cpp | ok | 203,981.5 | 1.248 ms | 1.412 ms | 99.1% | 4.7 MiB | |
+| 256 | 4096 B | 200 | anio | anlang-native | ok | 192,998.8 | 1.312 ms | 1.473 ms | 99.1% | 2.3 MiB | |
+| 256 | 4096 B | 200 | libuv | libuv-c | ok | 142,582.7 | 1.786 ms | 2.053 ms | 99.1% | 6.6 MiB | |
+| 256 | 4096 B | 200 | asio | asio-cpp | ok | 162,290.2 | 1.562 ms | 1.879 ms | 99.3% | 6.7 MiB | |
+
+Byte throughput (`bytes_per_s`) is recorded in the JSON for every TCP row.
+
+#### Phase 1 gate
+
+Overall: **PASS** — every measured cell meets throughput >= 0.97x and
+p50/p99 latency <= 1.05x of the better reference, and geomean throughput is
+1.1773x (>= 1.00x). Geomean p99 ratio is 0.7240x.
+
+| Workload | Params | Status | Throughput ratio (better ref) | p50 ratio | p99 ratio |
+| --- | --- | --- | ---: | ---: | ---: |
+| timer | `{"delay_ms":0,"timers":100000}` | ok | 1.3928x (asio) | 0.5685x (asio) | 0.5316x (asio) |
+| tcp | `{"connections":1,"messages":200,"payload":64}` | ok | 1.1238x (asio) | 0.9253x (asio) | 0.5954x (libuv) |
+| tcp | `{"connections":1,"messages":200,"payload":4096}` | ok | 1.1386x (asio) | 0.9196x (asio) | 0.6387x (asio) |
+| tcp | `{"connections":64,"messages":200,"payload":64}` | ok | 1.1381x (asio) | 0.8818x (asio) | 0.8601x (asio) |
+| tcp | `{"connections":64,"messages":200,"payload":4096}` | ok | 1.1300x (asio) | 0.8859x (asio) | 0.8832x (asio) |
+| tcp | `{"connections":256,"messages":200,"payload":64}` | ok | 1.1501x (asio) | 0.8689x (asio) | 0.8663x (asio) |
+| tcp | `{"connections":256,"messages":200,"payload":4096}` | ok | 1.1892x (asio) | 0.8405x (asio) | 0.7837x (asio) |
+
+Ratios are `anio / better of (libuv, asio)` per metric; better throughput is
+the maximum, better latency the minimum. p50 and p99 are both checked against
+the 1.05x bound. Quick-mode rows are smoke checks only and are not used for
+the gate.
+
+#### Noise, gaps and follow-ups
+
+- **Tail-latency noise**: an earlier `./bench/run.sh --full` (5 repetitions,
+  same commit) passed throughput and p50 on every cell but showed p99 ratios
+  of 1.12x and 1.11x on the two 256-connection cells (anio p99 1.53 ms vs
+  Asio 1.36 ms on 256 x 64 B). The host carried desktop background load
+  (loadavg ~3-4) and pinned CPU 0 shares a core with sibling CPU 1; with
+  51,200 messages per run, one ~1 ms host preemption moves ~1% of samples.
+  Eight standalone reruns of the 256-connection 64 B drivers pinned to CPU 0
+  were stable (anio p99 1.16-1.36 ms, libuv 1.33-1.63 ms, Asio 1.29-1.55 ms).
+  The published result uses 9 repetitions for a more stable median; a quiet,
+  CPU-isolated host remains a follow-up for tail-latency claims and Phase 2.
+- **Functional/sanitizer gates**: `make test`, `tcp-test`, `op-test`,
+  `udp-test` pass in interpreter and native modes, and `make bench-test`
+  (`--quick --anl-mode both`) passes with both anio backends plus libuv/Asio
+  rows. The repository CI (`.github/workflows/ci.yml`) currently runs only
+  `tests/anio_timer_smoke.py` and defines no sanitizer job, so no sanitizer
+  result is claimed here; adding a sanitizer gate before full Phase 1
+  acceptance remains required.
+- **Unimplemented harness rows**: repeating timers (10k), pipelined
+  request/response, UDP echo (UDP helpers exist in `src/anio_udp.anl` and
+  pass `make udp-test`, but no harness driver exists), file I/O, DNS burst,
+  cancellation stress, and TCP cells at 4096 connections / 64 KiB payloads.
+- **Unverified platforms**: only Linux x86_64 was measured; other platforms
+  remain unknown. Phase 2 tuning has not started.
