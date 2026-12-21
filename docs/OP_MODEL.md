@@ -195,12 +195,18 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
 
 ## 7. Loop lifecycle and memory strategy
 
-- **Loop header**: the retained state header is a 160-byte `bytes` buffer:
-  offsets `0..72` keep the existing fd/timer/ready fields; `80` op-table
-  handle, `88` op-slot capacity, `96` next op sequence, `104` pending count,
-  `112` completion-buffer handle, `120` completion count, `128` loop tag,
-  `136` op-slot high-water count (`op_used`), `144` reuse-list head
-  (slot + 1 encoded, `0` empty), `152` reserved.
+- **Loop header**: the retained state header is a 256-byte `bytes` buffer:
+  offsets `0..72` keep the backend handle/wakeup and timer/ready fields; `80`
+  op-table handle, `88` op-slot capacity, `96` next op sequence, `104` pending
+  count, `112` completion-buffer handle, `120` completion count, `128` loop
+  tag, `136` op-slot high-water count (`op_used`), `144` reuse-list head
+  (slot + 1 encoded, `0` empty), `152` backend tag (`1` epoll, `2` IOCP),
+  `160` IOCP registration-table handle, `168` IOCP pending-submission table
+  handle, `176` IOCP receive-data buffer handle, `184` IOCP delivery-order
+  counter, `192` IOCP ready-metadata buffer handle, `200..248` reserved.
+  Ready entries remain 16 bytes (token, events); IOCP completion metadata
+  (result, error, op_id, data_off, data_len) lives in a parallel 40-byte
+  record per entry in the ready-metadata buffer.
 - **Op table**: one `bytes` buffer of 128-byte records:
   `0 state`, `8 kind`, `16 token`, `24 op_id`, `32 result`, `40 error`,
   `48 deadline_ns`, `56 reuse link`, `64 aux0`, `72 aux1`, `80 aux2`,
@@ -217,16 +223,19 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
   retained for a completed recv are freed when the slot is reused.
 - **Completion buffer**: one fixed 163840-byte `bytes` buffer (4096 x 40 bytes)
   allocated in `loop_new`.
-- **`loop_free`**: writes the tombstone into all header fields (epoll/wakeup
-  fds `UINT64_MAX`, handles/counts `0`, stopped `1`), closes the loop's own
-  fds, frees the timer heap, ready buffer, op table and completion buffer. The
-  160-byte header remains allocated so stale handles are rejected without
-  use-after-free (same existing tombstone policy). Owned action-op `aux1`
+- **`loop_free`**: writes the tombstone into all header fields (backend/wakeup
+  handles `UINT64_MAX` or `0`, handles/counts `0`, backend tag `0`, stopped
+  `1`), cancels/drains pending IOCP requests best-effort and closes loop-owned
+  backend handles, frees the timer heap, ready buffer, op table, completion
+  buffer and any IOCP buffers. The 256-byte header remains allocated so stale
+  handles are rejected without use-after-free. Owned action-op `aux1`
   buffers are freed while scanning the op table before it is freed.
-- **Hot path**: `poll` performs no heap allocation; deadline checks scan at
-  most `op_used` records twice (wait computation + expiry selection) and
-  completion appends write into the preallocated buffer. Operation-table growth
-  happens only in `op_begin` when concurrency exceeds the current slot capacity.
+- **Hot path**: epoll `poll` performs no heap allocation; deadline checks scan
+  at most `op_used` records twice (wait computation + expiry selection) and
+  completion appends write into the preallocated buffer. IOCP `poll` uses
+  preallocated registration/pending tables; only the receive-data buffer may
+  grow when recv payloads are appended. Operation-table growth happens only in
+  `op_begin` when concurrency exceeds the current slot capacity.
   Ready I/O entries are dispatched to pending action ops by scanning the
   bounded ready list and looking up each token's pending record; no allocation
   occurs, and an action op is skipped (left pending) when the completion queue
@@ -241,16 +250,23 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
 ## 8. Non-goals
 
 - No thread-safe or cross-thread operation submission/completion; loops stay
-  single-threaded and cross-thread wakeup remains `loop_stop` only.
+  single-threaded and cross-thread wakeup is limited to `loop_wake`/`loop_stop`.
 - No process-wide monotonic id counter (no hidden global mutable state).
 - No integration of UDP or Unix-socket operations with op ids; TCP
   connect/accept/recv/send live in `anio.op_tcp` (see [OP_TCP.md](OP_TCP.md)).
   The raw fd registration (`add_fd`/`remove_fd`) and raw `anio.tcp` helpers
   remain unchanged and are usable independently.
+- IOCP integration binds TCP/fd submission helpers (`submit_recv/send/accept/
+  connect`) to op ids, cancellation and deadlines; epoll `add_fd`/fd readiness
+  dispatch and member operations in `anio.tcp` are separate surfaces, and UDP,
+  file and datagram operations are not integrated with IOCP.
 - No callback layer built on the op model in this change (AnLang function
   values/`fnref` callbacks are a follow-up).
 - No injectable/fake clock or deterministic time-advance hook; tests use real
   monotonic time.
+- IOCP deadline expiry/cancel marks the pending submission stale and calls
+  `CancelIoEx`; the late `ECANCELED` completion is drained without appending a
+  completion or ready event (single completion guarantee preserved).
 - No per-op deadline refresh/extend API, no pop-one completion accessor, no
   growth beyond the fixed completion capacity, and no retention of results for
   arbitrarily old recycled operation slots.
@@ -258,7 +274,9 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
   scans over `op_used` pending/terminal records rather than a second heap; this
   keeps the hot path allocation-free and the implementation simple for the
   current bounded table sizes.
-- No platform backend beyond Linux epoll in this change.
+- No backend beyond Linux epoll and the Windows IOCP slice (IOCP supports one
+  in-flight submission per fd, copied send/recv strings and no overlapped file/
+  UDP primitives yet; see [IOCP.md](IOCP.md)).
 
 ## 9. Verification
 

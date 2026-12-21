@@ -17,9 +17,14 @@ wrappers are syscall-thin only:
 
 - Linux: `epoll_create/add/mod/del/wait`, ready token/events accessors,
   `eventfd_create/signal/drain`, `fd_close`, `fd_set_nonblock`, `errno`.
-- Future platform work adds the corresponding `io_uring`, kqueue and IOCP
-  syscall wrappers to `std.os`; the loop, timer heap, handle table, dispatch,
-  cancellation and fairness policy remain here in AnLang.
+- Windows: `iocp_create/associate/wait/event_*/close`, `iocp_post`
+  (`PostQueuedCompletionStatus`), `iocp_cancel` (`CancelIoEx`) and
+  `iocp_overlapped_recv/send/accept/connect` with `iocp_event_fd`/
+  `iocp_recv_data`; loop/timer/op state, pending tables, cancellation and
+  fairness policy remain here in AnLang.
+- Future platform work adds `io_uring` and kqueue wrappers to `std.os`; the
+  loop, timer heap, handle table, dispatch, cancellation and fairness policy
+  remain here in AnLang.
 
 The intent is to move even these wrappers behind AnLang's C FFI bindings as the
 language's pointer/struct/ABI support develops, shrinking the runtime to a pure
@@ -36,10 +41,12 @@ Module `anio` (source `src/anio.anl`):
 
 | Function | Meaning |
 | --- | --- |
-| `loop_new() -> i64` | Create a loop (epoll + wakeup eventfd + heap/state buffers). Returns 0 on failure. |
-| `loop_free(loop i64) -> unit` | Close fds and release loop-owned buffers. |
-| `loop_stop(loop i64) -> unit` | Mark stopped and wake a blocked `poll` via the wakeup eventfd. |
+| `loop_new() -> i64` | Create a loop (epoll + wakeup eventfd on Linux; IOCP completion port on Windows; heap/op/ready buffers). Returns 0 on failure. |
+| `loop_free(loop i64) -> unit` | Close backend handles and release loop-owned buffers. |
+| `loop_wake(loop i64) -> unit` | Wake a blocked `poll` without stopping (eventfd / `PostQueuedCompletionStatus` key 0). |
+| `loop_stop(loop i64) -> unit` | Mark stopped and wake a blocked `poll` via `loop_wake`. |
 | `loop_stopped(loop i64) -> bool` | Query stop flag. |
+| `loop_backend(loop i64) -> u32` | Backend id: 1 epoll, 2 IOCP, 0 invalid/freed. |
 | `timer_start(loop i64, delay_ms u64, repeat_ms u64) -> i64` | Schedule a timer. Returns positive timer id, 0 on failure. `repeat_ms == 0` is one-shot. |
 | `timer_stop(loop i64, id i64) -> bool` | Cancel a pending timer; false if unknown/already fired. |
 | `timer_count(loop i64) -> i64` | Pending timer count. |
@@ -47,8 +54,10 @@ Module `anio` (source `src/anio.anl`):
 | `ready_count(loop i64) -> i64` | Number of events available from the last `poll`. |
 | `ready_token(loop i64, index u64) -> u64` | Event token: timer id for timer events, user token for I/O. |
 | `ready_events(loop i64, index u64) -> u32` | Bitmask: 1 read, 2 write, 4 error/hangup, 8 timer. |
-| `add_fd(loop i64, fd i64, events u32, token u64) -> bool` | Register a raw fd with mask 1 read / 2 write and a nonzero token. |
-| `remove_fd(loop i64, fd i64) -> bool` | Unregister a raw fd from the loop. |
+| `ready_result/ready_error/ready_op/ready_data(loop, index)` | IOCP completion metadata: result, mapped error, op id and received bytes (0/empty for timers/epoll). |
+| `add_fd(loop i64, fd i64, events u32, token u64) -> bool` | Register a raw fd with mask 1 read / 2 write and a nonzero token (epoll readiness or IOCP association with completion key = fd). |
+| `remove_fd(loop i64, fd i64) -> bool` | Unregister a raw fd from the loop (on IOCP also cancels a pending submission on it). |
+| `submit_recv/send/accept/connect(...) -> i64` | IOCP overlapped submission helpers returning an op id (`recv/send/accept/connect` kinds 1..4); return -1 on epoll and roll back pending state on failure. |
 | `event_read/write/error/timer() -> u32` | Constants 1/2/4/8. |
 | `op_begin(loop, kind u32, token u64, deadline_ms i64) -> i64` | Begin a pending operation with a stable monotonic id (per loop, never reused); `deadline_ms == 0` is no deadline. |
 | `op_finish(loop, op, result i64, err i64) -> bool` | pending -> completed, append one completion record. |
@@ -101,12 +110,21 @@ event), so a single `poll` never needs to allocate.
    compile the tests with `anlangc` (interpreter and native) and check
    one-shot, repeating self-cancel, stop-before-fire, ordering, timeout, and
    the TCP loopback path through `add_fd`/`remove_fd`, connect/accept, and
-   send/recv on raw `anio.tcp` fds, and the non-blocking pipe loopback path on
-   `anio.pipe` handles (`make test`, `make tcp-test`, `make pipe-test`).
+   send/recv on raw `anio.tcp` fds, the non-blocking pipe loopback path on
+   `anio.pipe` handles, and the operation-submitting TCP path in `anio.op_tcp`
+   (`make test`, `make tcp-test`, `make op-test`, `make op-tcp-test`,
+   `make pipe-test`). The IOCP slice is covered by `make iocp-test` on Linux
+   (epoll compatibility + helper fallbacks) and by `tests/anio_iocp_smoke.py
+   --vm` on the Windows 10 guest; see [IOCP.md](IOCP.md).
 2. Standard library integration: provider/conformance tests replacing the
    current `std.async` runtime path; keep the existing fallback semantics green.
 3. Ports: add `std.os` wrappers for io_uring, kqueue and IOCP and implement the
    corresponding backends in `.anl`, keeping the same public module API.
+   The Windows IOCP slice is now implemented in `src/anio.anl` (completion
+   port lifecycle, overlapped submit helpers, `PostQueuedCompletionStatus`
+   wakeup and op-model integration); io_uring/kqueue backends remain future
+   work. Windows native codegen is still unported, so the IOCP evidence is
+   interpreter-only on the VM.
 4. Benchmarks against libuv/Asio using the same matrix as `docs/BENCHMARKS.md`.
 
 ## Performance notes for the AnLang implementation

@@ -1,8 +1,8 @@
 # anio stable API
 
 Status: **stable, pre-1.0** — API version **0.1** plus the additive,
-unreleased operation-model and TCP-operation surface — baseline snapshot
-`ecb4328` — 2026-12-21.
+unreleased operation-model, TCP-operation and Windows IOCP surface — baseline
+snapshot `ecb4328` — 2026-12-21.
 
 This document is the normative statement of the public surface `std.anio` and
 other AnLang callers may depend on. "Stable" means the module ids, exported
@@ -14,8 +14,8 @@ part of this contract.
 
 The current latest released changelog entry is `0.1.0` (2026-12-20, initial
 repository scaffold); the AnLang engine rewrite, the polling API, the
-operation model (ids, completions, cancellation, deadlines) and the TCP
-operation helpers are tracked under `Unreleased` in
+operation model (ids, completions, cancellation, deadlines), the TCP operation
+helpers and the Windows IOCP backend slice are tracked under `Unreleased` in
 [CHANGELOG.md](../CHANGELOG.md). The snapshot vendored into
 AnLangCode is `ecb4328` (`; vendored from Antruly/anio @ ecb4328` in
 `anlang/lib/vendor/anio/anio.anl`); the operation-model and `anio.op_tcp`
@@ -55,9 +55,10 @@ Handle and value conventions:
 
 - **Loop handle**: `i64` returned by `loop_new()`. `0` (and any `<= 0`) is
   invalid. The handle is an AnLang `bytes` handle pointing at an internal
-  160-byte state header; callers treat it as opaque. The field layout in
+  256-byte state header; callers treat it as opaque. The field layout in
   `src/anio.anl` and [ARCHITECTURE.md](ARCHITECTURE.md) is informational and
-  not part of this contract.
+  not part of this contract. `loop_backend(loop)` returns `1` for epoll
+  (Linux), `2` for IOCP (Windows) and `0` for invalid/freed loops.
 - **Timer id**: positive `i64`, allocated per loop starting at 1; `0` means
   failure and is never a valid id. Ids are not reused while a timer is pending
   and remain unique until the loop is freed (the counter skips 0 on wraparound).
@@ -83,24 +84,27 @@ Handle and value conventions:
 - **Event mask**: `u32` bits — `1` read, `2` write, `4` error/hangup, `8`
   timer. `event_read()`/`event_write()`/`event_error()`/`event_timer()` return
   these constants.
-- **Reserved token `0`**: internal wakeup eventfd token. It is never returned
-  in a ready entry, and `add_fd` rejects it.
+- **Reserved token `0`**: internal wakeup token (eventfd on epoll,
+  `PostQueuedCompletionStatus` key 0 on IOCP). It is never returned in a ready
+  entry, and `add_fd` rejects it.
 - **fd ownership (`anio.tcp`)**: sockets are plain `i64` file descriptors
   returned to the caller with no fd embedded in any loop handle. The caller
   owns each fd, registers it with `add_fd`/`remove_fd`, and closes it with
-  `close(fd)`. `loop_free` closes only the loop's own epoll fd and wakeup fd.
-- **Effects**: every loop/timer/op/completion/poll/ready/event-registration
-  function, every `anio.tcp` function and every `anio.op_tcp` submit/data
-  function is declared `(effects io alloc)`, except the pure constant
-  accessors `event_read`, `event_write`, `event_error`, `event_timer`,
-  `err_timeout` and `kind_connect`/`kind_accept`/`kind_recv`/`kind_send`,
-  which are `(effects)`.
+  `close(fd)`. `loop_free` closes only loop-owned backend handles (epoll fd
+  and wakeup eventfd on Linux; IOCP completion port on Windows), never
+  caller-owned fds.
+- **Effects**: every loop/timer/op/completion/poll/ready/event-registration/
+  backend/submission function, every `anio.tcp` function and every
+  `anio.op_tcp` submit/data function is declared `(effects io alloc)`, except
+  the pure constant accessors `event_read`, `event_write`, `event_error`,
+  `event_timer`, `err_timeout` and `kind_connect`/`kind_accept`/`kind_recv`/
+  `kind_send`, which are `(effects)`.
 
 ## 3. Stable function surface
 
 Exported count in the current source (baseline snapshot `ecb4328` plus the
-unreleased op model and TCP-op helpers): **36** functions in module `anio`
-(plus **36** private helpers), **10** functions in module `anio.tcp` and
+unreleased op model, TCP-op helpers and IOCP slice): **46** functions in module
+`anio` (plus **60** private helpers), **10** functions in module `anio.tcp` and
 **9** functions in module `anio.op_tcp` (plus **6** private helpers). Every
 row below is `stable`.
 
@@ -108,19 +112,29 @@ row below is `stable`.
 
 | Signature | Effects | Semantics and failure rules | Stability |
 | --- | --- | --- | --- |
-| `loop_new() -> i64` | `io alloc` | Create a loop (epoll fd, non-blocking wakeup eventfd registered with token 0, timer heap and ready buffers). Returns loop handle, or `0` on any failure after closing partial fds and freeing partial buffers. | stable |
-| `loop_free(loop i64) -> unit` | `io alloc` | Close epoll/wakeup fds, free heap, ready, op-table and completion buffers, and write a tombstone into the 160-byte state header (header stays allocated). No-op on `0`, negative or already-freed loops. | stable |
-| `loop_stop(loop i64) -> unit` | `io alloc` | Set the stop flag and signal the wakeup eventfd (counter +1) so a blocked `poll` returns promptly. No-op on invalid/freed loops. | stable |
+| `loop_new() -> i64` | `io alloc` | Create a loop (epoll fd + wakeup eventfd + timer heap/op/ready buffers on Linux; IOCP completion port with registration/pending/receive buffers on Windows). Selects epoll first and IOCP only when `epoll_create` reports `ENOSYS`. Returns loop handle, or `0` on failure after closing partial resources. | stable |
+| `loop_free(loop i64) -> unit` | `io alloc` | Cancel/drain pending IOCP requests where applicable, close backend resources, free heap/ready/op-table/completion (and IOCP) buffers, and write a tombstone into the 256-byte state header (header stays allocated). No-op on `0`, negative or already-freed loops. | stable |
+| `loop_wake(loop i64) -> unit` | `io alloc` | Wake a blocked `poll` without stopping: eventfd signal +1 on epoll; `PostQueuedCompletionStatus(port, 0, 0, NULL)` key 0 on IOCP. No-op on invalid/freed loops. | stable (additive) |
+| `loop_stop(loop i64) -> unit` | `io alloc` | Set the stop flag and call `loop_wake` so a blocked `poll` returns promptly. No-op on invalid/freed loops. | stable |
 | `loop_stopped(loop i64) -> bool` | `io alloc` | True when the stop flag is set; `false` for invalid/freed loops. | stable |
+| `loop_backend(loop i64) -> u32` | `io alloc` | Backend id: `1` epoll, `2` IOCP, `0` invalid/freed. | stable (additive) |
 | `timer_start(loop i64, delay_ms u64, repeat_ms u64) -> i64` | `io alloc` | Schedule a timer due after `delay_ms` monotonic milliseconds; `repeat_ms == 0` is one-shot, `> 0` repeats every `repeat_ms` after each firing. Returns positive timer id, or `0` on invalid/freed loop, stopped loop, or heap growth failure. | stable |
 | `timer_stop(loop i64, id i64) -> bool` | `io alloc` | Remove a pending timer from the heap. `true` when removed; `false` for invalid/freed loop, non-positive id, unknown id, or a timer already fired/removed. | stable |
 | `timer_count(loop i64) -> i64` | `io alloc` | Number of timers currently pending in the heap; `0` for invalid/freed loops. | stable |
-| `poll(loop i64, timeout_ms i64) -> i64` | `io alloc` | Run one loop iteration: wait up to `timeout_ms` (bounded by the earliest timer or pending operation deadline), fire due timers, expire up to 64 due operations in deterministic `(deadline_ns, op_id)` order, collect I/O readiness, drain the wakeup eventfd, then dispatch ready I/O entries to pending event-driven action ops (op token = epoll token) including `anio.op_tcp` connect/accept/recv/send, leaving the ready entries visible. Returns ready-event count (`>= 0`), `-1` on `epoll_wait` error, and `0` on invalid/freed or stopped loops (clearing ready state). | stable |
+| `poll(loop i64, timeout_ms i64) -> i64` | `io alloc` | Run one loop iteration: wait up to `timeout_ms` (bounded by the earliest timer or pending operation deadline), fire due timers, expire up to 64 due operations in deterministic `(deadline_ns, op_id)` order, collect I/O readiness (epoll readiness or IOCP completions; posted wake packets/token 0 are dropped), drain the wakeup eventfd, then dispatch ready I/O entries to pending event-driven action ops (op token = epoll token) including `anio.op_tcp` connect/accept/recv/send, leaving the ready entries visible. Returns ready-event count (`>= 0`), `-1` on syscall wait error, and `0` on invalid/freed or stopped loops (clearing ready state). | stable |
 | `ready_count(loop i64) -> i64` | `io alloc` | Number of ready entries stored by the last `poll`; `0` for invalid/freed loops. | stable |
 | `ready_token(loop i64, index u64) -> u64` | `io alloc` | Token for ready entry `index` (timer id for timer events, user token for I/O); `0` for invalid/freed loop or out-of-range index. | stable |
 | `ready_events(loop i64, index u64) -> u32` | `io alloc` | Event mask for ready entry `index` (1/2/4/8 bits); `0` for invalid/freed loop or out-of-range index. | stable |
-| `add_fd(loop i64, fd i64, events u32, token u64) -> bool` | `io alloc` | Register raw `fd` in epoll with mask `events` (use 1 read / 2 write) and nonzero `token`. Rejects invalid/freed loop, `fd < 0`, `token == 0` (reserved wakeup token) and `events == 0` with `false`; returns epoll registration result. | stable |
-| `remove_fd(loop i64, fd i64) -> bool` | `io alloc` | Unregister `fd` from epoll. `false` on invalid/freed loop, `fd < 0` or epoll error. | stable |
+| `ready_result(loop i64, index u64) -> i64` | `io alloc` | Completion result for ready entry `index` (bytes for IOCP send/recv, new fd for accept, 0 otherwise); `0` out of range/invalid. | stable (additive) |
+| `ready_error(loop i64, index u64) -> i64` | `io alloc` | Completion error (mapped AnLang errno, 0 success) for ready entry `index`; `0` out of range/invalid. | stable (additive) |
+| `ready_op(loop i64, index u64) -> i64` | `io alloc` | Operation id bound to an IOCP completion ready entry; `0` for timer/epoll/out of range/invalid. | stable (additive) |
+| `ready_data(loop i64, index u64) -> string` | `io alloc` | Received bytes copy for an IOCP recv ready entry, valid until the next `poll` (or retained while deferred state-3 completions exist); empty for other entries/out of range/invalid. | stable (additive) |
+| `add_fd(loop i64, fd i64, events u32, token u64) -> bool` | `io alloc` | Register raw `fd` with mask `events` (use 1 read / 2 write) and nonzero `token`. Epoll installs readiness; IOCP associates the fd with completion key = fd and records token/interest. Rejects invalid/freed loop, `fd < 0`, `token == 0` (reserved wakeup token), `events == 0` and duplicate IOCP registration with `false`; epoll/IOCP associate errors return `false` with errno preserved. | stable |
+| `remove_fd(loop i64, fd i64) -> bool` | `io alloc` | Unregister `fd` from the loop. On IOCP, cancels a pending submission on that fd (stale completion drained later; the kernel handle remains associated but inert). `false` on invalid/freed loop, `fd < 0`, unknown IOCP registration or backend error. | stable |
+| `submit_recv(loop i64, fd i64, max_len u64, token u64, deadline_ms i64) -> i64` | `io alloc` | IOCP: begin kind-1 op and submit `WSARecv` (max_len 1..16 MiB) on a read-registered fd with no other live pending submission; returns op id or `-1` (validation/submission failure rolls back pending state, errno preserved). Returns `-1` on epoll. | stable (additive) |
+| `submit_send(loop i64, fd i64, data string, token u64, deadline_ms i64) -> i64` | `io alloc` | IOCP: begin kind-2 op and submit `WSASend` of non-empty data (copied by runtime) on a write-registered fd without another live submission; result is bytes transferred. Returns op id or `-1`; `-1` on epoll. | stable (additive) |
+| `submit_accept(loop i64, fd i64, token u64, deadline_ms i64) -> i64` | `io alloc` | IOCP: begin kind-3 op and submit `AcceptEx` on a read-registered listening fd; success result is the new AnLang fd (caller registers it with `add_fd` to continue). Returns op id or `-1`; `-1` on epoll. | stable (additive) |
+| `submit_connect(loop i64, fd i64, ip string, port u32, token u64, deadline_ms i64) -> i64` | `io alloc` | IOCP: begin kind-4 op and submit `ConnectEx` from a caller-bound write-registered fd to dotted-quad IPv4 `ip:port`; success result 0, failure emits `event_error`. Returns op id or `-1`; `-1` on epoll. | stable (additive) |
 | `op_begin(loop i64, kind u32, token u64, deadline_ms i64) -> i64` | `io alloc` | Begin a pending operation. `deadline_ms == 0` means no deadline; `> 0` stores `now + deadline_ms * 1_000_000` ns on the monotonic clock; `< 0` or overflow is rejected. Returns positive monotonic per-loop id, or `-1` on invalid/freed/stopped loop, bad deadline, id exhaustion (`2^31 - 1` ops) or table exhaustion (16384 slots). | stable |
 | `op_finish(loop i64, op i64, result i64, err i64) -> bool` | `io alloc` | Transition pending -> completed, store `result`/`err`, and append one completion record. `false` if not pending/known or the 4096-record completion queue is full (state stays pending). | stable |
 | `op_cancel(loop i64, op i64) -> bool` | `io alloc` | Transition pending -> cancelled without appending a completion. `false` if not pending/known (including completed/cancelled/cross-loop/forged/freed-loop ids). | stable |
@@ -244,8 +258,12 @@ See [OP_TCP.md](OP_TCP.md) for full semantics and limits.
   event is produced. It returns `false` for unknown, non-positive, already
   fired/removed ids and invalid/freed loops. A repeating timer may be stopped
   between polls; stopping after a timer fired returns `false`.
-- **`loop_stop` wakeup.** Sets the stop flag and signals the wakeup eventfd.
-  A blocked `poll` wakes and returns `0`, with ready state cleared. Subsequent
+- **`loop_wake` / `loop_stop` wakeup.** `loop_wake` signals the wakeup eventfd
+  (epoll) or posts `PostQueuedCompletionStatus(port, 0, 0, NULL)` (IOCP key 0,
+  token 0) without stopping the loop; a blocked `poll` wakes and returns `0`
+  (after processing due timers/ops) and the wake packet is never reported.
+  `loop_stop` sets the stop flag and calls `loop_wake`; a blocked `poll` wakes
+  and returns `0`, with ready state cleared. Subsequent
   `poll` calls on a stopped but valid loop also return `0` immediately without
   firing timers, expiring operations or draining I/O events; `timer_start`
   returns `0` and `op_begin` returns `-1` on a stopped loop. `loop_free` remains valid and releases the loop and its pending timers.
@@ -311,10 +329,26 @@ See [OP_TCP.md](OP_TCP.md) for full semantics and limits.
   accessor yet. Loop memory for operations is bounded by peak concurrent
   pending ops (slots are reused after finish/cancel) plus the fixed completion
   queue.
+- **IOCP completions and ready metadata.** On Windows, `submit_recv`/`send`/
+  `accept`/`connect` bind an operation to a native overlapped request. `poll`
+  harvests `GetQueuedCompletionStatusEx` batches (up to 64 entries), matches
+  entries by completion key (= fd) and nonzero runtime request token, finishes
+  the bound op (`op_finish` with result/error), and appends a ready entry with
+  `event_read`/`event_write` (or `event_error` on failure), `result`
+  (bytes/new fd/0), `error` (mapped AnLang errno or 0), `op_id` and receive
+  data copy. At most one live pending submission per fd is allowed in this
+  slice; extra submissions return `-1`. Cancel/deadline/remove_fd mark the
+  pending record stale and call `CancelIoEx`, draining the eventual
+  `ECANCELED` completion without appending a completion or ready event.
+  Completions harvested while the 4096-record completion queue is full are
+  deferred in pending state-3 records (preserving harvest order) and `poll`
+  uses a zero wait until delivered; callers must clear completions. A 0-byte
+  recv completion reports EOF with `event_read`, result 0.
 - **Freed/tombstoned loops.** `loop_free` replaces the header's fd/handle
-  fields with tombstones (epoll and wakeup fd = `UINT64_MAX`, heap/ready/op/
-  completion handles = `0`, stopped = `1`, counts = `0`) before closing and
-  freeing resources, while keeping the 160-byte header allocated. Every subsequent
+  fields with tombstones (backend and wakeup handles = `UINT64_MAX` or `0`,
+  heap/ready/op/completion/IOCP handles = `0`, backend tag = `0`, stopped = `1`,
+  counts = `0`) before closing and freeing resources, while keeping the
+  256-byte header allocated. Every subsequent
   operation on that handle is rejected with its failure sentinel (`0`, `-1`,
   `false`, empty ready entry, or no-op for `loop_free`/`loop_stop`); no
   use-after-free occurs. The same rules apply to handle `0` and negative
@@ -350,7 +384,7 @@ See [OP_TCP.md](OP_TCP.md) for full semantics and limits.
 - **No C ABI obligation for AnLang callers.** anio is consumed as `.anl`
   modules; the module ids, function signatures, effect sets and return
   conventions above are the compatibility contract. Internal helpers, private
-  functions, `std.os` call details and the 160-byte loop header layout are
+  functions, `std.os` call details and the 256-byte loop header layout are
   implementation details and may change in any release.
 
 ## 7. What `std.anio` may rely on
@@ -384,15 +418,19 @@ Guarantees the thin adapter may depend on:
 - Timers use monotonic time (`std.time.monotonic_ns`), one-shot and repeating
   semantics, per-poll firing caps and deterministic cancellation via
   `timer_stop`.
-- `loop_stop` wakes a blocked `poll` via the wakeup eventfd and causes `poll`
-  to return `0` promptly.
+- `loop_wake` and `loop_stop` wake a blocked `poll` (eventfd on epoll,
+  `PostQueuedCompletionStatus` key 0 on IOCP) and cause `poll` to return
+  promptly; `loop_backend` reports `1`/`2`.
 - No hidden fd leaks in the loop: `loop_new` closes partial fds/buffers on
-  failure; `loop_free` closes the loop's epoll and wakeup fds and frees its
-  heap, ready, op-table and completion buffers; `listen_v4` closes its fd on
-  failure; `loop_free` never closes caller-owned fds.
-- No hidden allocation on the `poll` hot path once timers fit the existing
-  heap capacity; allocation happens in `loop_new`, when `timer_start` grows the
-  timer heap, and when `op_begin` grows the op table (never in `poll`).
+  failure; `loop_free` closes loop-owned epoll/wakeup fds (or IOCP port),
+  cancels/drains pending IOCP requests best-effort, and frees heap, ready,
+  op-table, completion and IOCP buffers; `listen_v4` closes its fd on failure;
+  `loop_free` never closes caller-owned fds.
+- No hidden allocation on the epoll `poll` hot path once timers fit the
+  existing heap capacity; allocation happens in `loop_new`, when `timer_start`
+  grows the timer heap, and when `op_begin` grows the op table. IOCP `poll`
+  only grows the loop receive-data buffer when a completed recv payload is
+  appended; deferral/ready buffers are preallocated.
 - Single-threaded loop ownership: loop-mutating functions are loop-thread only;
   errno via `last_errno()` is thread-local. `std.anio` must not mutate a loop
   from another thread (`loop_stop`'s wakeup signal is the only intended
@@ -414,10 +452,15 @@ Explicitly **not** guaranteed at the current surface (baseline snapshot
   no retention of arbitrarily old recycled op slots.
 - No thread-safe op submission or cross-thread completion; loop mutation stays
   single-threaded.
-- No UDP, pipes, Unix sockets, async filesystem, DNS, TLS hooks or platform
-  backends beyond Linux epoll yet.
-- No cross-thread loop mutation, thread-safe submission queue or atomic
-  wakeup/post beyond `loop_stop`'s eventfd signal.
+- No UDP, pipes, Unix sockets, async filesystem, DNS, TLS hooks; only the
+  Linux epoll and Windows IOCP (socket overlapped subset, interpreter-verified)
+  backends exist today.
+- IOCP limits in this slice: one in-flight submission per fd, 64
+  registrations/64 pending slots, 256 runtime requests, copied string
+  recv/send buffers, no overlapped file/UDP wrappers, no per-request cancel,
+  no Windows native codegen build; see [IOCP.md](IOCP.md).
+- No cross-thread loop mutation or thread-safe submission queue; cross-thread
+  wakeup is limited to `loop_wake`/`loop_stop` (eventfd or IOCP post key 0).
 - No fd embedded in loop handles or timer ids; TCP fds stay caller-owned.
 - No ordering guarantee among I/O events, or between timers with equal
   deadlines.
@@ -437,6 +480,9 @@ ANLANG_ROOT=/home/zwy/AnLangCode make test      # tests/anio_timer_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make tcp-test  # tests/anio_tcp_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make op-test       # tests/anio_op_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make op-tcp-test   # tests/anio_op_tcp_smoke.py
+ANLANG_ROOT=/home/zwy/AnLangCode make udp-test      # tests/anio_udp_smoke.py
+ANLANG_ROOT=/home/zwy/AnLangCode make pipe-test     # tests/anio_pipe_smoke.py
+ANLANG_ROOT=/home/zwy/AnLangCode make iocp-test     # tests/anio_iocp_smoke.py
 ```
 
 `make test` builds and runs an interpreter and native AnLang program covering
@@ -453,8 +499,20 @@ submissions, readiness/`ready_events` observation, payload/token/result
 verification, `op_data`, deadline timeout with `err_timeout()`, deterministic
 cancel with fd reuse, stale/forged/negative/cross-loop/duplicate rejects and
 completion queue bounds/clear in interpreter and native modes (with an
-AddressSanitizer native pass when `libasan` is available). All targets default
-`ANLANG_ROOT` to `$(HOME)/AnLangCode`.
+AddressSanitizer native pass when `libasan` is available). `make iocp-test`
+exercises the backend/API surface on Linux (epoll compatibility, `loop_wake`,
+ready metadata, submit-helper fallbacks) in interpreter and native modes; the
+same generated program is run on the Windows 10 VM through
+`tests/anio_iocp_smoke.py --vm`, covering IOCP completion-port setup,
+`loop_wake`/`loop_stop` wakeup, timers, `add_fd`/`remove_fd`, `submit_*`
+validation/rollback, overlapped accept/connect/send/recv, `ready_data`,
+deadline expiry, cancellation and completion records. Raw guest output is
+recorded in [evidence/iocp_win10.txt](evidence/iocp_win10.txt). All targets
+default `ANLANG_ROOT` to `$(HOME)/AnLangCode`.
+
+The Windows IOCP slice uses the `std.os` builtins `iocp_post` / `iocp_cancel`
+exported by AnLangCode main (`9f9e3f0`); on non-Windows these compile to
+ENOSYS stubs and are covered by AnLangCode's `tests/iocp_stub_smoke.py`.
 
 A future AnLangCode consumer test, `tests/anio_adapter_smoke.py` invoked by
 `make anio-adapter-test`, should exercise the vendored thin adapter
@@ -491,6 +549,9 @@ Pre-vendor checklist for any standard-library vendor PR:
   stability/versioning).
 - [ROADMAP.md](ROADMAP.md) — phases and AnLang integration plan (step 5
   requires this document before vendoring).
+- [IOCP.md](IOCP.md) — Windows IOCP backend architecture, completion-port
+  lifecycle, overlapped operations, wakeup, socket/file mapping, primitives
+  and VM test evidence.
 - [ARCHITECTURE.md](ARCHITECTURE.md) — internal loop model, state header,
   timer heap and ready buffer layout.
 - [ANLANG.md](ANLANG.md) — AnLang-first implementation boundary and polling

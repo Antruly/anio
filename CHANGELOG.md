@@ -14,9 +14,26 @@ Entries are generated from conventional commit subjects.
   `src/anio.anl`; the C++20 prototype is archived at `cpp-prototype`.
 - Added polling/event-iteration API (`poll`, `ready_count`, `ready_token`,
   `ready_events`) and interpreter+native AnLang smoke tests.
+- Loop state is now a 256-byte header with backend tag dispatch; ready entries
+  keep the 16-byte token/events layout with IOCP completion
+  result/error/op/data metadata in a parallel buffer, and `loop_new` selects
+  epoll on Linux or IOCP when `epoll_create` reports `ENOSYS` (Windows).
 
 ### Added
 
+- Windows IOCP backend slice in `src/anio.anl`: completion port lifecycle,
+  per-fd association/registration (`add_fd`/`remove_fd` completion key = fd),
+  `PostQueuedCompletionStatus` wakeup (`loop_wake`/`loop_stop` key 0),
+  registered overlapped helpers (`submit_recv`/`submit_send`/`submit_accept`/
+  `submit_connect`, kinds 1..4), op-model integration with cancel/deadline
+  stale draining, ready metadata (`ready_result`/`ready_error`/`ready_op`/
+  `ready_data`), `loop_backend`, and `tests/anio_iocp_smoke.py` (epoll
+  compatibility on Linux plus Windows VM run via `--vm`). Requires the
+  AnLangCode `std.os` `iocp_post`/`iocp_cancel` primitives (now on AnLangCode
+  main, `9f9e3f0`).
+- `docs/IOCP.md` documenting IOCP architecture, lifecycle, overlapped
+  operations, wakeup, socket/file mapping, required `std.os` primitives, test
+  matrix and raw Windows 10 VM evidence (`docs/evidence/iocp_win10.txt`).
 - Operation model in `src/anio.anl`: stable monotonic op ids/loop-tagged
   tokens, pending/completed/cancelled states, deterministic cancel and finish,
   per-op deadlines expired by `poll` with `err_timeout()` (110), bounded

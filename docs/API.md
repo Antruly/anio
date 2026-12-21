@@ -11,7 +11,9 @@ based until AnLang gains first-class closures.
 
 ## Types and conventions
 
-- Loop handle: `i64` returned by `loop_new()` (0 invalid).
+- Loop handle: `i64` returned by `loop_new()` (0 invalid). `loop_backend(loop)`
+  reports `1` for Linux epoll, `2` for Windows IOCP and `0` for invalid/freed
+  loops.
 - Timer id: positive `i64`.
 - Operation id (`op_id`): positive `i64` from `op_begin`, monotonic per loop
   and never reused for the loop lifetime. Operation states: 0 free/unknown,
@@ -21,17 +23,23 @@ based until AnLang gains first-class closures.
   indexes return 0.
 - Deadline timeout error code: `err_timeout()` = `110`.
 - Event mask: `u32` bits — 1 read, 2 write, 4 error/hangup, 8 timer.
-- Reserved token 0 is used internally by the wakeup eventfd and is never
-  returned in ready events; `add_fd` rejects it. The op layer allows token 0.
+- Reserved token 0 is used internally by the wakeup path (eventfd on epoll,
+  `PostQueuedCompletionStatus` key 0 on IOCP) and is never returned in ready
+  events; `add_fd` rejects it. The op layer allows token 0.
+- Ready entry metadata: `ready_result`/`ready_error`/`ready_op`/`ready_data`
+  expose completion result, mapped error, bound op id and received bytes for
+  IOCP completions; they are `0`/empty for timers and epoll readiness entries.
 
 ## Functions
 
 | Function | Description |
 | --- | --- |
-| `loop_new() -> i64` | Create a loop (epoll, wakeup eventfd, heap and ready buffers). 0 on failure. |
-| `loop_free(loop i64) -> unit` | Release fds and heap/ready buffers. Safe on 0/freed loop (marks state as tombstone). |
-| `loop_stop(loop i64) -> unit` | Set stop flag and signal the wakeup eventfd. |
+| `loop_new() -> i64` | Create a loop (epoll + wakeup eventfd on Linux, IOCP completion port on Windows; heap/op/ready buffers). 0 on failure. |
+| `loop_free(loop i64) -> unit` | Release backend resources and loop-owned buffers. Safe on 0/freed loop (marks state as tombstone). |
+| `loop_wake(loop i64) -> unit` | Wake a blocked `poll` without stopping the loop (eventfd signal / IOCP `PostQueuedCompletionStatus` key 0). |
+| `loop_stop(loop i64) -> unit` | Set stop flag and wake a blocked `poll` via `loop_wake`. |
 | `loop_stopped(loop i64) -> bool` | Query stop flag. |
+| `loop_backend(loop i64) -> u32` | Backend id: 1 epoll (Linux), 2 IOCP (Windows), 0 invalid/freed. |
 | `timer_start(loop i64, delay_ms u64, repeat_ms u64) -> i64` | Schedule timer; `repeat_ms == 0` is one-shot. Returns id, 0 on failure/stopped. |
 | `timer_stop(loop i64, id i64) -> bool` | Cancel a pending timer. |
 | `timer_count(loop i64) -> i64` | Pending timer count. |
@@ -39,12 +47,30 @@ based until AnLang gains first-class closures.
 | `ready_count(loop i64) -> i64` | Events stored by the last poll. |
 | `ready_token(loop i64, index u64) -> u64` | Event token (timer id for timers, user token for I/O); 0 out of range. |
 | `ready_events(loop i64, index u64) -> u32` | Event mask; 0 out of range. |
-| `add_fd(loop i64, fd i64, events u32, token u64) -> bool` | Register `fd` with mask `events` (1 read, 2 write) and nonzero `token`. Rejects invalid loops, negative fds, zero token (reserved for wakeup) and zero mask. |
+| `ready_result(loop i64, index u64) -> i64` | Completion result (bytes for send/recv, new fd for accept, 0 otherwise); 0 out of range. |
+| `ready_error(loop i64, index u64) -> i64` | Completion error (mapped AnLang errno, 0 success); 0 out of range. |
+| `ready_op(loop i64, index u64) -> i64` | Operation id bound to an IOCP completion ready entry; 0 for timers/epoll/out of range. |
+| `ready_data(loop i64, index u64) -> string` | Received bytes for an IOCP recv ready entry (copy valid until next poll); empty otherwise. |
+| `add_fd(loop i64, fd i64, events u32, token u64) -> bool` | Register `fd` with mask `events` (1 read, 2 write) and nonzero `token`. Epoll registers readiness; IOCP associates the fd with completion key = fd and stores the token/interest. Rejects invalid loops, negative fds, zero token, zero mask and duplicate IOCP registration. |
 | `event_read() -> u32` | 1 |
 | `event_write() -> u32` | 2 |
 | `event_error() -> u32` | 4 |
 | `event_timer() -> u32` | 8 |
-| `remove_fd(loop i64, fd i64) -> bool` | Unregister `fd` from the loop. False on invalid loop/fd or epoll error. |
+| `remove_fd(loop i64, fd i64) -> bool` | Unregister `fd` from the loop. On IOCP, also cancels a pending submission on that fd (leaving the kernel handle associated but inert). False on invalid loop/fd, unknown registration or backend error. |
+
+## IOCP overlapped operations (Windows)
+
+These are additive helpers for the completion-based Windows backend; they
+return `-1` on epoll. Each begins an `op_begin` operation (kinds 1 recv, 2 send,
+3 accept, 4 connect), requires an IOCP-registered fd with the matching interest
+bit and at most one live submission per fd, and rolls back cleanly on failure.
+
+| Function | Description |
+| --- | --- |
+| `submit_recv(loop i64, fd i64, max_len u64, token u64, deadline_ms i64) -> i64` | Submit `WSARecv` (1..16 MiB). Success result is bytes received; data via `ready_data`. |
+| `submit_send(loop i64, fd i64, data string, token u64, deadline_ms i64) -> i64` | Submit `WSASend` of non-empty `data` (runtime copies it); result is bytes transferred. |
+| `submit_accept(loop i64, fd i64, token u64, deadline_ms i64) -> i64` | Submit `AcceptEx`; success result is the new AnLang fd (register it with `add_fd` to continue). |
+| `submit_connect(loop i64, fd i64, ip string, port u32, token u64, deadline_ms i64) -> i64` | Submit `ConnectEx` from a caller-bound socket; success result is 0, failure emits `event_error`. |
 
 ## Operation model
 
@@ -193,8 +219,12 @@ UDP helpers use `socket_dgram`, `set_reuseaddr`, `bind_v4`, `local_port`,
 `connect_v4`, `send`, `recv`, `errno`, and `fd_close`. Pipe helpers use
 `pipe`, `pipe_write`, `read`, `write`, `errno`, `fd_close`,
 `fd_set_nonblock`, and `fd_set_cloexec` (the last two wrap `fcntl`).
-They validate fds and preserve errno; epoll ready events are thread-local in
-the runtime.
+Windows IOCP uses `iocp_create`, `iocp_associate`, `iocp_wait`,
+`iocp_event_key/bytes/status/token`, `iocp_post`, `iocp_cancel`, `iocp_close`,
+`iocp_overlapped_recv/send/accept/connect`, `iocp_event_fd` and
+`iocp_recv_data` (the post/cancel builtins are exported by AnLangCode main).
+They validate fds/handles and preserve errno; epoll ready events are
+thread-local in the runtime. See [IOCP.md](IOCP.md).
 
 ## Planned Phase 1 surface
 

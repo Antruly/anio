@@ -5,25 +5,42 @@
                               epoll_event_token epoll_event_events
                               eventfd_create eventfd_signal
                               eventfd_drain fd_close fd_set_nonblock read_event
+                              iocp_create iocp_associate iocp_wait
+                              iocp_event_key iocp_event_bytes iocp_event_status
+                              iocp_event_token iocp_post iocp_cancel iocp_close
+                              iocp_overlapped_recv iocp_overlapped_send
+                              iocp_overlapped_accept iocp_overlapped_connect
+                              iocp_event_fd iocp_recv_data
                               (accept os_accept)
                               (recv_into os_recv_into)
                               (send_from os_send_from)
                               (socket_error os_socket_error)
                               (errno os_errno)))
-  (import "std/errno.anl" (only eagain ewouldblock eintr))
+  (import "std/errno.anl" (only eagain ewouldblock eintr enosys))
   (import "std/time.anl" (only monotonic_ns))
 
-  ; Loop state is a 160-byte bytes buffer of little-endian u64 fields:
-  ;   0 epfd            8 wake_fd         16 heap_handle    24 heap_count
+  ; Loop state is a 256-byte bytes buffer of little-endian u64 fields:
+  ;   0 backend_handle  8 wake_handle     16 heap_handle    24 heap_count
   ;  32 next_id        40 stopped        48 ready_count    56 timer_ready_count
   ;  64 ready_handle   72 heap_capacity  80 op_handle      88 op_capacity
   ;  96 op_next_seq   104 op_pending    112 comp_handle   120 comp_count
-  ; 128 op_tag        136 op_used       144 reuse_head    152 reserved
+  ; 128 op_tag        136 op_used       144 reuse_head    152 backend_tag
+  ; 160 reg_handle    168 pending_handle 176 recv_handle  184 pending_order
+  ; 192 ready_meta_handle  200..248 reserved (zero)
+  ;
+  ; backend_tag: 1 = epoll + eventfd (Linux), 2 = IOCP (Windows).
+  ; backend_handle: epoll fd for tag 1, AnLang IOCP handle for tag 2.
+  ; wake_handle: eventfd for tag 1, 0 for tag 2 (wake key 0 via iocp_post).
   ;
   ; Heap records are 32 bytes: id, deadline_ns, repeat_ns, reserved.
-  ; Ready entries are 16 bytes: token u64, events u64.
+  ; Ready entries are 16 bytes: token u64, events u64 (main layout).
+  ; IOCP completion metadata is a parallel 40-byte record per ready entry
+  ; (result, error, op_id, data_off, data_len) in ready_meta_handle.
+  ; IOCP registrations are 32 bytes: fd, token, events, active, reserved x2.
+  ; IOCP pending submissions are 96 bytes: fd, op_id, kind, token, state,
+  ; result, error, data_off, data_len, order, reserved x2.
   ; Op records are 128 bytes: state, kind, token, op_id, result, error,
-  ; deadline_ns, reuse link, aux0..aux3 (u64 each), two reserved words.
+  ; deadline_ns, reuse link, aux0..aux3 (u64 each), four reserved words.
   ; Aux fields are used by event-driven op helpers: for action ops (aux3 != 0)
   ; aux0 is the fd, aux1 an owned bytes buffer handle, aux2 an argument/offset
   ; and aux3 the built-in action code (1 connect, 2 accept, 3 recv, 4 send).
@@ -104,6 +121,164 @@
     (doc "stable completion error code for operation deadline expiry (110)")
     (params) (ret i64) (effects)
     (return (const i64 110)))
+
+  ; --- IOCP registration / pending-submission tables (pure AnLang state) ---
+
+  (fn reg_find_fd
+    (private)
+    (params (loop i64) (fd i64)) (ret u64) (effects io alloc)
+    (let regs (cast wrap i64 (call load_field loop (const u64 160))))
+    (let fdu (cast wrap u64 fd))
+    (let i (const u64 0))
+    (let found (const u64 18446744073709551615))
+    (while (and (eq found (const u64 18446744073709551615)) (lt i (const u64 64))) (do
+      (let base (mul i (const u64 32)))
+      (if (and (eq (bytes.load_u64_le regs (add base (const u64 24)) (const u64 0)) (const u64 1))
+               (eq (bytes.load_u64_le regs base (const u64 0)) fdu))
+        (do (set found i))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return found))
+
+  (fn reg_find_free
+    (private)
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (let regs (cast wrap i64 (call load_field loop (const u64 160))))
+    (let i (const u64 0))
+    (let found (const u64 18446744073709551615))
+    (while (and (eq found (const u64 18446744073709551615)) (lt i (const u64 64))) (do
+      (let base (mul i (const u64 32)))
+      (if (eq (bytes.load_u64_le regs (add base (const u64 24)) (const u64 0)) (const u64 0))
+        (do (set found i))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return found))
+
+  (fn pending_base
+    (private)
+    (params (idx u64)) (ret u64) (effects)
+    (return (mul idx (const u64 96))))
+
+  (fn pending_find_fd
+    (private)
+    (params (loop i64) (fd i64)) (ret u64) (effects io alloc)
+    (let pend (cast wrap i64 (call load_field loop (const u64 168))))
+    (let fdu (cast wrap u64 fd))
+    (let i (const u64 0))
+    (let found (const u64 18446744073709551615))
+    (while (and (eq found (const u64 18446744073709551615)) (lt i (const u64 64))) (do
+      (let base (call pending_base i))
+      (if (and (ne (bytes.load_u64_le pend (add base (const u64 32)) (const u64 0)) (const u64 0))
+               (eq (bytes.load_u64_le pend base (const u64 0)) fdu))
+        (do (set found i))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return found))
+
+  (fn pending_find_free
+    (private)
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (let pend (cast wrap i64 (call load_field loop (const u64 168))))
+    (let i (const u64 0))
+    (let found (const u64 18446744073709551615))
+    (while (and (eq found (const u64 18446744073709551615)) (lt i (const u64 64))) (do
+      (let base (call pending_base i))
+      (if (eq (bytes.load_u64_le pend (add base (const u64 32)) (const u64 0)) (const u64 0))
+        (do (set found i))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return found))
+
+  (fn pending_clear
+    (private)
+    (params (loop i64) (idx u64)) (ret unit) (effects io alloc)
+    (let pend (cast wrap i64 (call load_field loop (const u64 168))))
+    (let base (call pending_base idx))
+    (let ok (bytes.store_u64_le pend (add base (const u64 32)) (const u64 0)))
+    (return (const unit)))
+
+  (fn pending_has_state3
+    (private)
+    (params (loop i64)) (ret bool) (effects io alloc)
+    (if (ne (call load_field loop (const u64 152)) (const u64 2))
+      (do (return (const bool false)))
+      (do))
+    (let pend (cast wrap i64 (call load_field loop (const u64 168))))
+    (let i (const u64 0))
+    (let found (const bool false))
+    (while (and (not found) (lt i (const u64 64))) (do
+      (let base (call pending_base i))
+      (if (eq (bytes.load_u64_le pend (add base (const u64 32)) (const u64 0)) (const u64 3))
+        (do (set found (const bool true)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return found))
+
+  (fn pending_cancel_for_op
+    (private)
+    (params (loop i64) (op_u u64)) (ret unit) (effects io alloc)
+    (if (ne (call load_field loop (const u64 152)) (const u64 2))
+      (do (return (const unit)))
+      (do))
+    (let pend (cast wrap i64 (call load_field loop (const u64 168))))
+    (let i (const u64 0))
+    (while (lt i (const u64 64)) (do
+      (let base (call pending_base i))
+      (let st (bytes.load_u64_le pend (add base (const u64 32)) (const u64 0)))
+      (if (and (ne st (const u64 0))
+               (eq (bytes.load_u64_le pend (add base (const u64 8)) (const u64 0)) op_u))
+        (do
+          (if (eq st (const u64 1))
+            (do
+              (let fdu (bytes.load_u64_le pend base (const u64 0)))
+              (let w (bytes.store_u64_le pend (add base (const u64 32)) (const u64 2)))
+              (let cancelled (call iocp_cancel (cast wrap i64 fdu))))
+            (do))
+          (if (eq st (const u64 3))
+            (do
+              (let w2 (bytes.store_u64_le pend (add base (const u64 32)) (const u64 0))))
+            (do)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const unit)))
+
+  (fn pending_drop_op
+    (private)
+    (params (loop i64) (op_u u64)) (ret unit) (effects io alloc)
+    (if (ne (call load_field loop (const u64 152)) (const u64 2))
+      (do (return (const unit)))
+      (do))
+    (let pend (cast wrap i64 (call load_field loop (const u64 168))))
+    (let i (const u64 0))
+    (while (lt i (const u64 64)) (do
+      (let base (call pending_base i))
+      (let st (bytes.load_u64_le pend (add base (const u64 32)) (const u64 0)))
+      (if (and (ne st (const u64 0))
+               (eq (bytes.load_u64_le pend (add base (const u64 8)) (const u64 0)) op_u))
+        (do (let w (bytes.store_u64_le pend (add base (const u64 32)) (const u64 0))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const unit)))
+
+  (fn pending_cancel_all
+    (private)
+    (params (loop i64)) (ret unit) (effects io alloc)
+    (let pend (cast wrap i64 (call load_field loop (const u64 168))))
+    (let i (const u64 0))
+    (while (lt i (const u64 64)) (do
+      (let base (call pending_base i))
+      (let st (bytes.load_u64_le pend (add base (const u64 32)) (const u64 0)))
+      (if (eq st (const u64 1))
+        (do
+          (let fdu (bytes.load_u64_le pend base (const u64 0)))
+          (let w (bytes.store_u64_le pend (add base (const u64 32)) (const u64 2)))
+          (let cancelled (call iocp_cancel (cast wrap i64 fdu))))
+        (do))
+      (if (eq st (const u64 3))
+        (do (let w2 (bytes.store_u64_le pend (add base (const u64 32)) (const u64 0))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const unit)))
 
   (fn heap_get
     (private)
@@ -258,12 +433,46 @@
     (call store_field loop (const u64 24) newc)
     (return (const unit)))
 
+  (fn ready_meta_clear
+    (private)
+    (params (loop i64) (idx u64)) (ret unit) (effects io alloc)
+    (let rmeta (cast wrap i64 (call load_field loop (const u64 192))))
+    (if (le rmeta (const i64 0))
+      (do (return (const unit)))
+      (do))
+    (let base (mul idx (const u64 40)))
+    (let ok1 (bytes.store_u64_le rmeta base (const u64 0)))
+    (let ok2 (bytes.store_u64_le rmeta (add base (const u64 8)) (const u64 0)))
+    (let ok3 (bytes.store_u64_le rmeta (add base (const u64 16)) (const u64 0)))
+    (let ok4 (bytes.store_u64_le rmeta (add base (const u64 24)) (const u64 0)))
+    (let ok5 (bytes.store_u64_le rmeta (add base (const u64 32)) (const u64 0)))
+    (return (const unit)))
+
   (fn ready_set
     (private)
-    (params (ready i64) (idx u64) (token u64) (events u64)) (ret unit) (effects io alloc)
+    (params (loop i64) (ready i64) (idx u64) (token u64) (events u64)) (ret unit) (effects io alloc)
     (let base (mul idx (const u64 16)))
     (let ok1 (bytes.store_u64_le ready base token))
     (let ok2 (bytes.store_u64_le ready (add base (const u64 8)) events))
+    (call ready_meta_clear loop idx)
+    (return (const unit)))
+
+  (fn ready_set_full
+    (private)
+    (params (loop i64) (ready i64) (idx u64) (token u64) (events u64)
+            (result u64) (error u64) (op_id u64) (data_off u64) (data_len u64))
+    (ret unit) (effects io alloc)
+    (call ready_set loop ready idx token events)
+    (let rmeta (cast wrap i64 (call load_field loop (const u64 192))))
+    (if (le rmeta (const i64 0))
+      (do (return (const unit)))
+      (do))
+    (let base (mul idx (const u64 40)))
+    (let ok1 (bytes.store_u64_le rmeta base result))
+    (let ok2 (bytes.store_u64_le rmeta (add base (const u64 8)) error))
+    (let ok3 (bytes.store_u64_le rmeta (add base (const u64 16)) op_id))
+    (let ok4 (bytes.store_u64_le rmeta (add base (const u64 24)) data_off))
+    (let ok5 (bytes.store_u64_le rmeta (add base (const u64 32)) data_len))
     (return (const unit)))
 
   (fn ceil_ms
@@ -281,8 +490,8 @@
     (let c2 (call fd_close wake))
     (return (const unit)))
 
-  (fn loop_new
-    (doc "create a loop with epoll, wakeup eventfd and timer/ready buffers; 0 on failure")
+  (fn loop_new_epoll
+    (private)
     (params) (ret i64) (effects io alloc)
     (let epfd (call epoll_create))
     (if (lt epfd (const i64 0))
@@ -306,7 +515,7 @@
         (call close_pair epfd wake)
         (return (const i64 0)))
       (do))
-    (let state (call alloc_zeroed (const u64 160)))
+    (let state (call alloc_zeroed (const u64 256)))
     (if (le state (const i64 0))
       (do
         (call close_pair epfd wake)
@@ -365,23 +574,166 @@
     (call store_field state (const u64 128) (call loop_tag_of state))
     (call store_field state (const u64 136) (const u64 0))
     (call store_field state (const u64 144) (const u64 0))
+    (call store_field state (const u64 152) (const u64 1))
     (return state))
 
+  (fn loop_new_iocp
+    (private)
+    (params) (ret i64) (effects io alloc)
+    (let iocp (call iocp_create (const u32 0)))
+    (if (lt iocp (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (let state (call alloc_zeroed (const u64 256)))
+    (if (le state (const i64 0))
+      (do
+        (let c0 (call iocp_close iocp))
+        (return (const i64 0)))
+      (do))
+    (let heap (call alloc_zeroed (const u64 2048)))
+    (if (le heap (const i64 0))
+      (do
+        (bytes.free state)
+        (let c1 (call iocp_close iocp))
+        (return (const i64 0)))
+      (do))
+    (let ready (call alloc_zeroed (const u64 2048)))
+    (if (le ready (const i64 0))
+      (do
+        (bytes.free state)
+        (bytes.free heap)
+        (let c2 (call iocp_close iocp))
+        (return (const i64 0)))
+      (do))
+    (let optab (call alloc_zeroed (const u64 8192)))
+    (if (le optab (const i64 0))
+      (do
+        (bytes.free state)
+        (bytes.free heap)
+        (bytes.free ready)
+        (let c3 (call iocp_close iocp))
+        (return (const i64 0)))
+      (do))
+    (let compq (call alloc_zeroed (const u64 163840)))
+    (if (le compq (const i64 0))
+      (do
+        (bytes.free state)
+        (bytes.free heap)
+        (bytes.free ready)
+        (bytes.free optab)
+        (let c4 (call iocp_close iocp))
+        (return (const i64 0)))
+      (do))
+    (let regs (call alloc_zeroed (const u64 2048)))
+    (if (le regs (const i64 0))
+      (do
+        (bytes.free state)
+        (bytes.free heap)
+        (bytes.free ready)
+        (bytes.free optab)
+        (bytes.free compq)
+        (let c5 (call iocp_close iocp))
+        (return (const i64 0)))
+      (do))
+    (let pend (call alloc_zeroed (const u64 6144)))
+    (if (le pend (const i64 0))
+      (do
+        (bytes.free state)
+        (bytes.free heap)
+        (bytes.free ready)
+        (bytes.free optab)
+        (bytes.free compq)
+        (bytes.free regs)
+        (let c6 (call iocp_close iocp))
+        (return (const i64 0)))
+      (do))
+    (let rbuf (call alloc_zeroed (const u64 4096)))
+    (if (le rbuf (const i64 0))
+      (do
+        (bytes.free state)
+        (bytes.free heap)
+        (bytes.free ready)
+        (bytes.free optab)
+        (bytes.free compq)
+        (bytes.free regs)
+        (bytes.free pend)
+        (let c7 (call iocp_close iocp))
+        (return (const i64 0)))
+      (do))
+    (let tr0 (bytes.truncate rbuf (const u64 0)))
+    (let rmeta (call alloc_zeroed (const u64 5120)))
+    (if (le rmeta (const i64 0))
+      (do
+        (bytes.free state)
+        (bytes.free heap)
+        (bytes.free ready)
+        (bytes.free optab)
+        (bytes.free compq)
+        (bytes.free regs)
+        (bytes.free pend)
+        (bytes.free rbuf)
+        (let c8 (call iocp_close iocp))
+        (return (const i64 0)))
+      (do))
+    (call store_field state (const u64 0) (cast wrap u64 iocp))
+    (call store_field state (const u64 8) (const u64 0))
+    (call store_field state (const u64 16) (cast wrap u64 heap))
+    (call store_field state (const u64 24) (const u64 0))
+    (call store_field state (const u64 32) (const u64 1))
+    (call store_field state (const u64 40) (const u64 0))
+    (call store_field state (const u64 48) (const u64 0))
+    (call store_field state (const u64 56) (const u64 0))
+    (call store_field state (const u64 64) (cast wrap u64 ready))
+    (call store_field state (const u64 72) (const u64 64))
+    (call store_field state (const u64 80) (cast wrap u64 optab))
+    (call store_field state (const u64 88) (const u64 64))
+    (call store_field state (const u64 96) (const u64 0))
+    (call store_field state (const u64 104) (const u64 0))
+    (call store_field state (const u64 112) (cast wrap u64 compq))
+    (call store_field state (const u64 120) (const u64 0))
+    (call store_field state (const u64 128) (call loop_tag_of state))
+    (call store_field state (const u64 136) (const u64 0))
+    (call store_field state (const u64 144) (const u64 0))
+    (call store_field state (const u64 152) (const u64 2))
+    (call store_field state (const u64 160) (cast wrap u64 regs))
+    (call store_field state (const u64 168) (cast wrap u64 pend))
+    (call store_field state (const u64 176) (cast wrap u64 rbuf))
+    (call store_field state (const u64 184) (const u64 0))
+    (call store_field state (const u64 192) (cast wrap u64 rmeta))
+    (return state))
+
+  (fn loop_new
+    (doc "create a loop (epoll+eventfd on Linux, IOCP on Windows) with timer/op/ready buffers; 0 on failure")
+    (params) (ret i64) (effects io alloc)
+    (let l (call loop_new_epoll))
+    (if (gt l (const i64 0))
+      (do (return l))
+      (do))
+    (if (eq (call os_errno) (call enosys))
+      (do (return (call loop_new_iocp)))
+      (do))
+    (return (const i64 0)))
+
   (fn loop_free
-    (doc "close fds and release timer/ready buffers; safe on 0 or freed loops")
+    (doc "close backend resources and release timer/op/ready buffers; safe on 0 or freed loops")
     (params (loop i64)) (ret unit) (effects io alloc)
     (if (not (call valid_loop loop))
       (do (return (const unit)))
       (do))
-    (let epfd (cast wrap i64 (call load_field loop (const u64 0))))
+    (let backend (call load_field loop (const u64 152)))
+    (let bh (cast wrap i64 (call load_field loop (const u64 0))))
     (let wake (cast wrap i64 (call load_field loop (const u64 8))))
     (let heap (cast wrap i64 (call load_field loop (const u64 16))))
     (let ready (cast wrap i64 (call load_field loop (const u64 64))))
     (let optab (cast wrap i64 (call load_field loop (const u64 80))))
     (let compq (cast wrap i64 (call load_field loop (const u64 112))))
     (let opused (call load_field loop (const u64 136)))
+    (let regs (cast wrap i64 (call load_field loop (const u64 160))))
+    (let pend (cast wrap i64 (call load_field loop (const u64 168))))
+    (let rbuf (cast wrap i64 (call load_field loop (const u64 176))))
+    (let rmeta (cast wrap i64 (call load_field loop (const u64 192))))
     ; Mark the state header as a freed tombstone before releasing resources.
-    ; Keeping the 160-byte header lets stale handles be rejected without a
+    ; Keeping the 256-byte header lets stale handles be rejected without a
     ; use-after-free; owned buffers are freed normally.
     (call store_field loop (const u64 0) (const u64 18446744073709551615))
     (call store_field loop (const u64 8) (const u64 18446744073709551615))
@@ -401,8 +753,30 @@
     (call store_field loop (const u64 128) (const u64 0))
     (call store_field loop (const u64 136) (const u64 0))
     (call store_field loop (const u64 144) (const u64 0))
-    (let closed1 (call fd_close epfd))
-    (let closed2 (call fd_close wake))
+    (call store_field loop (const u64 152) (const u64 0))
+    (call store_field loop (const u64 160) (const u64 0))
+    (call store_field loop (const u64 168) (const u64 0))
+    (call store_field loop (const u64 176) (const u64 0))
+    (call store_field loop (const u64 184) (const u64 0))
+    (call store_field loop (const u64 192) (const u64 0))
+    (if (eq backend (const u64 2))
+      (do
+        (call pending_cancel_all loop)
+        (let tries (const u64 0))
+        (let more (const bool true))
+        (while (and more (lt tries (const u64 8))) (do
+          (let got (call iocp_wait bh (const i64 0)))
+          (if (gt got (const i64 0))
+            (do (set tries (add tries (const u64 1))))
+            (do (set more (const bool false))))))
+        (let closed_i (call iocp_close bh))
+        (if (gt regs (const i64 0)) (do (bytes.free regs)) (do))
+        (if (gt pend (const i64 0)) (do (bytes.free pend)) (do))
+        (if (gt rbuf (const i64 0)) (do (bytes.free rbuf)) (do))
+        (if (gt rmeta (const i64 0)) (do (bytes.free rmeta)) (do)))
+      (do
+        (let closed1 (call fd_close bh))
+        (let closed2 (call fd_close wake))))
     (bytes.free heap)
     (bytes.free ready)
     (if (gt optab (const i64 0))
@@ -424,6 +798,22 @@
     (if (gt compq (const i64 0)) (do (bytes.free compq)) (do))
     (return (const unit)))
 
+  (fn loop_wake
+    (doc "wake a blocked poll without stopping the loop (eventfd signal on epoll, PostQueuedCompletionStatus key 0 on IOCP)")
+    (params (loop i64)) (ret unit) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const unit)))
+      (do))
+    (let backend (call load_field loop (const u64 152)))
+    (if (eq backend (const u64 2))
+      (do
+        (let iocp (cast wrap i64 (call load_field loop (const u64 0))))
+        (let posted (call iocp_post iocp (const u64 0) (const u64 0))))
+      (do
+        (let wake (cast wrap i64 (call load_field loop (const u64 8))))
+        (let signaled (call eventfd_signal wake (const u64 1)))))
+    (return (const unit)))
+
   (fn loop_stop
     (doc "mark the loop stopped and wake a blocked poll")
     (params (loop i64)) (ret unit) (effects io alloc)
@@ -431,8 +821,7 @@
       (do (return (const unit)))
       (do))
     (call store_field loop (const u64 40) (const u64 1))
-    (let wake (cast wrap i64 (call load_field loop (const u64 8))))
-    (let signaled (call eventfd_signal wake (const u64 1)))
+    (call loop_wake loop)
     (return (const unit)))
 
   (fn loop_stopped
@@ -620,8 +1009,11 @@
         (let fd (cast wrap i64 fdu))
         (if (ge fd (const i64 0))
           (do
-            (let epfd (cast wrap i64 (call load_field loop (const u64 0))))
-            (let removed (call epoll_del epfd fd))
+            (if (eq (call load_field loop (const u64 152)) (const u64 1))
+              (do
+                (let epfd (cast wrap i64 (call load_field loop (const u64 0))))
+                (let removed (call epoll_del epfd fd)))
+              (do))
             (return (const unit)))
           (do)))
       (do))
@@ -739,10 +1131,16 @@
       (if (eq slot (const u64 18446744073709551615))
         (do (set looping (const bool false)))
         (do
+          (let base (mul slot (const u64 128)))
+          (let idu (bytes.load_u64_le op_h (add base (const u64 24)) (const u64 0)))
           (let ok (call op_finish_slot loop slot (const i64 0)
                     (call err_timeout) (const bool false)))
           (if ok
-            (do (set done (add done (const u64 1))))
+            (do
+              (if (eq (call load_field loop (const u64 152)) (const u64 2))
+                (do (call pending_cancel_for_op loop idu))
+                (do))
+              (set done (add done (const u64 1))))
             (do (set looping (const bool false))))))))
     (return done))
 
@@ -841,6 +1239,7 @@
       (do))
     (call op_unregister_fd loop op_h base)
     (call op_free_buf op_h base)
+    (let opu (bytes.load_u64_le op_h (add base (const u64 24)) (const u64 0)))
     (let w1 (bytes.store_u64_le op_h base (const u64 3)))
     (let w2 (bytes.store_u64_le op_h (add base (const u64 32)) (const u64 0)))
     (let w3 (bytes.store_u64_le op_h (add base (const u64 40)) (const u64 0)))
@@ -849,6 +1248,9 @@
       (do (call store_field loop (const u64 104) (sub pc (const u64 1))))
       (do))
     (call op_push_reuse loop slot)
+    (if (eq (call load_field loop (const u64 152)) (const u64 2))
+      (do (call pending_cancel_for_op loop opu))
+      (do))
     (return (and w1 (and w2 w3))))
 
   (fn op_state
@@ -1129,7 +1531,7 @@
               (set tid (call heap_get heap (const u64 0) (const u64 0)))
               (set trep (call heap_get heap (const u64 0) (const u64 16)))
               (call heap_remove_root loop)
-              (call ready_set ready_h tr tid (const u64 8))
+              (call ready_set loop ready_h tr tid (const u64 8))
               (set tr (add tr (const u64 1)))
               (if (gt trep (const u64 0))
                 (do
@@ -1158,7 +1560,7 @@
           (if (lt total (const u64 128))
             (do
               (set evs32 (call epoll_event_events raw_idx))
-              (call ready_set ready_h total tok (cast wrap u64 evs32))
+              (call ready_set loop ready_h total tok (cast wrap u64 evs32))
               (set total (add total (const u64 1))))
             (do))))
       (set raw_idx (add raw_idx (const u64 1)))))
@@ -1339,6 +1741,243 @@
       (set i (add i (const u64 1)))))
     (return total))
 
+  (fn pending_next_state3
+    (private)
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (let pend (cast wrap i64 (call load_field loop (const u64 168))))
+    (let i (const u64 0))
+    (let best (const u64 18446744073709551615))
+    (let best_ord (const u64 0))
+    (while (lt i (const u64 64)) (do
+      (let base (call pending_base i))
+      (if (eq (bytes.load_u64_le pend (add base (const u64 32)) (const u64 0)) (const u64 3))
+        (do
+          (let ord (bytes.load_u64_le pend (add base (const u64 72)) (const u64 0)))
+          (if (or (eq best (const u64 18446744073709551615)) (lt ord best_ord))
+            (do
+              (set best i)
+              (set best_ord ord))
+            (do)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return best))
+
+  (fn drain_pending_harvest
+    (private)
+    (params (loop i64) (start_total u64)) (ret u64) (effects io alloc)
+    (let ready_h (cast wrap i64 (call load_field loop (const u64 64))))
+    (let pend (cast wrap i64 (call load_field loop (const u64 168))))
+    (let total start_total)
+    (let looping (const bool true))
+    (while looping (do
+      (let slot (call pending_next_state3 loop))
+      (if (eq slot (const u64 18446744073709551615))
+        (do
+          (set looping (const bool false)))
+        (do
+          (let base (call pending_base slot))
+          (let opu (bytes.load_u64_le pend (add base (const u64 8)) (const u64 0)))
+          (let kind (bytes.load_u64_le pend (add base (const u64 16)) (const u64 0)))
+          (let token (bytes.load_u64_le pend (add base (const u64 24)) (const u64 0)))
+          (let result (bytes.load_u64_le pend (add base (const u64 40)) (const u64 0)))
+          (let err (bytes.load_u64_le pend (add base (const u64 48)) (const u64 0)))
+          (let doff (bytes.load_u64_le pend (add base (const u64 56)) (const u64 0)))
+          (let dlen (bytes.load_u64_le pend (add base (const u64 64)) (const u64 0)))
+          (let opid (cast wrap i64 opu))
+          (if (le opid (const i64 0))
+            (do
+              (call pending_clear loop slot))
+            (do
+              (if (ne (call op_state loop opid) (const u32 1))
+                (do
+                  (call pending_clear loop slot))
+                (do
+                  (let finished (call op_finish loop opid
+                                  (cast wrap i64 result) (cast wrap i64 err)))
+                  (if finished
+                    (do
+                      (if (lt total (const u64 128))
+                        (do
+                          (let base_ev (select (ne err (const u64 0))
+                                               (const u64 4)
+                                               (select (or (eq kind (const u64 1))
+                                                           (eq kind (const u64 3)))
+                                                       (const u64 1)
+                                                       (const u64 2))))
+                          (call ready_set_full loop ready_h total token base_ev
+                            result err opu doff dlen)
+                          (set total (add total (const u64 1))))
+                        (do))
+                      (call pending_clear loop slot))
+                    (do
+                      (set looping (const bool false))))))))))))
+    (return total))
+
+  (fn iocp_harvest_one
+    (private)
+    (params (loop i64) (raw_idx u64) (start_total u64)) (ret u64) (effects io alloc)
+    (let total start_total)
+    (let ready_h (cast wrap i64 (call load_field loop (const u64 64))))
+    (let pend (cast wrap i64 (call load_field loop (const u64 168))))
+    (let rbuf (cast wrap i64 (call load_field loop (const u64 176))))
+    (let tok (call iocp_event_token raw_idx))
+    (if (eq tok (const u64 0))
+      (do (return total))
+      (do))
+    (let key (call iocp_event_key raw_idx))
+    (let fd (cast wrap i64 key))
+    (let pslot (call pending_find_fd loop fd))
+    (if (eq pslot (const u64 18446744073709551615))
+      (do (return total))
+      (do))
+    (let pb (call pending_base pslot))
+    (let pst (bytes.load_u64_le pend (add pb (const u64 32)) (const u64 0)))
+    (if (eq pst (const u64 2))
+      (do
+        (call pending_clear loop pslot)
+        (return total))
+      (do))
+    (if (ne pst (const u64 1))
+      (do (return total))
+      (do))
+    (let opu (bytes.load_u64_le pend (add pb (const u64 8)) (const u64 0)))
+    (let kind (bytes.load_u64_le pend (add pb (const u64 16)) (const u64 0)))
+    (let token (bytes.load_u64_le pend (add pb (const u64 24)) (const u64 0)))
+    (let status (call iocp_event_status raw_idx))
+    (let byts (call iocp_event_bytes raw_idx))
+    (let result (const u64 0))
+    (let err (const u64 0))
+    (let events (const u64 4))
+    (let doff (const u64 0))
+    (let dlen (const u64 0))
+    (if (ne status (const u64 0))
+      (do
+        (set err status)
+        (set events (const u64 4)))
+      (do
+        (if (eq kind (const u64 1))
+          (do
+            (set events (const u64 1))
+            (set result byts)
+            (if (gt byts (const u64 0))
+              (do
+                (let data (call iocp_recv_data raw_idx))
+                (let dl (str.len data))
+                (if (gt dl (const u64 0))
+                  (do
+                    (set doff (bytes.len rbuf))
+                    (let appended (bytes.append_str rbuf data))
+                    (if appended
+                      (do (set dlen dl))
+                      (do
+                        (set err (const u64 12))
+                        (set events (const u64 4))
+                        (set result (const u64 0))
+                        (set doff (const u64 0))
+                        (set dlen (const u64 0)))))
+                  (do)))
+              (do)))
+          (do))
+        (if (eq kind (const u64 2))
+          (do
+            (set events (const u64 2))
+            (set result byts))
+          (do))
+        (if (eq kind (const u64 3))
+          (do
+            (set events (const u64 1))
+            (let nfd (call iocp_event_fd raw_idx))
+            (if (gt nfd (const i64 0))
+              (do (set result (cast wrap u64 nfd)))
+              (do
+                (set err (const u64 5))
+                (set events (const u64 4))
+                (set result (const u64 0)))))
+          (do))
+        (if (eq kind (const u64 4))
+          (do
+            (set events (const u64 2))
+            (set result (const u64 0)))
+          (do))))
+    (if (eq opu (const u64 0))
+      (do
+        (call pending_clear loop pslot)
+        (return total))
+      (do))
+    (let opid (cast wrap i64 opu))
+    (if (ne (call op_state loop opid) (const u32 1))
+      (do
+        (call pending_clear loop pslot)
+        (return total))
+      (do))
+    (let finished (call op_finish loop opid
+                    (cast wrap i64 result) (cast wrap i64 err)))
+    (if finished
+      (do
+        (if (lt total (const u64 128))
+          (do
+            (call ready_set_full loop ready_h total token events result err opu doff dlen)
+            (set total (add total (const u64 1))))
+          (do))
+        (call pending_clear loop pslot))
+      (do
+        (let seq0 (call load_field loop (const u64 184)))
+        (let seq1 (add seq0 (const u64 1)))
+        (call store_field loop (const u64 184) seq1)
+        (let w1 (bytes.store_u64_le pend (add pb (const u64 32)) (const u64 3)))
+        (let w2 (bytes.store_u64_le pend (add pb (const u64 40)) result))
+        (let w3 (bytes.store_u64_le pend (add pb (const u64 48)) err))
+        (let w4 (bytes.store_u64_le pend (add pb (const u64 56)) doff))
+        (let w5 (bytes.store_u64_le pend (add pb (const u64 64)) dlen))
+        (let w6 (bytes.store_u64_le pend (add pb (const u64 72)) seq1))))
+    (return total))
+
+  (fn collect_iocp
+    (private)
+    (params (loop i64) (raw i64) (base_count u64)) (ret i64) (effects io alloc)
+    (let total base_count)
+    (let raw_n (cast wrap u64 raw))
+    (let raw_idx (const u64 0))
+    (while (lt raw_idx raw_n) (do
+      (set total (call iocp_harvest_one loop raw_idx total))
+      (set raw_idx (add raw_idx (const u64 1)))))
+    (return (cast wrap i64 total)))
+
+  (fn poll_iocp
+    (private)
+    (params (loop i64) (timeout_ms i64)) (ret i64) (effects io alloc)
+    (let iocp (cast wrap i64 (call load_field loop (const u64 0))))
+    (let rbuf (cast wrap i64 (call load_field loop (const u64 176))))
+    (let has3 (call pending_has_state3 loop))
+    (if (not has3)
+      (do (let tr0 (bytes.truncate rbuf (const u64 0))))
+      (do))
+    (let wait_i (call compute_wait loop timeout_ms))
+    (if has3
+      (do (set wait_i (const i64 0)))
+      (do))
+    (let raw (call iocp_wait iocp wait_i))
+    (if (lt raw (const i64 0))
+      (do
+        (call store_field loop (const u64 48) (const u64 0))
+        (call store_field loop (const u64 56) (const u64 0))
+        (return (const i64 -1)))
+      (do))
+    (if (ne (call load_field loop (const u64 40)) (const u64 0))
+      (do
+        (call store_field loop (const u64 48) (const u64 0))
+        (call store_field loop (const u64 56) (const u64 0))
+        (return (const i64 0)))
+      (do))
+    (let now2 (call monotonic_ns))
+    (let tr (call fire_due loop now2))
+    (let expired (call op_expire_due loop now2))
+    (let t1 (call drain_pending_harvest loop tr))
+    (let total (call collect_iocp loop raw t1))
+    (let t2 (call drain_pending_harvest loop (cast wrap u64 total)))
+    (call store_field loop (const u64 48) t2)
+    (return (cast wrap i64 t2)))
+
   (fn poll
     (doc "run one loop iteration; returns ready event count or -1 on syscall error")
     (params (loop i64) (timeout_ms i64)) (ret i64) (effects io alloc)
@@ -1350,6 +1989,10 @@
         (call store_field loop (const u64 48) (const u64 0))
         (call store_field loop (const u64 56) (const u64 0))
         (return (const i64 0)))
+      (do))
+    (let backend (call load_field loop (const u64 152)))
+    (if (eq backend (const u64 2))
+      (do (return (call poll_iocp loop timeout_ms)))
       (do))
     (let wait_i (call compute_wait loop timeout_ms))
     (let epfd (cast wrap i64 (call load_field loop (const u64 0))))
@@ -1383,6 +2026,16 @@
       (do))
     (return (cast wrap i64 (call load_field loop (const u64 48)))))
 
+  (fn ready_entry_base
+    (private)
+    (params (index u64)) (ret u64) (effects)
+    (return (mul index (const u64 16))))
+
+  (fn ready_meta_base
+    (private)
+    (params (index u64)) (ret u64) (effects)
+    (return (mul index (const u64 40))))
+
   (fn ready_token
     (doc "event token for ready entry index, or 0 out of range")
     (params (loop i64) (index u64)) (ret u64) (effects io alloc)
@@ -1394,7 +2047,7 @@
       (do (return (const u64 0)))
       (do))
     (let ready (cast wrap i64 (call load_field loop (const u64 64))))
-    (return (bytes.load_u64_le ready (mul index (const u64 16)) (const u64 0))))
+    (return (bytes.load_u64_le ready (call ready_entry_base index) (const u64 0))))
 
   (fn ready_events
     (doc "event bitmask for ready entry index (1 read, 2 write, 4 error, 8 timer)")
@@ -1407,9 +2060,94 @@
       (do (return (const u32 0)))
       (do))
     (let ready (cast wrap i64 (call load_field loop (const u64 64))))
-    (let base (add (mul index (const u64 16)) (const u64 8)))
+    (let base (add (call ready_entry_base index) (const u64 8)))
     (let bits (bytes.load_u64_le ready base (const u64 0)))
     (return (cast wrap u32 bits)))
+
+  (fn ready_result
+    (doc "completion result for ready entry index (bytes for send/recv, new fd for accept, 0 for connect/timer/epoll); 0 out of range")
+    (params (loop i64) (index u64)) (ret i64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const i64 0)))
+      (do))
+    (let rc (call load_field loop (const u64 48)))
+    (if (ge index rc)
+      (do (return (const i64 0)))
+      (do))
+    (let rmeta (cast wrap i64 (call load_field loop (const u64 192))))
+    (if (le rmeta (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (let base (add (call ready_meta_base index) (const u64 0)))
+    (let v (bytes.load_u64_le rmeta base (const u64 0)))
+    (return (cast wrap i64 v)))
+
+  (fn ready_error
+    (doc "completion error (mapped AnLang errno, 0 on success) for ready entry index; 0 out of range")
+    (params (loop i64) (index u64)) (ret i64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const i64 0)))
+      (do))
+    (let rc (call load_field loop (const u64 48)))
+    (if (ge index rc)
+      (do (return (const i64 0)))
+      (do))
+    (let rmeta (cast wrap i64 (call load_field loop (const u64 192))))
+    (if (le rmeta (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (let base (add (call ready_meta_base index) (const u64 8)))
+    (let v (bytes.load_u64_le rmeta base (const u64 0)))
+    (return (cast wrap i64 v)))
+
+  (fn ready_op
+    (doc "operation id bound to ready entry index (IOCP submit operations), or 0 for timers/epoll/raw; 0 out of range")
+    (params (loop i64) (index u64)) (ret i64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const i64 0)))
+      (do))
+    (let rc (call load_field loop (const u64 48)))
+    (if (ge index rc)
+      (do (return (const i64 0)))
+      (do))
+    (let rmeta (cast wrap i64 (call load_field loop (const u64 192))))
+    (if (le rmeta (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (let base (add (call ready_meta_base index) (const u64 16)))
+    (let v (bytes.load_u64_le rmeta base (const u64 0)))
+    (return (cast wrap i64 v)))
+
+  (fn ready_data
+    (doc "received bytes for ready entry index (empty string for non-recv/zero-byte/out-of-range); valid until next poll")
+    (params (loop i64) (index u64)) (ret string) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return ""))
+      (do))
+    (let rc (call load_field loop (const u64 48)))
+    (if (ge index rc)
+      (do (return ""))
+      (do))
+    (let rmeta (cast wrap i64 (call load_field loop (const u64 192))))
+    (if (le rmeta (const i64 0))
+      (do (return ""))
+      (do))
+    (let base (call ready_meta_base index))
+    (let doff (bytes.load_u64_le rmeta (add base (const u64 24)) (const u64 0)))
+    (let dlen (bytes.load_u64_le rmeta (add base (const u64 32)) (const u64 0)))
+    (let rbuf (cast wrap i64 (call load_field loop (const u64 176))))
+    (if (or (eq dlen (const u64 0)) (le rbuf (const i64 0)))
+      (do (return ""))
+      (do))
+    (return (bytes.slice_to_string rbuf doff dlen)))
+
+  (fn loop_backend
+    (doc "loop backend id: 1 = epoll (Linux), 2 = IOCP (Windows), 0 = invalid/freed loop")
+    (params (loop i64)) (ret u32) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const u32 0)))
+      (do))
+    (return (cast wrap u32 (call load_field loop (const u64 152)))))
 
   (fn add_fd
     (doc "register fd with event mask (1 read, 2 write) and nonzero token; false on failure")
@@ -1426,11 +2164,35 @@
     (if (eq events (const u32 0))
       (do (return (const bool false)))
       (do))
+    (let backend (call load_field loop (const u64 152)))
+    (if (eq backend (const u64 2))
+      (do
+        (if (ne (call reg_find_fd loop fd) (const u64 18446744073709551615))
+          (do (return (const bool false)))
+          (do))
+        (let slot (call reg_find_free loop))
+        (if (eq slot (const u64 18446744073709551615))
+          (do (return (const bool false)))
+          (do))
+        (let iocp (cast wrap i64 (call load_field loop (const u64 0))))
+        (let fdu (cast wrap u64 fd))
+        (let associated (call iocp_associate iocp fd fdu))
+        (if (not associated)
+          (do (return (const bool false)))
+          (do))
+        (let regs (cast wrap i64 (call load_field loop (const u64 160))))
+        (let base (mul slot (const u64 32)))
+        (let w1 (bytes.store_u64_le regs base fdu))
+        (let w2 (bytes.store_u64_le regs (add base (const u64 8)) token))
+        (let w3 (bytes.store_u64_le regs (add base (const u64 16)) (cast wrap u64 events)))
+        (let w4 (bytes.store_u64_le regs (add base (const u64 24)) (const u64 1)))
+        (return (and (and w1 w2) (and w3 w4))))
+      (do))
     (let epfd (cast wrap i64 (call load_field loop (const u64 0))))
     (return (call epoll_add epfd fd events token)))
 
   (fn remove_fd
-    (doc "unregister fd from the loop; false on invalid loop/fd or epoll error")
+    (doc "unregister fd from the loop; false on invalid loop/fd or backend error")
     (params (loop i64) (fd i64)) (ret bool) (effects io alloc)
     (if (not (call valid_loop loop))
       (do (return (const bool false)))
@@ -1438,8 +2200,170 @@
     (if (lt fd (const i64 0))
       (do (return (const bool false)))
       (do))
+    (let backend (call load_field loop (const u64 152)))
+    (if (eq backend (const u64 2))
+      (do
+        (let slot (call reg_find_fd loop fd))
+        (if (eq slot (const u64 18446744073709551615))
+          (do (return (const bool false)))
+          (do))
+        (let regs (cast wrap i64 (call load_field loop (const u64 160))))
+        (let rbase (mul slot (const u64 32)))
+        (let w0 (bytes.store_u64_le regs (add rbase (const u64 24)) (const u64 0)))
+        (let pslot (call pending_find_fd loop fd))
+        (if (ne pslot (const u64 18446744073709551615))
+          (do
+            (let pend (cast wrap i64 (call load_field loop (const u64 168))))
+            (let pbase (call pending_base pslot))
+            (let pst (bytes.load_u64_le pend (add pbase (const u64 32)) (const u64 0)))
+            (let opu (bytes.load_u64_le pend (add pbase (const u64 8)) (const u64 0)))
+            (if (ne opu (const u64 0))
+              (do
+                (let opid (cast wrap i64 opu))
+                (if (eq (call op_state loop opid) (const u32 1))
+                  (do (let cancelled (call op_cancel loop opid)))
+                  (do)))
+              (do))
+            (let pst2 (bytes.load_u64_le pend (add pbase (const u64 32)) (const u64 0)))
+            (if (eq pst2 (const u64 1))
+              (do
+                (let w1 (bytes.store_u64_le pend (add pbase (const u64 32)) (const u64 2)))
+                (let cancelled2 (call iocp_cancel fd)))
+              (do)))
+          (do))
+        (return w0))
+      (do))
     (let epfd (cast wrap i64 (call load_field loop (const u64 0))))
     (return (call epoll_del epfd fd)))
+
+  (fn iocp_begin_submit
+    (private)
+    (params (loop i64) (fd i64) (kind u64) (token u64) (deadline_ms i64))
+    (ret i64) (effects io alloc)
+    (if (ne (call load_field loop (const u64 152)) (const u64 2))
+      (do (return (const i64 -1)))
+      (do))
+    (if (lt fd (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (let rslot (call reg_find_fd loop fd))
+    (if (eq rslot (const u64 18446744073709551615))
+      (do (return (const i64 -1)))
+      (do))
+    (if (ne (call pending_find_fd loop fd) (const u64 18446744073709551615))
+      (do (return (const i64 -1)))
+      (do))
+    (let pslot (call pending_find_free loop))
+    (if (eq pslot (const u64 18446744073709551615))
+      (do (return (const i64 -1)))
+      (do))
+    (let opid (call op_begin loop (cast wrap u32 kind) token deadline_ms))
+    (if (le opid (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (let pend (cast wrap i64 (call load_field loop (const u64 168))))
+    (let pbase (call pending_base pslot))
+    (let w0 (bytes.store_u64_le pend pbase (cast wrap u64 fd)))
+    (let w1 (bytes.store_u64_le pend (add pbase (const u64 8)) (cast wrap u64 opid)))
+    (let w2 (bytes.store_u64_le pend (add pbase (const u64 16)) kind))
+    (let w3 (bytes.store_u64_le pend (add pbase (const u64 24)) token))
+    (let w4 (bytes.store_u64_le pend (add pbase (const u64 32)) (const u64 1)))
+    (let w5 (bytes.store_u64_le pend (add pbase (const u64 40)) (const u64 0)))
+    (let w6 (bytes.store_u64_le pend (add pbase (const u64 48)) (const u64 0)))
+    (let w7 (bytes.store_u64_le pend (add pbase (const u64 56)) (const u64 0)))
+    (let w8 (bytes.store_u64_le pend (add pbase (const u64 64)) (const u64 0)))
+    (let w9 (bytes.store_u64_le pend (add pbase (const u64 72)) (const u64 0)))
+    (return opid))
+
+  (fn iocp_submit_fail
+    (private)
+    (params (loop i64) (opid i64)) (ret i64) (effects io alloc)
+    (let opu (cast wrap u64 opid))
+    (call pending_drop_op loop opu)
+    (let cancelled (call op_cancel loop opid))
+    (return (const i64 -1)))
+
+  (fn iocp_reg_events
+    (private)
+    (params (loop i64) (fd i64)) (ret u64) (effects io alloc)
+    (if (ne (call load_field loop (const u64 152)) (const u64 2))
+      (do (return (const u64 0)))
+      (do))
+    (let rslot (call reg_find_fd loop fd))
+    (if (eq rslot (const u64 18446744073709551615))
+      (do (return (const u64 0)))
+      (do))
+    (let regs (cast wrap i64 (call load_field loop (const u64 160))))
+    (let base (mul rslot (const u64 32)))
+    (return (bytes.load_u64_le regs (add base (const u64 16)) (const u64 0))))
+
+  (fn submit_recv
+    (doc "submit an overlapped recv on a registered fd; returns op id or -1 (IOCP backend only; requires read registration; max_len 1..16 MiB)")
+    (params (loop i64) (fd i64) (max_len u64) (token u64) (deadline_ms i64)) (ret i64) (effects io alloc)
+    (if (eq (band (call iocp_reg_events loop fd) (const u64 1)) (const u64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (let opid (call iocp_begin_submit loop fd (const u64 1) token deadline_ms))
+    (if (le opid (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (let iocp (cast wrap i64 (call load_field loop (const u64 0))))
+    (let ok (call iocp_overlapped_recv iocp fd max_len))
+    (if (not ok)
+      (do (return (call iocp_submit_fail loop opid)))
+      (do))
+    (return opid))
+
+  (fn submit_send
+    (doc "submit an overlapped send of data on a registered fd; returns op id or -1 (IOCP backend only; requires write registration; empty data rejected)")
+    (params (loop i64) (fd i64) (data string) (token u64) (deadline_ms i64)) (ret i64) (effects io alloc)
+    (if (eq (band (call iocp_reg_events loop fd) (const u64 2)) (const u64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (let opid (call iocp_begin_submit loop fd (const u64 2) token deadline_ms))
+    (if (le opid (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (let iocp (cast wrap i64 (call load_field loop (const u64 0))))
+    (let ok (call iocp_overlapped_send iocp fd data))
+    (if (not ok)
+      (do (return (call iocp_submit_fail loop opid)))
+      (do))
+    (return opid))
+
+  (fn submit_accept
+    (doc "submit AcceptEx on a registered listening fd; returns op id (result is new AnLang fd on success) or -1 (IOCP backend only; requires read registration)")
+    (params (loop i64) (fd i64) (token u64) (deadline_ms i64)) (ret i64) (effects io alloc)
+    (if (eq (band (call iocp_reg_events loop fd) (const u64 1)) (const u64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (let opid (call iocp_begin_submit loop fd (const u64 3) token deadline_ms))
+    (if (le opid (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (let iocp (cast wrap i64 (call load_field loop (const u64 0))))
+    (let ok (call iocp_overlapped_accept iocp fd))
+    (if (not ok)
+      (do (return (call iocp_submit_fail loop opid)))
+      (do))
+    (return opid))
+
+  (fn submit_connect
+    (doc "submit ConnectEx from a bound registered fd to IPv4 ip:port; returns op id or -1 (IOCP backend only; requires write registration)")
+    (params (loop i64) (fd i64) (ip string) (port u32) (token u64) (deadline_ms i64)) (ret i64) (effects io alloc)
+    (if (eq (band (call iocp_reg_events loop fd) (const u64 2)) (const u64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (let opid (call iocp_begin_submit loop fd (const u64 4) token deadline_ms))
+    (if (le opid (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (let iocp (cast wrap i64 (call load_field loop (const u64 0))))
+    (let ok (call iocp_overlapped_connect iocp fd ip port))
+    (if (not ok)
+      (do (return (call iocp_submit_fail loop opid)))
+      (do))
+    (return opid))
 
   (fn event_read
     (doc "readable event bit")
