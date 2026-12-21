@@ -1130,7 +1130,7 @@ def validate_evidence():
             fail(f"invalid benchmark JSON {jp}: {exc}")
         if (p.get("schema") in (1, 2)
                 and p.get("mode") in ("full", "matrix")
-                and p.get("gate")):
+                and p.get("gate") and "deps" in p):
             payload = p
             used = jp
             break

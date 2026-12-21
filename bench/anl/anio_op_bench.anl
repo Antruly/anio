@@ -1,0 +1,304 @@
+(anl 1
+  (module anio_op_bench)
+
+  (import "../../src/anio.anl"
+    (only loop_new loop_free loop_backend loop_fallback_error
+          op_begin op_finish op_state op_result op_error
+          completion_count completion_op completion_token completion_kind
+          completion_result completion_error clear_completions poll))
+  (import "std/args.anl" (only (count args_count) (get args_get)))
+  (import "std/time.anl" (only monotonic_ns))
+  (import "std/string.anl" (only (equals str_eq) parse_u64_or println_string))
+  (import "std/io.anl" (only eprintln_string))
+
+  ; Operation-model lifecycle benchmark for the pure AnLang anio loop.
+  ; Each operation is begun, finished, checked for state/result/error and
+  ; drained through the bounded completion queue in batches (verifying
+  ; completion fields and clearing the queue), with one poll(0) per batch to
+  ; exercise the selected backend. Works identically on epoll and io_uring
+  ; backends and records backend/fallback_errno in its result line.
+  ; Usage: --ops N [--batch B]
+  ; Output: BENCH_RESULT ops=.. completed=.. elapsed_ns=.. p50_ns=.. p99_ns=..
+  ;         max_ns=.. backend=.. fallback_errno=..
+
+  (fn fail_msg
+    (params (msg string)) (ret unit) (effects io abort)
+    (call eprintln_string msg)
+    (abort))
+
+  (fn arg_u64
+    (params (name string) (fallback u64)) (ret u64) (effects io alloc abort)
+    (let c (call args_count))
+    (let i (const u64 0))
+    (let out fallback)
+    (let done (const bool false))
+    (let cur "")
+    (while (and (not done) (lt i c)) (do
+      (set cur (call args_get i))
+      (if (call str_eq cur name)
+        (do
+          (set done (const bool true))
+          (if (lt (add i (const u64 1)) c)
+            (do
+              (set out (call parse_u64_or
+                             (call args_get (add i (const u64 1)))
+                             fallback)))
+            (do (set out fallback))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return out))
+
+  (fn qs_get
+    (params (buf i64) (i u64)) (ret u64) (effects alloc)
+    (return (bytes.load_u64_le buf (mul i (const u64 8)) (const u64 0))))
+
+  (fn qs_set
+    (params (buf i64) (i u64) (v u64)) (ret unit) (effects alloc)
+    (let ok (bytes.store_u64_le buf (mul i (const u64 8)) v))
+    (return (const unit)))
+
+  (fn qs_swap
+    (params (buf i64) (a u64) (b u64)) (ret unit) (effects alloc)
+    (if (eq a b) (do (return (const unit))) (do))
+    (let va (call qs_get buf a))
+    (let vb (call qs_get buf b))
+    (call qs_set buf a vb)
+    (call qs_set buf b va)
+    (return (const unit)))
+
+  (fn select_k
+    (params (buf i64) (n u64) (k u64)) (ret u64) (effects alloc)
+    (if (eq n (const u64 0)) (do (return (const u64 0))) (do))
+    (let lo (const u64 0))
+    (let hi (sub n (const u64 1)))
+    (let done (const bool false))
+    (let res (const u64 0))
+    (let mid (const u64 0))
+    (let pivot (const u64 0))
+    (let lt (const u64 0))
+    (let i (const u64 0))
+    (let gt (const u64 0))
+    (let v (const u64 0))
+    (while (not done) (do
+      (if (ge lo hi)
+        (do
+          (set res (call qs_get buf lo))
+          (set done (const bool true)))
+        (do
+          (set mid (add lo (shr (sub hi lo) (const u64 1))))
+          (set pivot (call qs_get buf mid))
+          (set lt lo)
+          (set i lo)
+          (set gt hi)
+          (while (le i gt) (do
+            (set v (call qs_get buf i))
+            (if (lt v pivot)
+              (do
+                (call qs_swap buf lt i)
+                (set lt (add lt (const u64 1)))
+                (set i (add i (const u64 1))))
+              (do
+                (if (gt v pivot)
+                  (do
+                    (call qs_swap buf i gt)
+                    (set gt (sub gt (const u64 1))))
+                  (do
+                    (set i (add i (const u64 1)))))))))
+          (if (lt k lt)
+            (do
+              (set hi (sub lt (const u64 1))))
+            (do
+              (if (gt k gt)
+                (do
+                  (set lo (add gt (const u64 1))))
+                (do
+                  (set res pivot)
+                  (set done (const bool true))))))))))
+    (return res))
+
+  (fn percentile_of
+    (params (buf i64) (n u64) (pct u64)) (ret u64) (effects alloc)
+    (if (eq n (const u64 0)) (do (return (const u64 0))) (do))
+    (let rank0 (div (add (mul n pct) (const u64 99)) (const u64 100)))
+    (let rank (match rank0 (ok v) v (err) (const u64 1)))
+    (if (lt rank (const u64 1)) (do (set rank (const u64 1))) (do))
+    (if (gt rank n) (do (set rank n)) (do))
+    (return (call select_k buf n (sub rank (const u64 1)))))
+
+  (fn scan_max
+    (params (buf i64) (n u64)) (ret u64) (effects alloc)
+    (let i (const u64 0))
+    (let m (const u64 0))
+    (let v (const u64 0))
+    (while (lt i n) (do
+      (set v (call qs_get buf i))
+      (if (gt v m) (do (set m v)) (do))
+      (set i (add i (const u64 1)))))
+    (return m))
+
+  (fn do_op
+    (params (loop i64) (kind u32) (result_val i64) (token u64)
+            (lat_buf i64) (idx u64)) (ret bool) (effects io alloc)
+    (let t0 (call monotonic_ns))
+    (let op (call op_begin loop kind token (const i64 0)))
+    (if (le op (const i64 0))
+      (do (return (const bool false)))
+      (do))
+    (if (not (call op_finish loop op result_val (const i64 0)))
+      (do (return (const bool false)))
+      (do))
+    (let t1 (call monotonic_ns))
+    (if (or (ne (call op_state loop op) (const u32 2))
+            (or (ne (call op_result loop op) result_val)
+                (ne (call op_error loop op) (const i64 0))))
+      (do (return (const bool false)))
+      (do))
+    (let lat (select (gt t1 t0) (sub t1 t0) (const u64 0)))
+    (if (not (bytes.store_u64_le lat_buf (mul idx (const u64 8)) lat))
+      (do (return (const bool false)))
+      (do))
+    (return (const bool true)))
+
+  (fn verify_batch
+    (params (loop i64) (batch_start u64) (count u64) (kind u32)
+            (result_val i64)) (ret bool) (effects io alloc)
+    (let j (const u64 0))
+    (let ok (const bool true))
+    (while (and ok (lt j count)) (do
+      (if (or (le (call completion_op loop j) (const i64 0))
+              (or (ne (call completion_token loop j)
+                      (add (add batch_start j) (const u64 1)))
+                  (or (ne (call completion_kind loop j) kind)
+                      (or (ne (call completion_result loop j) result_val)
+                          (ne (call completion_error loop j) (const i64 0))))))
+        (do (set ok (const bool false)))
+        (do))
+      (set j (add j (const u64 1)))))
+    (if (not ok)
+      (do (return (const bool false)))
+      (do))
+    (if (ne (call clear_completions loop) count)
+      (do (return (const bool false)))
+      (do))
+    (return (const bool true)))
+
+  (fn build_line
+    (params (ops u64) (completed u64) (elapsed_ns u64)
+            (p50 u64) (p99 u64) (max_ns u64) (backend u32)
+            (fallback_errno u64))
+    (ret string) (effects io alloc)
+    (let line "BENCH_RESULT ops=")
+    (set line (str.concat line (str.from_u64 ops)))
+    (set line (str.concat line " completed="))
+    (set line (str.concat line (str.from_u64 completed)))
+    (set line (str.concat line " elapsed_ns="))
+    (set line (str.concat line (str.from_u64 elapsed_ns)))
+    (set line (str.concat line " p50_ns="))
+    (set line (str.concat line (str.from_u64 p50)))
+    (set line (str.concat line " p99_ns="))
+    (set line (str.concat line (str.from_u64 p99)))
+    (set line (str.concat line " max_ns="))
+    (set line (str.concat line (str.from_u64 max_ns)))
+    (set line (str.concat line " backend="))
+    (set line (str.concat line (str.from_u64 (cast wrap u64 backend))))
+    (set line (str.concat line " fallback_errno="))
+    (set line (str.concat line (str.from_u64 fallback_errno)))
+    (return line))
+
+  (fn main
+    (params) (ret u32) (effects io alloc abort)
+    (let ops (call arg_u64 "--ops" (const u64 100000)))
+    (let batch (call arg_u64 "--batch" (const u64 2048)))
+    (if (eq ops (const u64 0))
+      (do
+        (call fail_msg "anio_op_bench: --ops must be > 0")
+        (return (const u32 1)))
+      (do))
+    (if (or (eq batch (const u64 0)) (gt batch (const u64 4096)))
+      (do
+        (call fail_msg "anio_op_bench: --batch must be in 1..4096")
+        (return (const u32 1)))
+      (do))
+    (let loop (call loop_new))
+    (if (le loop (const i64 0))
+      (do
+        (call fail_msg "anio_op_bench: loop_new failed")
+        (return (const u32 1)))
+      (do))
+    (let total_bytes (mul ops (const u64 8)))
+    (let latencies (bytes.new total_bytes))
+    (if (le latencies (const i64 0))
+      (do
+        (call fail_msg "anio_op_bench: buffer allocation failed")
+        (return (const u32 1)))
+      (do))
+    (if (not (bytes.set_len latencies total_bytes))
+      (do
+        (call fail_msg "anio_op_bench: buffer set_len failed")
+        (return (const u32 1)))
+      (do))
+
+    (let kind (const u32 4000))
+    (let result_val (const i64 42))
+    (let start_ns (call monotonic_ns))
+    (let done (const u64 0))
+    (let batch_start (const u64 0))
+    (let batch_count (const u64 0))
+    (let j (const u64 0))
+    (let ok (const bool true))
+    (let poll_rc (const i64 0))
+    (let ccount (const u64 0))
+    (while (and ok (lt done ops)) (do
+      (set batch_start done)
+      (set batch_count (select (gt (sub ops done) batch) batch (sub ops done)))
+      (set j (const u64 0))
+      (while (and ok (lt j batch_count)) (do
+        (if (call do_op loop kind result_val
+                   (add (add done j) (const u64 1))
+                   latencies (add done j))
+          (do)
+          (do (set ok (const bool false))))
+        (set j (add j (const u64 1)))))
+      (if ok
+        (do
+          (set done (add done batch_count))
+          (set poll_rc (call poll loop (const i64 0)))
+          (set ccount (call completion_count loop))
+          (if (not (and (ge poll_rc (const i64 0))
+                        (eq ccount batch_count)))
+            (do (set ok (const bool false)))
+            (do))
+          (if ok
+            (do
+              (if (not (call verify_batch loop batch_start batch_count
+                                 kind result_val))
+                (do (set ok (const bool false)))
+                (do)))
+            (do)))
+        (do))))
+    (let end_ns (call monotonic_ns))
+    (if (not ok)
+      (do
+        (call fail_msg "anio_op_bench: op lifecycle verification failed")
+        (call loop_free loop)
+        (bytes.free latencies)
+        (return (const u32 1)))
+      (do))
+    (if (or (ne done ops) (ne (call completion_count loop) (const u64 0)))
+      (do
+        (call fail_msg "anio_op_bench: incomplete run")
+        (call loop_free loop)
+        (bytes.free latencies)
+        (return (const u32 1)))
+      (do))
+    (let elapsed_ns (sub end_ns start_ns))
+    (let p50 (call percentile_of latencies ops (const u64 50)))
+    (let p99 (call percentile_of latencies ops (const u64 99)))
+    (let max_lat (call scan_max latencies ops))
+    (let line (call build_line ops done elapsed_ns p50 p99 max_lat
+                  (call loop_backend loop)
+                  (cast wrap u64 (call loop_fallback_error loop))))
+    (call println_string line)
+    (bytes.free latencies)
+    (call loop_free loop)
+    (return (const u32 0))))

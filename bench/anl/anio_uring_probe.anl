@@ -1,0 +1,20 @@
+(anl 1
+  (module anio_uring_probe)
+
+  (import "../../src/anio.anl"
+    (only io_uring_probe io_uring_probe_raw))
+  (import "std/string.anl" (only println_string))
+
+  ; Availability probe used by the Linux io_uring benchmark harness.
+  ; Prints one machine-readable line; 0 means available, positive values are
+  ; OS errno values (ENOSYS 38 when ANIO_IO_URING_DISABLE=1).
+
+  (fn main (params) (ret u32) (effects io alloc)
+    (let p (call io_uring_probe))
+    (let r (call io_uring_probe_raw))
+    (let line "URING_PROBE probe=")
+    (set line (str.concat line (str.from_u64 (cast wrap u64 p))))
+    (set line (str.concat line " raw="))
+    (set line (str.concat line (str.from_u64 (cast wrap u64 r))))
+    (call println_string line)
+    (return (const u32 0))))

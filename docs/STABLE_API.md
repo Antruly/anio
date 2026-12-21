@@ -896,6 +896,7 @@ ANLANG_ROOT=/home/zwy/AnLangCode make iocp-test     # tests/anio_iocp_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make mem-test      # tests/anio_mem_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make uring-test    # tests/anio_uring_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make bench-matrix-test # tests/anio_bench_matrix_smoke.py
+ANLANG_ROOT=/home/zwy/AnLangCode make uring-bench-test # tests/anio_uring_bench_smoke.py
 ```
 
 `make test` builds and runs an interpreter and native AnLang program covering
@@ -965,6 +966,18 @@ measurement and honest reporting; the committed 2026-12-22 result is a Phase 1
 gate FAIL on the 1k concurrent DNS burst (all timer/cancellation/TCP/UDP/RSS
 cells pass in that run) and Phase 2 NOT_MET, so no parity or +30-50% claim is
 made. The same IOCP program is run on the Windows 10 VM through
+the host kernel/qemu rejects io_uring. `make uring-bench-test` runs
+`tests/anio_uring_bench_smoke.py`: it invokes the pure-AnLang benchmark
+harness (`bench/run_uring.sh`) in quick mode on both epoll and io_uring
+backends and asserts schema-1 JSON under the `linux-` results prefix with
+timer/TCP/op rows, p50/p99/RSS metrics and raw runs in interpreter and native
+modes (timer/op correctness counts and reported backend ids); it also asserts
+that a threshold gate failure exits non-zero and prints measured values, and
+that `ANIO_IO_URING_DISABLE=1` records io_uring rows as `skip` with explicit
+`SKIP`/`fallback=epoll` markers without fabricating metrics. The full
+io_uring/epoll benchmark artifacts and gate/Phase 2 outcome are documented in
+[BENCHMARKS.md](BENCHMARKS.md) (`bench/run_uring.sh --full --reps 5` ->
+`bench/results/linux-*.json`); no public API surface changes. The same IOCP program is run on the Windows 10 VM through
 `tests/anio_iocp_smoke.py --vm`, covering IOCP completion-port setup,
 `loop_wake`/`loop_stop` wakeup, timers, `add_fd`/`remove_fd`, `submit_*`
 validation/rollback, overlapped accept/connect/send/recv, `ready_data`,
@@ -995,9 +1008,9 @@ Pre-vendor checklist for any standard-library vendor PR:
    in AnLangCode, headers updated to `; vendored from Antruly/anio @ <sha>`,
    and the diff verified idempotent.
 5. `make test`, `make tcp-test`, `make op-test`, `make op-tcp-test`,
-   `make dns-test`, `make net-advanced-test`, `make tls-transport-test` and
-   `make uring-test` green here, and the AnLangCode adapter conformance test
-   green after vendoring; both changelogs updated.
+   `make dns-test`, `make net-advanced-test`, `make tls-transport-test`,
+   `make uring-test` and `make uring-bench-test` green here, and the AnLangCode
+   adapter conformance test green after vendoring; both changelogs updated.
 
 ## 9. References
 

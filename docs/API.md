@@ -29,6 +29,14 @@ machine; its 2026-12-22 result records **Phase 1 gate FAIL** (only the 1k
 concurrent DNS burst cell fails; all timer, cancellation, TCP, UDP and RSS
 cells pass in that run) and **Phase 2 NOT_MET**, with unimplemented workloads
 labeled unverified. No public API changed for this benchmark slice.
+kqueue remains unverified (no backend in this tree). `make evidence-test` checks those artifacts.
+The Linux io_uring vs epoll benchmark harness lives in `bench/run_uring.sh`
+(`bench/uring_runner.py`, pure-AnLang drivers under `bench/anl/`); it writes
+`bench/results/linux-<date>-<tag>.json` and `make uring-bench-test` checks its
+positive JSON, threshold-gate failure, and `ANIO_IO_URING_DISABLE` skip/fallback
+behavior. Benchmark drivers report `backend` and `fallback_errno` from
+`loop_backend`/`loop_fallback_error` so fallback is never reported as
+io_uring.
 
 ## Types and conventions
 
@@ -532,6 +540,14 @@ timeout trackers); SQ/request-table exhaustion reports `errno = EAGAIN`.
 `ANIO_IO_URING_DISABLE=1` forces raw probe to `ENOSYS` for fallback testing,
 and a kernel/qemu rejecting setup/enter/register or mapping records the
 positive errno in `loop_fallback_error` when falling back to epoll.
+Benchmark/verification harness (not public API): `bench/run_uring.sh` runs the
+timer, loopback TCP and op-lifecycle drivers with `ANIO_BACKEND=epoll` vs
+`io_uring`, writes `bench/results/linux-*.json`, evaluates the io_uring/epoll
+regression gate and the Phase 2 +30-50% target, and marks unavailable/fallback
+io_uring rows as `skip` with explicit `SKIP`/`fallback=epoll` markers when the
+probe fails (including `ANIO_IO_URING_DISABLE=1`). See
+[BENCHMARKS.md](BENCHMARKS.md) for measured results (currently Phase 2 target
+NOT MET and TCP regression gate FAIL, published as measured).
 
 ## `std.os` primitives used (AnLangCode)
 

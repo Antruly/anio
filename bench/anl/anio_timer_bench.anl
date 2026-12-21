@@ -2,7 +2,8 @@
   (module anio_timer_bench)
 
   (import "../../src/anio.anl"
-    (only loop_new loop_free timer_start timer_stop timer_count
+    (only loop_new loop_free loop_backend loop_fallback_error
+          timer_start timer_stop timer_count
           poll ready_count ready_token ready_events event_timer))
   (import "std/args.anl" (only (count args_count) (get args_get)))
   (import "std/time.anl" (only monotonic_ns))
@@ -121,7 +122,8 @@
 
   (fn build_line
     (params (fired u64) (timers u64) (elapsed_ns u64) (schedule_ns u64)
-            (p50 u64) (p99 u64) (max_ns u64))
+            (p50 u64) (p99 u64) (max_ns u64) (backend u32)
+            (fallback_errno u64))
     (ret string) (effects io alloc)
     (let line "BENCH_RESULT fired=")
     (set line (str.concat line (str.from_u64 fired)))
@@ -137,6 +139,10 @@
     (set line (str.concat line (str.from_u64 p99)))
     (set line (str.concat line " max_ns="))
     (set line (str.concat line (str.from_u64 max_ns)))
+    (set line (str.concat line " backend="))
+    (set line (str.concat line (str.from_u64 (cast wrap u64 backend))))
+    (set line (str.concat line " fallback_errno="))
+    (set line (str.concat line (str.from_u64 fallback_errno)))
     (return line))
 
   (fn main
@@ -262,7 +268,8 @@
     (let p50 (call percentile_of latencies sample_count (const u64 50)))
     (let p99 (call percentile_of latencies sample_count (const u64 99)))
     (let line (call build_line fired timers elapsed_ns schedule_ns
-                  p50 p99 max_lat))
+                  p50 p99 max_lat (call loop_backend loop)
+                  (cast wrap u64 (call loop_fallback_error loop))))
     (call println_string line)
 
     (bytes.free deadlines)

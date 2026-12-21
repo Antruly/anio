@@ -453,6 +453,16 @@ loop/timer/fd/op scenarios, raw setup/enter/register probe,
 read/write/accept/connect/poll/close/timeout submissions, completion mapping,
 cancellation/dead-letter cleanup, environment provider selection and explicit
 `ENOSYS` fallback to epoll in interpreter and native modes.
+`tests/anio_uring_bench_smoke.py` (`make uring-bench-test`) drives the
+pure-AnLang benchmark harness (`bench/run_uring.sh`): timer and op-lifecycle
+correctness counts plus loopback TCP and p50/p99/RSS measurements on epoll and
+io_uring in interpreter and native modes, valid `bench/results/linux-*.json`
+schema checks, a non-zero threshold-gate failure that prints measured values,
+and truthful `SKIP`/`fallback=epoll` marking under `ANIO_IO_URING_DISABLE=1`.
+The operation-model lifecycle driver (`bench/anl/anio_op_bench.anl`) verifies
+`op_begin`/`op_finish` state, result, error, token/kind and completion-queue
+clear each batch on both backends; measured io_uring vs epoll op/timer/TCP
+results and the Phase 2 outcome are in [BENCHMARKS.md](BENCHMARKS.md).
 
 ## 10. io_uring backend operation mapping
 

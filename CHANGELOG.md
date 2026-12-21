@@ -113,6 +113,34 @@ Entries are generated from conventional commit subjects.
   session resumption, timeout, cancel, error, close and provider fallback in
   interpreter and native modes, plus docs updates (`API.md`, `STABLE_API.md`,
   `OP_MODEL.md`, `ANLANG.md`, `STDLIB_CONTRACT.md`).
+- Linux io_uring vs epoll benchmark slice (pure AnLang, no C/C++): adds
+  `bench/run_uring.sh` + `bench/uring_runner.py` with pure-AnLang drivers
+  `bench/anl/anio_op_bench.anl` (op lifecycle `op_begin`/`op_finish` with
+  per-batch completion verification/clear and `poll(0)`) and
+  `bench/anl/anio_uring_probe.anl`, plus additive `backend=`/`fallback_errno=`
+  fields in the existing timer/TCP driver `BENCH_RESULT` lines. Runs timer
+  storm, loopback TCP echo and op throughput on epoll vs io_uring with
+  p50/p99/max latency, CPU% and max RSS, writes schema-1
+  `bench/results/linux-<date>-<tag>.json` (+ `.md`), evaluates a configurable
+  io_uring/epoll gate (default throughput >= 0.97x, p50/p99 <= 1.05x) that
+  prints measured values and exits non-zero on failure, records the Phase 2
+  +30-50% evaluation separately, and marks unavailable/fallback io_uring rows
+  as `skip` with `SKIP`/`fallback=epoll` markers (including
+  `ANIO_IO_URING_DISABLE=1`) instead of fabricating metrics. Adds
+  `tests/anio_uring_bench_smoke.py` and `make uring-bench-test` (positive JSON,
+  negative threshold gate, disabled skip/fallback, interpreter+native
+  timer/op correctness) and `make uring-bench`. Publishes measured results in
+  `bench/results/linux-2026-12-22-zwy-unbuntu26.json` and
+  `docs/BENCHMARKS.md`: timer ~1.02x and op ~1.03x throughput vs epoll, TCP
+  0.73-0.80x throughput with p99 1.06-1.59x (gate FAIL on TCP), geomean
+  throughput uplift -15.24% and p99 11.23% worse, so the Phase 2 +30-50%
+  target is explicitly NOT MET; compares against the existing libuv/Asio
+  baseline data and explains the gap (no multishot/SQPOLL/provided
+  buffers/registered files, per-readiness poll_add re-arm and 128-slot/64-fd
+  bounds). `tests/anio_evidence_smoke.py` now selects the Phase 1 reference
+  benchmark JSON by its `deps` block so the new `linux-*.json` artifact does
+  not shadow it. Updates `docs/API.md`, `docs/STABLE_API.md`,
+  `docs/OP_MODEL.md` and `docs/BENCHMARKS.md`.
 - Linux io_uring loop backend in pure AnLang (`src/anio.anl` backend id `3`,
   provider facade `anio.uring` in `src/anio_uring.anl`, raw availability probe
   in `src/anio_uring_core.anl`): uses `std.os` io_uring primitives

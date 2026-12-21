@@ -2,7 +2,8 @@
   (module anio_tcp_echo)
 
   (import "../../src/anio.anl"
-    (only loop_new loop_free add_fd remove_fd poll ready_count ready_token
+    (only loop_new loop_free loop_backend loop_fallback_error
+          add_fd remove_fd poll ready_count ready_token
           ready_events event_read event_write event_error))
   (import "../../src/anio_tcp.anl"
     (only socket_v4 listen_v4 local_port accept connect_start close))
@@ -164,7 +165,8 @@
 
   (fn build_line
     (params (completed u64) (conns u64) (messages u64) (payload u64)
-            (elapsed_ns u64) (p50 u64) (p99 u64) (max_ns u64))
+            (elapsed_ns u64) (p50 u64) (p99 u64) (max_ns u64)
+            (backend u32) (fallback_errno u64))
     (ret string) (effects io alloc)
     (let line "BENCH_RESULT completed=")
     (set line (str.concat line (str.from_u64 completed)))
@@ -182,6 +184,10 @@
     (set line (str.concat line (str.from_u64 p99)))
     (set line (str.concat line " max_ns="))
     (set line (str.concat line (str.from_u64 max_ns)))
+    (set line (str.concat line " backend="))
+    (set line (str.concat line (str.from_u64 (cast wrap u64 backend))))
+    (set line (str.concat line " fallback_errno="))
+    (set line (str.concat line (str.from_u64 fallback_errno)))
     (return line))
 
   (fn accept_all
@@ -791,7 +797,8 @@
     (let p50 (call percentile_of lat_buf sample_count (const u64 50)))
     (let p99 (call percentile_of lat_buf sample_count (const u64 99)))
     (let line (call build_line completed conns messages payload_size
-                  elapsed_ns p50 p99 max_lat))
+                  elapsed_ns p50 p99 max_lat (call loop_backend loop)
+                  (cast wrap u64 (call loop_fallback_error loop))))
     (call println_string line)
 
     (call cleanup_all loop ctx)

@@ -44,6 +44,13 @@ ANLANG_ROOT=$HOME/AnLangCode make bench-matrix-test
 # Options:
 ./bench/run.sh --full --reps 3 --no-pin --timeout 900
 ./bench/run.sh --quick --anl-mode interpreter
+
+# Linux io_uring vs epoll benchmark (pure AnLang drivers, results JSON with
+# linux- prefix, default gate throughput >= 0.97x and p50/p99 <= 1.05x):
+ANLANG_ROOT=$HOME/AnLangCode ./bench/run_uring.sh --full --reps 5
+# Harness/gate smoke test (positive JSON, negative threshold gate,
+# ANIO_IO_URING_DISABLE SKIP/fallback, interpreter+native timer/op checks):
+ANLANG_ROOT=$HOME/AnLangCode make uring-bench-test
 ```
 
 What the harness builds:
@@ -142,6 +149,37 @@ Workloads implemented by this harness:
   lookups) are not implemented by `bench/run.sh` and are labeled unverified in
   every result's `phase2.unverified_workloads`; the matrix and acceptance gates
   below remain the target.
+
+Linux io_uring vs epoll harness (`bench/run_uring.sh` / `bench/uring_runner.py`):
+
+- Builds `bench/anl/anio_timer_bench.anl`, `bench/anl/anio_tcp_echo.anl`,
+  `bench/anl/anio_op_bench.anl` and `bench/anl/anio_uring_probe.anl` with
+  `anlangc build -O2` (pure AnLang; no C/C++ drivers) and runs every driver
+  twice per cell with `ANIO_BACKEND=epoll` and `ANIO_BACKEND=io_uring`.
+- Workloads: one-shot timer storm (`--timers`, `--delay-ms 0`); loopback TCP
+  echo (`--connections`, `--messages`, `--payload`); operation-model lifecycle
+  (`--ops`, `--batch`: `op_begin` + `op_finish` + state/result/error checks,
+  batched completion-record verification/clear and one `poll(0)` per batch).
+  TCP connections are capped at 1 and 16 in full mode because the current
+  io_uring backend has 64 fd-registration slots (2 registered fds per
+  connection plus the listener); timer/op full counts are 100000. Quick mode
+  uses 20 timers, 1 connection x 1 message x 64 B, and 20 ops.
+- Every driver prints one `BENCH_RESULT` line including `backend=` and
+  `fallback_errno=`; the probe driver prints `URING_PROBE probe= raw=`.
+  Results record raw repetitions, medians, p50/p99/max latency, throughput,
+  CPU% and max RSS. Output is
+  `bench/results/linux-<yyyy-mm-dd>-<tag>.json` (and a portable `.md`).
+- The gate compares io_uring/epoll ratios per cell (default throughput >=
+  0.97x, p50/p99 <= 1.05x; `--max-rss-ratio` optional). A failed threshold
+  prints `GATE FAIL ...` with the measured epoll/io_uring values and exits
+  non-zero after writing the JSON. The JSON also records the Phase 2 +30-50%
+  evaluation (`phase2.met`/`status`) separately from the parity gate.
+- If the probe reports io_uring unavailable (for example
+  `ANIO_IO_URING_DISABLE=1` forces `ENOSYS(38)`) or a requested io_uring loop
+  falls back to epoll (`fallback_errno > 0`), io_uring rows are recorded as
+  `status: "skip"` with explicit `SKIP io_uring ... fallback=epoll` markers and
+  no metrics; epoll rows still run and the gate reports `SKIP`. `--no-build`
+  reuses drivers already built under `bench/build/uring/`.
 
 Interpreter vs native:
 
@@ -607,3 +645,115 @@ with host/VM tail-latency noise on CPU 0 rather than a stable regression. The
 a Phase 1 PASS and makes no Phase 2 claim. Full per-cell tables and raw
 repetitions are in the JSON/Markdown artifacts and the cross-platform evidence
 document `docs/evidence/ANIO_EVIDENCE.md`.
+
+### Phase 2 evidence slice — Linux io_uring vs epoll — 2026-12-22, zwy-unbuntu26
+
+Status: **Phase 2 +30–50% target NOT MET; parity/regression gate FAIL**.
+Published as measured, with no claim of improvement. Result artifact:
+`bench/results/linux-2026-12-22-zwy-unbuntu26.json` (schema 1, raw per-run
+records, gate and phase2 blocks) and its `.md` summary. Measured code is anio
+engine commit `61934d02b36a9ae2a97e4c7cde00bef5bfb6617d`; this changeset adds
+only benchmark drivers/harness/tests/docs (no engine changes).
+
+Commands run from the repository root:
+
+```sh
+ANLANG_ROOT=/home/zwy/AnLangCode ./bench/run_uring.sh --full --reps 5
+ANLANG_ROOT=/home/zwy/AnLangCode make uring-bench-test
+```
+
+The full command exited non-zero because the default parity gate failed on the
+TCP cells; the JSON/Markdown artifacts were still written and are the source
+of the tables below.
+
+Environment and flags:
+
+| Item | Value |
+| --- | --- |
+| Host / kernel / arch | `zwy-unbuntu26`; `Linux 7.3.0-15-generic #15-Ubuntu SMP PREEMPT_DYNAMIC Mon Nov 30 18:49:54 UTC 2026`; `x86_64` |
+| CPU | Intel(R) Core(TM) i7-14700K (28 logical CPUs); pinned CPU 0 via `sched_setaffinity` |
+| anio | commit `61934d02b36a9ae2a97e4c7cde00bef5bfb6617d`; `anlangc 0.1.0`; `anlangc build -O2` (emits clang `-O2`) |
+| io_uring probe | `URING_PROBE probe=0 raw=0` (available; real kernel io_uring) |
+| Workloads | timer 100000 one-shot; TCP 1/16 conns x 64B/4096B x 200 msgs; op 100000 (`batch=2048`) |
+| Repetitions | 5 per row; medians reported; raw runs retained in JSON |
+| Measurement | CPU from `wait4(2)` rusage; max RSS from GNU time `%M`; pinned CPU inherited by driver children |
+
+#### Loop/timer storm (one-shot timers)
+
+| Backend | Timers | Status | Throughput (timers/s) | p50 latency | p99 latency | Max latency | CPU% | Max RSS | IO/e ratio tput / p50 / p99 |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| epoll | 100000 | ok | 6,012,407.3 | 8.132 ms | 9.922 ms | 9.968 ms | 92.1% | 7.7 MiB | - |
+| io_uring | 100000 | ok | 6,139,246.1 | 8.002 ms | 9.640 ms | 9.687 ms | 90.8% | 7.8 MiB | 1.0211x / 0.9841x / 0.9716x |
+
+`schedule_ns` medians are 6,573,210 ns (epoll) and 6,616,121 ns (io_uring).
+
+#### Loopback TCP echo
+
+| Backend | Conns | Payload | Msgs/conn | Status | Throughput (msg/s) | p50 RTT | p99 RTT | Max RTT | CPU% | Max RSS | IO/e ratio tput / p50 / p99 |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| epoll | 1 | 64 B | 200 | ok | 225,271.9 | 4.19 us | 11.84 us | 27.25 us | 58.3% | 1.9 MiB | - |
+| io_uring | 1 | 64 B | 200 | ok | 164,925.2 | 5.62 us | 12.84 us | 26.95 us | 61.6% | 1.9 MiB | 0.7321x / 1.3418x / 1.0847x |
+| epoll | 1 | 4096 B | 200 | ok | 177,747.3 | 5.11 us | 12.69 us | 29.05 us | 62.0% | 1.9 MiB | - |
+| io_uring | 1 | 4096 B | 200 | ok | 137,539.0 | 6.75 us | 13.47 us | 31.58 us | 68.6% | 1.9 MiB | 0.7738x / 1.3220x / 1.0613x |
+| epoll | 16 | 64 B | 200 | ok | 231,816.4 | 67.17 us | 92.21 us | 128.08 us | 91.9% | 1.9 MiB | - |
+| io_uring | 16 | 64 B | 200 | ok | 180,074.8 | 84.10 us | 146.31 us | 156.44 us | 94.3% | 1.9 MiB | 0.7768x / 1.2520x / 1.5867x |
+| epoll | 16 | 4096 B | 200 | ok | 199,672.0 | 78.05 us | 111.77 us | 143.56 us | 95.6% | 1.9 MiB | - |
+| io_uring | 16 | 4096 B | 200 | ok | 160,402.8 | 96.30 us | 133.88 us | 179.14 us | 94.7% | 1.9 MiB | 0.8033x / 1.2340x / 1.1979x |
+
+#### Operation model lifecycle
+
+| Backend | Ops | Status | Throughput (ops/s) | p50 | p99 | Max | CPU% | Max RSS | IO/e ratio tput / p50 / p99 |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| epoll | 100000 | ok | 7,069,376.5 | 46 ns | 55 ns | 22.95 us | 89.3% | 2.8 MiB | - |
+| io_uring | 100000 | ok | 7,262,188.4 | 45 ns | 49 ns | 25.88 us | 91.2% | 2.7 MiB | 1.0273x / 0.9783x / 0.8909x |
+
+#### Gate and Phase 2 assessment
+
+Gate criteria: per-cell io_uring/epoll throughput >= 0.97x and p50/p99 ratio
+<= 1.05x. Overall: **FAIL** on all four TCP cells (throughput 0.73–0.80x,
+p50 1.23–1.34x, p99 1.06–1.59x); timer and op cells pass. Geomean ratios:
+throughput 0.8476x, p50 1.1755x, p99 1.1123x, max RSS 1.0049x.
+
+Phase 2 +30–50% target: **NOT MET**. Measured geomean throughput uplift is
+**-15.24%** (0.8476x) and the best cell is **+2.73%** (op lifecycle); geomean
+p99 ratio is 1.1123x (**11.23% worse**, not reduced) and geomean p50 is
+17.55% worse. Neither target branch (geomean uplift >= +30% with at least one
+workload >= +50%, or geomean p99 reduction >= 30% without throughput
+regression) is met. Timer and op cells keep RSS parity (geomean RSS 1.0049x).
+
+#### Comparison with existing libuv/Asio data and difference sources
+
+The existing libuv 1.51.0 / standalone Asio 1.30.2 rerun on this same host
+(2026-12-22, 9 reps, engine commit `b39852f`) measured anio epoll native at:
+timer 4,384,413.3 timers/s, p50 11.620 ms, p99 14.610 ms, 7.2 MiB RSS;
+TCP 1x64 B 199,540.3 msg/s, p50 4.75 us, p99 9.64 us; TCP 1x4096 B
+166,573.8 msg/s, p50 5.45 us, p99 14.69 us; TCP 64x64 B 219,116.4 msg/s,
+p50 287.08 us, p99 358.60 us; TCP 64x4096 B 193,913.5 msg/s, p50 325.90 us,
+p99 401.15 us. In that run libuv/Asio were slower on throughput and higher on
+RSS (for example timer: libuv 2,672,938.4/s, 19.9 MiB; Asio 3,209,600.5/s,
+39.2 MiB; TCP 1x64 B: libuv 155,698.5 msg/s, Asio 157,098.7 msg/s).
+
+- **Cross-run numbers are not apples-to-apples**: the 2026-12-22 rerun used
+  `bench/run.sh --full --reps 9` and its own epoll numbers already vary from
+  this 5-rep io_uring slice (timer 4.38M vs 6.01M/s, TCP 1x64 B 199.5k vs
+  225.3k msg/s) on the shared CPU-0 host; only same-run epoll/io_uring ratios
+  are used for the gate. The new harness caps TCP at 16 connections because
+  the io_uring backend has 64 fd-registration slots; there is no 64/256-cell
+  comparison in this artifact.
+- **anio epoll vs libuv/Asio**: the anio loop is a single-threaded polling
+  loop with pre-sized arena tables, a binary-heap timer array, direct epoll
+  readiness dispatch and pre-allocated op/completion records, while libuv and
+  Asio carry general handle/allocator layers; this is visible in lower RSS
+  (1.9 MiB TCP, 2.8 MiB op, 7.7 MiB 100k timers) and the timer throughput
+  lead in the Phase 1 baseline.
+- **io_uring vs epoll in this slice**: shared loop/timer/op bookkeeping makes
+  timer and generic op cells near parity (1.02x/1.03x throughput). The TCP
+  gap comes from the current Phase 1 io_uring mapping: `add_fd` arms one
+  `IORING_OP_POLL_ADD` per registration and re-arms after every delivery,
+  `poll` submits/harvests through `io_uring_enter`/`io_uring_peek` with
+  tracked internal timeout SQEs, and requests use ring-owned buffers and
+  bounded 128-slot/64-fd tables; there is no multishot accept/recv, provided
+  buffer ring, SQPOLL, registered files/buffers or batched submission yet.
+  That re-arm and SQE/CQE round-trip per echo readiness explains the 0.73–0.80x
+  TCP throughput and 1.06–1.59x p99 regression; Phase 2 tuning has not been
+  implemented. Other platforms remain unverified.
