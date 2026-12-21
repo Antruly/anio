@@ -10,7 +10,9 @@ stable operation ids, per-operation states, deterministic cancellation,
 per-operation deadlines, a bounded completion queue and event-driven fd
 actions. TCP stream helpers built on this model are specified in
 [OP_TCP.md](OP_TCP.md); DNS wire/async query helpers live in `anio.dns`
-(`src/anio_dns.anl`, kind `4101`, action `aux3 = 5`), documented in
+(`src/anio_dns.anl`, kind `4101`, action `aux3 = 5`), and asynchronous TLS
+transport over AnLangCode `std.tls` stepwise handles lives in `anio.tls`
+(`src/anio_tls.anl`, kinds `4110..4112`, action `aux3 = 6`), documented in
 [API.md](API.md) and [STABLE_API.md](STABLE_API.md). Existing loop, timer,
 ready-event, fd-registration and `anio.tcp` APIs are unchanged. The
 network-advanced slice adds graceful bulk cancellation (`loop_shutdown`),
@@ -57,18 +59,26 @@ carry ready-event and stop requests over the same cross-thread queue; no
 operation is created or completed off the loop thread.
 
 Tokens may be any `u64` at the op layer, including `0`; only `add_fd` reserves
-token `0` for the loop's wakeup eventfd (and epoll post-queue pipe). Kinds may be any `u32`; `anio.op_tcp`
-reserves kinds `4097..4100` for connect/accept/recv/send and `anio.dns`
-reserves kind `4101` for async query (`anio.dns.submit_query`). `aux3` values
-`1..4` are `anio.op_tcp` action codes and `5` is the loop-built-in DNS query
-receive action (`aux0` socket fd owned by the loop, `aux1` owned receive
-buffer, `aux2` query transaction id). A plain op has `aux3 == 0` and its aux
-fields are opaque caller data (never freed or interpreted by the loop). For
-action ops (`aux3 != 0`), `aux0` is the fd, `aux1` an owned `bytes` buffer
-handle, `aux2` a recv max length / send progress offset / DNS query id; the
-loop unregisters the fd and frees `aux1` on cancel/expiry/error/send
-completion/slot reuse as documented in [OP_TCP.md](OP_TCP.md), and for action
-`5` also closes the loop-owned socket fd and clears `aux0`.
+token `0` for the loop's wakeup eventfd (and epoll post-queue pipe). Kinds
+may be any `u32`; `anio.op_tcp` reserves kinds `4097..4100` for
+connect/accept/recv/send, `anio.dns` reserves kind `4101` for async query
+(`anio.dns.submit_query`), and `anio.tls` reserves kinds `4110..4112` for TLS
+handshake/read/write (`src/anio_tls.anl`). `aux3` values `1..4` are
+`anio.op_tcp` action codes, `5` is the loop-built-in DNS query receive action
+(`aux0` socket fd owned by the loop, `aux1` owned receive buffer, `aux2` query
+transaction id), and `6` is the externally stepped TLS transport action
+(`aux0` caller-owned fd, `aux1` op-owned ciphertext/protocol output buffer,
+`aux2` TLS connection handle). A plain op has `aux3 == 0` and its aux fields
+are opaque caller data (never freed or interpreted by the loop). For action
+ops (`aux3 != 0`), `aux0` is the fd, `aux1` an owned `bytes` buffer handle,
+`aux2` a recv max length / send progress offset / DNS query id / TLS
+connection handle; the loop unregisters the fd and frees `aux1` on
+cancel/expiry/error/send completion/slot reuse as documented in
+[OP_TCP.md](OP_TCP.md). For action `5` it also closes the loop-owned socket fd
+and clears `aux0`; for action `6` it never runs TLS I/O or closes the
+caller-owned fd—ready entries stay visible with token = op id and
+`anio.tls.step()` performs the non-blocking TLS work, while expiry/cancel/finish
+cleanup (fd unregister, `aux1` free) still happens in the loop.
 
 ## 2. Operation states and transitions
 
@@ -208,10 +218,22 @@ deadlines.
 
 | Code | Constant | Meaning |
 | --- | --- | --- |
-| `110` | `err_timeout()` | Operation deadline expired. Completion `result` is `0`, `error` is `110`; op record state becomes completed with the same result/error. |
+| `110` | `err_timeout()` | Operation deadline expired. Completion `result` is `0`, `error` is `110`; op record state becomes completed with the same result/error. `anio.tls.err_tls_timeout()` is an alias for this value. |
+| `100001` | `anio.tls.err_tls_invalid()` | TLS invalid argument/state (including write data > 1 MiB). |
+| `100002` | `anio.tls.err_tls_unavailable()` | TLS provider/runtime or supported backend unavailable. |
+| `100003` | `anio.tls.err_tls_tcp()` | TLS TCP transport failure. |
+| `100004` | `anio.tls.err_tls_handshake()` | TLS handshake failure. |
+| `100005` | `anio.tls.err_tls_verify()` | TLS certificate/hostname verification failure. |
+| `100007` | `anio.tls.err_tls_peer_closed()` | Peer closed transport during handshake / abrupt close. |
+| `100008` | `anio.tls.err_tls_io()` | TLS record I/O or allocation failure. |
+| `100009` | `anio.tls.err_tls_closed()` | Operation attempted on a closed/failed/peer-closed TLS connection. |
 
 `ANIO_ERR_TIMEOUT` is an anio-stable code (numeric `110`, also Linux
-`ETIMEDOUT` by coincidence; it is not a platform errno pass-through). Results
+`ETIMEDOUT` by coincidence; it is not a platform errno pass-through). For
+`anio.tls`, socket hard errors report raw `std.os` errno values with `result
+-1`; provider codes 1..5/7/8 map to `100001..100008`, provider code 6 maps to
+`110`, and `provider_last_error()` returns the raw `std.tls` code (constructors
+return `0` with provider code 2/5 on unavailable runtime or CA failure). Results
 and errors supplied to `op_finish` are caller-defined `i64` values and are
 returned unchanged. Validation failures use the documented sentinels (`-1`,
 `false`, `0`) rather than errno; loop-module operations do not set or read
@@ -306,6 +328,10 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
   live in `anio.op_tcp` (see [OP_TCP.md](OP_TCP.md)), and `anio.dns` adds one
   connected-UDP receive action (`aux3 = 5`, kind `4101`) for async DNS query
   replies, including loop-owned fd close on completion/expiry/cancel.
+  TLS transport ops use action `aux3 = 6` (kind `4110..4112`) on Linux epoll
+  and are stepped by `anio.tls.step()` after `poll()`; one pending op per TLS
+  connection, caller-owned fds, 1 MiB write ops, and no `close_notify` output
+  primitive in `std.tls` stepwise handles (see [API.md](API.md)).
   The raw fd registration (`add_fd`/`remove_fd`) and raw `anio.tcp`/`anio.udp`
   helpers remain unchanged and are usable independently.
 - IOCP integration binds TCP/fd submission helpers (`submit_recv/send/accept/

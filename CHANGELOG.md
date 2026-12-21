@@ -68,6 +68,27 @@ Entries are generated from conventional commit subjects.
   `loop_post_stop`/`loop_wake`/`loop_post_cancel` provide the signal-style
   wakeup/cancel path). `loop_post_cancel`/`loop_post_stop` return `false` on
   the IOCP backend in this slice.
+- Async TLS transport module `anio.tls` (`src/anio_tls.anl`, pure AnLang, no
+  C/C++ engine code): wraps AnLangCode `std.tls` stepwise memory-BIO handles
+  over a caller-owned non-blocking TCP fd with op kinds `4110` handshake,
+  `4111` read and `4112` write and action `aux3 = 6` (fd unregister plus
+  op-owned output-buffer cleanup on finish/cancel/expiry, caller fd never
+  closed). Adds `client_new`/`client_new_ticket` and `server_ctx_*`/`server_new`
+  constructors, `handshake_start`/`read_start`/`write_start`, `step`, `cancel`,
+  `close`, `op_data`, connection state accessors, session ticket
+  save/offer/query wrappers, provider metadata queries and stable TLS error
+  codes `100001..100009` (plus `err_timeout()` `110`). Implements non-blocking
+  `recv_into`/`read_step` and `write_step`/`send_from` with partial-write
+  offsets and `EAGAIN`/`EWOULDBLOCK`/`EINTR` fallback, bounded `max_len`
+  decrypted read buffering, peer `close_notify` EOF semantics, deterministic
+  timeout/cancellation cleanup and provider fallback (`provider_last_error()`).
+  Linux epoll only; the stepwise `std.tls` API has no `close_notify` output
+  primitive (minimal documented gap). Adds `tests/anio_tls_transport_smoke.py`
+  and `make tls-transport-test` covering real loopback TLS handshake/echo,
+  ALPN/SNI, multi-record payloads, read buffering, write backpressure,
+  session resumption, timeout, cancel, error, close and provider fallback in
+  interpreter and native modes, plus docs updates (`API.md`, `STABLE_API.md`,
+  `OP_MODEL.md`, `ANLANG.md`, `STDLIB_CONTRACT.md`).
 - Async DNS module `anio.dns` (`src/anio_dns.anl`, pure AnLang): DNS wire
   builder/parser for A/AAAA/CNAME with compressed names, TTLs, TC/rcode
   reporting and malformed-packet rejection; resolver config handles with

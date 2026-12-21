@@ -4,7 +4,9 @@ Normative stable surface and versioning rules: [STABLE_API.md](STABLE_API.md).
 Operation-model design (states, ids, deadlines, completions, bounds):
 [OP_MODEL.md](OP_MODEL.md). TCP operation helpers on the op model:
 [OP_TCP.md](OP_TCP.md). Async DNS wire/query helpers live in module `anio.dns`
-(`src/anio_dns.anl`, see the section below).
+(`src/anio_dns.anl`, see the section below). The asynchronous TLS transport
+over `std.tls` stepwise handles lives in module `anio.tls`
+(`src/anio_tls.anl`, see the section below).
 
 Authoritative AnLang module: `src/anio.anl` (module `anio`). It imports the
 syscall wrappers from `std.os` (AnLangCode). API is polling/event-iteration
@@ -311,6 +313,132 @@ implemented on Linux (and emulated on Windows); other platforms report
 separate. Non-blocking behavior requires the fds to have `O_NONBLOCK` set (done
 by `create()`); calling `read`/`write` on a blocking fd will block.
 
+## Module `anio.tls` (source `src/anio_tls.anl`)
+
+Asynchronous TLS transport over a caller-owned non-blocking TCP fd, built on
+the `anio` op model and AnLangCode `std.tls` stepwise memory-BIO API. `std.tls`
+(OpenSSL/mbedTLS runtime) performs the TLS protocol work; `anio.tls` drives the
+fd registrations, non-blocking reads, partial ciphertext writes, `EAGAIN`
+fallback, op ids/deadlines, session tickets and deterministic
+cancellation/close/error semantics. No C/C++ engine code and no new `std.os`
+primitives are added.
+
+Connection handles are opaque positive `i64` `bytes` handles returned by
+`client_new`/`server_new` (`0` on failure). States: `state_init() = 0`,
+`state_handshaking() = 1`, `state_established() = 2`,
+`state_peer_closed() = 3`, `state_closed() = 4`, `state_failed() = 5`,
+`state_invalid() = 255`. Op kinds: `kind_handshake() = 4110`,
+`kind_read() = 4111`, `kind_write() = 4112`. Pending ops use action code
+`aux3 = 6` (`aux0 = fd`, `aux1 = op-owned ciphertext/protocol output buffer`,
+`aux2 = connection handle`): the loop unregisters the fd and frees `aux1` on
+finish/cancel/deadline expiry, while `step()` performs the non-blocking TLS
+work after each `poll()`. The loop leaves the ready entry visible with token =
+op id.
+
+Caller pattern:
+
+```text
+op = handshake_start(loop, conn, token, deadline_ms)
+while op_state(loop, op) == 1:
+    poll(loop, timeout_ms)
+    step(loop, conn)
+if op_error(loop, op) == 0:
+    wop = write_start(loop, conn, "hello", token, deadline_ms)
+    ...
+```
+
+Error codes: `err_tls_invalid() = 100001` (bad argument/state or write > 1
+MiB), `err_tls_unavailable() = 100002` (TLS provider/backend unavailable),
+`err_tls_tcp() = 100003`, `err_tls_handshake() = 100004`,
+`err_tls_verify() = 100005`, `err_tls_timeout() = 110` (alias of
+`anio.err_timeout()` for deadline expiry), `err_tls_peer_closed() = 100007`,
+`err_tls_io() = 100008`, `err_tls_closed() = 100009`. Socket hard errors report
+the raw `std.os` errno with `result -1`. Provider codes 1..5/7/8 map to
+100001..100008 (except 6 -> 110); `provider_last_error()` exposes the raw
+`std.tls.last_error()` code (0 ok, 1 invalid, 2 unavailable, 3 tcp, 4
+handshake, 5 verify, 6 timeout, 7 peer_closed, 8 io). `error_name(code)`
+returns names for these codes.
+
+Constants (all pure `(effects)`): `kind_handshake/read/write`,
+`state_init/handshaking/established/peer_closed/closed/failed/invalid` (u64),
+and `err_tls_invalid/unavailable/tcp/handshake/verify/timeout/peer_closed/io/
+closed` (i64).
+
+| Function | Description |
+| --- | --- |
+| `client_new(loop, fd, host, ca_file, verify, alpn) -> i64` | Create a stepwise TLS client over caller-owned `fd` (SNI/hostname verification when `verify`; comma-separated strict ALPN when non-empty). Returns connection handle or `0` (invalid loop/fd or provider failure; see `provider_last_error()`). |
+| `client_new_ticket(loop, fd, host, ca_file, verify, alpn, ticket) -> i64` | `client_new` plus `session_set` of a saved ticket before handshake; `0` on failure. |
+| `server_ctx_new(cert_file, key_file, alpn) -> i64` | Shared stepwise server TLS context from cert/key PEM files and ALPN list; `0` on failure. |
+| `server_ctx_free(ctx) -> unit` | Release a server context handle (live connections keep their reference). |
+| `server_ctx_add_sni(ctx, hostname, cert_file, key_file) -> bool` | Register an SNI certificate override on the context before `server_new`. |
+| `server_ctx_set_client_ca(ctx, ca_file, require) -> bool` | Request/verify client certificates against a CA PEM file. |
+| `server_new(loop, fd, ctx) -> i64` | Create a stepwise TLS server connection over caller-owned `fd`; connection handle or `0`. |
+| `handshake_start(loop, conn, token, deadline_ms) -> i64` | Begin the handshake op on a fresh (`state_init`) connection; returns op id or `-1` (invalid handle, busy, bad loop/deadline). Completion `result 0, error 0` on success; `-1` with mapped error on failure; deadline expiry yields `result 0, error 110`. |
+| `write_start(loop, conn, data, token, deadline_ms) -> i64` | Encrypt application `data` (up to 1 MiB) and queue ciphertext for the fd; partial writes and `EAGAIN` keep the op pending with write interest. Completion `result = str.len(data), error 0`, or `-1` with error. Empty/closed/state errors follow the table below. |
+| `read_start(loop, conn, max_len, token, deadline_ms) -> i64` | Receive/decrypt application plaintext up to `max_len` (remaining decrypted bytes stay buffered on the connection for subsequent reads; `max_len == 0` completes `(0,0)`). Completion `result = bytes received, error 0`; graceful peer close (`close_notify`) or EOF completes `result 0, error 0` and sets `state_peer_closed`; TLS/socket failure `result -1` with error. |
+| `step(loop, conn) -> i64` | Advance the pending op using non-blocking fd I/O; call after `poll()` (and after `op_state`/deadline checks). Returns `1` while pending, `0` when idle/completed/finalized (including timeout/cancel cleanup), `-1` for invalid handle/loop. |
+| `cancel(loop, conn) -> bool` | Cancel the pending op without a completion (`op_state == 3`), abort the TLS connection state (`state_closed`) and release the provider TLS handle; `false` when idle/invalid/already terminal. |
+| `close(loop, conn) -> unit` | Cancel any pending op, unregister the fd, release TLS state and free connection buffers/handle; idempotent, never closes the caller-owned fd. |
+| `op_data(loop, op) -> string` | Copy of plaintext for a completed successful read op; `""` for pending/cancelled/timed-out/error/unknown or after the next read op on the connection or `close`. |
+| `conn_state(conn) -> u64` | Connection state value or `state_invalid()` for invalid/closed handles. |
+| `pending_op(conn) -> i64` | Pending op id on the connection, or `0`. |
+| `fd(conn) -> i64` | Caller-owned fd of a valid connection, or `-1`. |
+| `last_error(conn) -> i64` | Last op error stored on the connection (`0` if none). |
+| `partial_writes(conn) -> u64` / `would_block_count(conn) -> u64` | Counts of partial ciphertext `send_from` bursts and `EAGAIN`/`EWOULDBLOCK`/`EINTR` fallback events observed on the connection. |
+| `provider_last_error() -> i64` | Raw `std.tls.last_error()` provider code after the last provider call. |
+| `error_name(code) -> string` | Human-readable name for an `anio.tls` op error code (also `0` -> `ok`, `110` -> `timeout`). |
+| `version/cipher/alpn_selected/sni/peer_cert_subject/peer_cert_cn(conn) -> string` | Negotiated/peer metadata via `std.tls`; empty for invalid/closed handles. |
+| `peer_cert_verified/session_reused(conn) -> bool` | Provider verification/resumption flags; `false` for invalid/closed handles. |
+| `session_ticket(conn) -> string` | Serialized session ticket for resumption (empty if invalid/closed/unavailable). |
+| `session_set(conn, ticket) -> bool` | Offer a saved ticket before `handshake_start`; `false` for invalid/closed/non-init/busy/malformed. |
+
+Semantics:
+
+- **Non-blocking I/O and backpressure**: reads use `std.os.recv_into` into a
+  64 KiB per-connection scratch buffer and `std.tls.read_step`; writes encrypt
+  with `std.tls.write_step` and flush with `std.os.send_from` from a `bytes`
+  buffer, retaining the offset on partial writes and re-arming write epoll
+  interest when `EAGAIN`/`EWOULDBLOCK`/`EINTR` occurs. Handshake output is
+  fully flushed before handshake completion; write ops complete only after all
+  ciphertext has been handed to the kernel. Protocol output from `read_step`
+  (`take_out`) is queued/flushed before a read result is finalized.
+- **Read framing and `max_len`**: `read_step` may decrypt more than the caller
+  asked for; decrypted bytes are buffered on the connection and later reads
+  return the requested prefix (including completing inline when bytes are
+  already buffered). Stream reads may return fewer bytes than `max_len`.
+- **One op per connection**: starting a new op while one is pending returns
+  `-1`. Ops for an invalid connection handle return `-1`; wrong-state ops
+  (`read_start`/`write_start` before handshake or after closure, second
+  handshake) complete inline with `result -1` and `err_tls_invalid()` or
+  `err_tls_closed()`.
+- **Deadline, cancellation, close**: op deadlines use the anio op deadline;
+  expiry produces completion `result 0, error err_timeout() (110)`, and the
+  next `step()` (or `close()`) transitions the connection to `state_failed`
+  and releases the provider TLS handle. `cancel()` and direct `op_cancel`
+  (followed by `step`) yield `state_closed`, no completion, and release TLS
+  state; `close` is idempotent and never closes the caller fd.
+- **Completion slots**: like all op-model helpers, completed op slots are
+  recycled by later `op_begin` calls; read `op_result`/`op_data` before issuing
+  more operations or use the completion queue. `step` also retries a terminal
+  `op_finish` if the completion queue was full.
+- **Provider fallback**: when the `std.tls` runtime is unavailable (or the CA
+  cannot load), constructors return `0` and `provider_last_error()` reports
+  the provider code (for example `2` runtime_unavailable or `5` verify_failed);
+  no operation is created and existing loop/tcp/udp/op APIs are unaffected.
+  `handshake_start`/`read_start`/`write_start` complete inline with
+  `err_tls_unavailable()` (`100002`) on non-epoll backends.
+- **Limitations**: Linux epoll (`loop_backend == 1`) is required for readiness
+  integration; one pending TLS op per connection; write data is capped at the
+  `std.tls` step limit (1 MiB) per op; the caller owns fds and must close them.
+  The `std.tls` stepwise API exposes no `close_notify`/`shutdown_step`
+  primitive, so `close()` is a local teardown (it does not emit a TLS
+  `close_notify` record; callers may close the TCP fd). Peer `close_notify` is
+  recognized on reads (`read_step` code 7 -> EOF `result 0, error 0`,
+  `state_peer_closed`). This is the minimal `std.tls` gap for full graceful
+  shutdown; adding a stepwise `close_notify` output primitive would allow
+  `anio.tls` to flush it before local close. Server listeners/SNI/mTLS reuse
+  `std.tls` `server_ctx_*` helpers over an accepted fd from `anio.op_tcp`.
+
 ## `std.os` primitives used (AnLangCode)
 
 `epoll_create`, `epoll_add`, `epoll_mod`, `epoll_del`, `epoll_wait`,
@@ -321,7 +449,9 @@ uses `pipe`, `pipe_write`, `read_into` and `write_from`. TCP helpers also use
 `socket_stream`, `set_reuseaddr`, `bind_v4`, `listen`, `accept`,
 `local_port`, `connect_v4`, `socket_error`, `send`, `recv`, `send_from`,
 `recv_into`, `shutdown`. `recv_into`/`send_from`/`accept`/`socket_error` are
-used by `anio`'s event-driven op dispatch for `anio.op_tcp`.
+used by `anio`'s event-driven op dispatch for `anio.op_tcp`; `anio.tls`
+reuses `recv_into`/`send_from` for non-blocking TLS ciphertext/plaintext I/O
+and `std.tls` stepwise handles for the TLS protocol/records.
 UDP helpers use `socket_dgram`, `set_reuseaddr`, `bind_v4`, `local_port`,
 `connect_v4`, `send`, `recv`, `errno`, and `fd_close`. DNS helpers reuse the
 connected UDP/socket primitives (with `recv_into` in the loop action dispatch)
@@ -352,5 +482,10 @@ thread-local in the runtime. See [IOCP.md](IOCP.md).
   in `anio.udp`), Unix sockets, async filesystem operations. Async DNS is
   implemented in `anio.dns` (above) with an IPv4 connected-UDP transport and
   optional resolv.conf loading.
+- TLS transport over `std.tls` stepwise handles is implemented in `anio.tls`
+  (`src/anio_tls.anl`, op action 6) for Linux epoll with handshake, session
+  ticket resumption, record read/write, partial writes/EAGAIN, deadlines,
+  cancellation and error/close states; a stepwise `close_notify` primitive is
+  still missing from `std.tls`.
 - Higher-level callback API once AnLang has first-class function values; the
   standard library coroutine scheduler wraps the polling API in the meantime.

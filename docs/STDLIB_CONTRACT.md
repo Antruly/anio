@@ -10,11 +10,17 @@ completion queue, deterministic cancellation, per-operation deadlines with
 [OP_MODEL.md](OP_MODEL.md) for states, transitions, bounds, error codes and
 memory strategy. Async DNS (wire codec, resolver config, TTL cache and
 connected-UDP op-deadline queries) is implemented in `src/anio_dns.anl`
-(`anio.dns`). Loop state, ready/op/completion and IOCP tables are allocated
-from a per-loop `std.mem` arena, and loop handles are generation-tagged so
-`loop_free` releases the arena and timer/receive buffers with no tombstone
-leak while stale/forged handles are rejected (`make mem-test`). Coroutine
-integration, callback layers and non-epoll backends remain follow-up work.
+(`anio.dns`). The TLS **transport hook** over AnLangCode `std.tls` stepwise
+memory-BIO handles is implemented in `src/anio_tls.anl` (`anio.tls`): non-blocking
+client/server handshake, session tickets, record reads/writes with partial
+writes and `EAGAIN` fallback, op deadlines, cancellation, error/close semantics
+and fd event/action-6 integration on the Linux epoll backend; `std.tls` still
+lacks a stepwise `close_notify` output primitive. Loop state, ready/op/
+completion and IOCP tables are allocated from a per-loop `std.mem` arena, and
+loop handles are generation-tagged so `loop_free` releases the arena and
+timer/receive buffers with no tombstone leak while stale/forged handles are
+rejected (`make mem-test`). Coroutine integration, callback layers and
+non-epoll backends remain follow-up work.
 
 ## 1. Position
 
@@ -119,8 +125,11 @@ Required semantics for the op model:
   graceful stream/connection close, and deterministic close-while-pending rules.
 - **Cancellation/timeouts/per-operation deadlines** (header, idle and request
   timeouts for servers).
-- **TLS**: opaque transport hooks (handshake bytes pass through anio; ALPN,
-  certificates and session resumption are handled by the TLS provider).
+- **TLS**: transport hooks implemented in `anio.tls` drive `std.tls` stepwise
+  memory-BIO handshake/read/write bytes through anio fd events and the
+  op/deadline/cancel model; ALPN, certificates and session tickets stay in the
+  provider. Current limits: Linux epoll, one pending op per connection,
+  caller-owned fds, 1 MiB writes, no stepwise `close_notify` output primitive.
 - **UDP/datagram**: datagram boundaries, batch send/recv, optional GSO.
 - **Async DNS** with a cache interface; eviction policy is upper-layer policy.
 - **Multiple listeners**, `SO_REUSEPORT`, multiple loop threads/workers with

@@ -1,0 +1,1522 @@
+(anl 1
+  (module anio.tls)
+
+  (import "anio.anl"
+    (only op_begin op_finish op_cancel op_set_aux op_aux
+          op_state op_kind op_result op_error
+          add_fd remove_fd event_read event_write loop_backend))
+  (import "std/os.anl"
+    (only (recv_into os_recv_into)
+          (send_from os_send_from)
+          (errno os_errno)))
+  (import "std/errno.anl" (only eagain ewouldblock eintr))
+  (import "std/tls.anl"
+    (only (client_new tls_client_new)
+          (server_new tls_server_new)
+          (server_ctx_new tls_server_ctx_new)
+          (server_ctx_free tls_server_ctx_free)
+          (server_ctx_add_sni tls_server_ctx_add_sni)
+          (server_ctx_set_client_ca tls_server_ctx_set_client_ca)
+          (handshake_step tls_handshake_step)
+          (handshake_done tls_handshake_done)
+          (read_step tls_read_step)
+          (write_step tls_write_step)
+          (take_out tls_take_out)
+          (session_ticket tls_session_ticket)
+          (session_set tls_session_set)
+          (session_reused tls_session_reused)
+          (version tls_version)
+          (cipher tls_cipher)
+          (alpn_selected tls_alpn_selected)
+          (sni tls_sni)
+          (peer_cert_subject tls_peer_cert_subject)
+          (peer_cert_cn tls_peer_cert_cn)
+          (peer_cert_verified tls_peer_cert_verified)
+          (last_error tls_last_error)
+          (close tls_close)))
+
+  ; Asynchronous TLS transport over a caller-owned non-blocking TCP fd.
+  ; std.tls supplies the TLS protocol state machine through its stepwise
+  ; memory-BIO API; this module owns the fd event loop integration, buffered
+  ; output with partial writes and EAGAIN fallback, op ids/deadlines and
+  ; deterministic cancellation/close semantics.
+  ;
+  ; Each connection handle is an opaque bytes buffer with a magic header.
+  ; Operations are ordinary anio ops (kinds 4110 handshake, 4111 read,
+  ; 4112 write) tagged with action code aux3 = 6 so the loop unregisters the
+  ; fd and frees the op-owned output buffer on finish/cancel/deadline expiry,
+  ; while leaving the actual TLS step to anio.tls.step(). aux0 = fd,
+  ; aux1 = op-owned encrypted output bytes buffer (or 0), aux2 = connection
+  ; handle, aux3 = 6.
+  ;
+  ; Caller loop pattern:
+  ;   op = handshake_start(loop, conn, token, deadline_ms)
+  ;   while op_state(loop, op) == 1:
+  ;       poll(loop, timeout_ms)
+  ;       step(loop, conn)
+  ;   (op_error(op) == 0 -> established; read/write ops use the same loop)
+  ;
+  ; State transitions: init -> handshaking -> established -> peer_closed,
+  ; plus closed (cancel/close) and failed (error/timeout). The fd stays
+  ; caller-owned; close() unregisters it and frees module-owned state/TLS
+  ; handles but never closes the fd.
+
+  ; --- constants ---
+
+  (fn kind_handshake
+    (doc "operation kind value used by handshake_start (4110)")
+    (params) (ret u32) (effects)
+    (return (const u32 4110)))
+
+  (fn kind_read
+    (doc "operation kind value used by read_start (4111)")
+    (params) (ret u32) (effects)
+    (return (const u32 4111)))
+
+  (fn kind_write
+    (doc "operation kind value used by write_start (4112)")
+    (params) (ret u32) (effects)
+    (return (const u32 4112)))
+
+  (fn state_init
+    (doc "connection state: created, handshake not started (0)")
+    (params) (ret u64) (effects)
+    (return (const u64 0)))
+
+  (fn state_handshaking
+    (doc "connection state: TLS handshake in progress (1)")
+    (params) (ret u64) (effects)
+    (return (const u64 1)))
+
+  (fn state_established
+    (doc "connection state: handshake complete (2)")
+    (params) (ret u64) (effects)
+    (return (const u64 2)))
+
+  (fn state_peer_closed
+    (doc "connection state: peer sent close_notify or closed the transport (3)")
+    (params) (ret u64) (effects)
+    (return (const u64 3)))
+
+  (fn state_closed
+    (doc "connection state: locally cancelled/closed (4)")
+    (params) (ret u64) (effects)
+    (return (const u64 4)))
+
+  (fn state_failed
+    (doc "connection state: terminal TLS/socket/deadline failure (5)")
+    (params) (ret u64) (effects)
+    (return (const u64 5)))
+
+  (fn state_invalid
+    (doc "connection state returned for an invalid/closed handle (255)")
+    (params) (ret u64) (effects)
+    (return (const u64 255)))
+
+  (fn err_tls_invalid
+    (doc "TLS op error 100001: invalid argument/state (for example read before handshake or write > 1 MiB)")
+    (params) (ret i64) (effects)
+    (return (const i64 100001)))
+
+  (fn err_tls_unavailable
+    (doc "TLS op error 100002: TLS provider/backend unavailable")
+    (params) (ret i64) (effects)
+    (return (const i64 100002)))
+
+  (fn err_tls_tcp
+    (doc "TLS op error 100003: TCP transport failure")
+    (params) (ret i64) (effects)
+    (return (const i64 100003)))
+
+  (fn err_tls_handshake
+    (doc "TLS op error 100004: handshake failed")
+    (params) (ret i64) (effects)
+    (return (const i64 100004)))
+
+  (fn err_tls_verify
+    (doc "TLS op error 100005: certificate/hostname verification failed")
+    (params) (ret i64) (effects)
+    (return (const i64 100005)))
+
+  (fn err_tls_timeout
+    (doc "TLS timeout error code: anio err_timeout() (110)")
+    (params) (ret i64) (effects)
+    (return (const i64 110)))
+
+  (fn err_tls_peer_closed
+    (doc "TLS op error 100007: peer closed the transport during handshake or abruptly")
+    (params) (ret i64) (effects)
+    (return (const i64 100007)))
+
+  (fn err_tls_io
+    (doc "TLS op error 100008: TLS record I/O or allocation failure")
+    (params) (ret i64) (effects)
+    (return (const i64 100008)))
+
+  (fn err_tls_closed
+    (doc "TLS op error 100009: operation attempted on a closed/failed/peer-closed connection")
+    (params) (ret i64) (effects)
+    (return (const i64 100009)))
+
+  ; --- internal layout helpers ---
+
+  (fn magic
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 4705779265714279218)))
+
+  (fn layout_version
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 1)))
+
+  (fn conn_size
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 192)))
+
+  (fn max_step
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 1048576)))
+
+  (fn scratch_size
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 65536)))
+
+  (fn c_load
+    (private)
+    (params (c i64) (off u64)) (ret u64) (effects alloc)
+    (return (bytes.load_u64_le c off (const u64 0))))
+
+  (fn c_set
+    (private)
+    (params (c i64) (off u64) (v u64)) (ret unit) (effects alloc)
+    (let ok (bytes.store_u64_le c off v))
+    (return (const unit)))
+
+  (fn valid_conn
+    (private)
+    (params (c i64)) (ret bool) (effects alloc)
+    (if (le c (const i64 0))
+      (do (return (const bool false)))
+      (do))
+    (if (not (bytes.is_live c))
+      (do (return (const bool false)))
+      (do))
+    (if (lt (bytes.len c) (call conn_size))
+      (do (return (const bool false)))
+      (do))
+    (if (ne (bytes.load_u64_le c (const u64 0) (const u64 0)) (call magic))
+      (do (return (const bool false)))
+      (do))
+    (return (eq (bytes.load_u64_le c (const u64 8) (const u64 0))
+                (call layout_version))))
+
+  (fn err_tls_code
+    (private)
+    (params (code i64)) (ret i64) (effects)
+    (if (le code (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (if (eq code (const i64 6))
+      (do (return (const i64 110)))
+      (do))
+    (if (or (lt code (const i64 1)) (gt code (const i64 8)))
+      (do (return (call err_tls_io)))
+      (do))
+    (return (add (const i64 100000) code)))
+
+  (fn last_errno_or_tcp
+    (private)
+    (params) (ret i64) (effects io alloc)
+    (let e (call os_errno))
+    (if (gt e (const i64 0))
+      (do (return e))
+      (do))
+    (return (call err_tls_tcp)))
+
+  (fn alloc_scratch
+    (private)
+    (params) (ret i64) (effects alloc)
+    (let h (bytes.new (call scratch_size)))
+    (if (le h (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (if (not (bytes.set_len h (call scratch_size)))
+      (do
+        (bytes.free h)
+        (return (const i64 0)))
+      (do))
+    (return h))
+
+  (fn conn_alloc
+    (private)
+    (params (loop i64) (fd i64) (th i64)) (ret i64) (effects io alloc)
+    (let h (bytes.new (call conn_size)))
+    (if (le h (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (if (not (bytes.set_len h (call conn_size)))
+      (do
+        (bytes.free h)
+        (return (const i64 0)))
+      (do))
+    (let rb (bytes.new (const u64 256)))
+    (if (le rb (const i64 0))
+      (do
+        (bytes.free h)
+        (return (const i64 0)))
+      (do))
+    (let sc (call alloc_scratch))
+    (if (le sc (const i64 0))
+      (do
+        (bytes.free rb)
+        (bytes.free h)
+        (return (const i64 0)))
+      (do))
+    (call c_set h (const u64 0) (call magic))
+    (call c_set h (const u64 8) (call layout_version))
+    (call c_set h (const u64 16) (cast wrap u64 th))
+    (call c_set h (const u64 24) (cast wrap u64 fd))
+    (call c_set h (const u64 32) (call state_init))
+    (call c_set h (const u64 40) (const u64 0))
+    (call c_set h (const u64 48) (const u64 0))
+    (call c_set h (const u64 56) (const u64 0))
+    (call c_set h (const u64 64) (const u64 0))
+    (call c_set h (const u64 72) (const u64 0))
+    (call c_set h (const u64 80) (const u64 0))
+    (call c_set h (const u64 88) (cast wrap u64 rb))
+    (call c_set h (const u64 96) (cast wrap u64 sc))
+    (call c_set h (const u64 104) (const u64 0))
+    (call c_set h (const u64 112) (const u64 0))
+    (call c_set h (const u64 120) (const u64 0))
+    (call c_set h (const u64 128) (const u64 0))
+    (call c_set h (const u64 136) (const u64 0))
+    (call c_set h (const u64 144) (const u64 0))
+    (call c_set h (const u64 152) (const u64 0))
+    (call c_set h (const u64 160) (const u64 0))
+    (call c_set h (const u64 168) (const u64 0))
+    (call c_set h (const u64 176) (const u64 0))
+    (call c_set h (const u64 184) (const u64 0))
+    (return h))
+
+  (fn release_tls
+    (private)
+    (params (c i64)) (ret unit) (effects io alloc)
+    (let th (cast wrap i64 (call c_load c (const u64 16))))
+    (if (gt th (const i64 0))
+      (do
+        (call tls_close th)
+        (call c_set c (const u64 16) (const u64 0)))
+      (do))
+    (return (const unit)))
+
+  (fn set_op_meta
+    (private)
+    (params (loop i64) (conn i64) (op i64)) (ret bool) (effects io alloc)
+    (return (call op_set_aux loop op
+              (call c_load conn (const u64 24))
+              (const u64 0)
+              (cast wrap u64 conn)
+              (const u64 6))))
+
+  (fn update_interest
+    (private)
+    (params (loop i64) (conn i64) (events u32)) (ret bool) (effects io alloc)
+    (let curu (call c_load conn (const u64 80)))
+    (let cur (cast wrap u32 curu))
+    (if (eq events cur)
+      (do (return (const bool true)))
+      (do))
+    (let fd (cast wrap i64 (call c_load conn (const u64 24))))
+    (if (eq cur (const u32 0))
+      (do
+        (if (eq events (const u32 0))
+          (do (return (const bool true)))
+          (do))
+        (let tok (call c_load conn (const u64 40)))
+        (let ok (call add_fd loop fd events tok))
+        (if ok
+          (do (call c_set conn (const u64 80) (cast wrap u64 events)))
+          (do))
+        (return ok))
+      (do
+        (let rm (call remove_fd loop fd))
+        (if (eq events (const u32 0))
+          (do
+            (call c_set conn (const u64 80) (const u64 0))
+            (return (const bool true)))
+          (do
+            (let tok2 (call c_load conn (const u64 40)))
+            (let ok2 (call add_fd loop fd events tok2))
+            (if ok2
+              (do (call c_set conn (const u64 80) (cast wrap u64 events)))
+              (do (call c_set conn (const u64 80) (const u64 0))))
+            (return ok2))))))
+
+  (fn set_out
+    (private)
+    (params (loop i64) (conn i64) (op i64) (s string)) (ret bool)
+    (effects io alloc)
+    (if (eq (str.len s) (const u64 0))
+      (do (return (const bool true)))
+      (do))
+    (let bufu (call op_aux loop op (const u64 1)))
+    (if (eq bufu (const u64 0))
+      (do
+        (let nb (bytes.new (str.len s)))
+        (if (le nb (const i64 0))
+          (do (return (const bool false)))
+          (do))
+        (if (not (bytes.append_str nb s))
+          (do
+            (bytes.free nb)
+            (return (const bool false)))
+          (do))
+        (if (not (call set_op_meta_with_buf loop conn op nb))
+          (do
+            (bytes.free nb)
+            (return (const bool false)))
+          (do))
+        (call c_set conn (const u64 104) (const u64 0))
+        (return (const bool true)))
+      (do
+        (let buf (cast wrap i64 bufu))
+        (let total (bytes.len buf))
+        (let off (call c_load conn (const u64 104)))
+        (if (lt off total)
+          (do (return (const bool false)))
+          (do))
+        (if (not (bytes.truncate buf (const u64 0)))
+          (do (return (const bool false)))
+          (do))
+        (if (not (bytes.append_str buf s))
+          (do (return (const bool false)))
+          (do))
+        (call c_set conn (const u64 104) (const u64 0))
+        (return (const bool true)))))
+
+  (fn set_op_meta_with_buf
+    (private)
+    (params (loop i64) (conn i64) (op i64) (buf i64)) (ret bool)
+    (effects io alloc)
+    (return (call op_set_aux loop op
+              (call c_load conn (const u64 24))
+              (cast wrap u64 buf)
+              (cast wrap u64 conn)
+              (const u64 6))))
+
+  (fn flush_out
+    (private)
+    (params (loop i64) (conn i64) (op i64)) (ret i64) (effects io alloc)
+    (let bufu (call op_aux loop op (const u64 1)))
+    (if (eq bufu (const u64 0))
+      (do (return (const i64 1)))
+      (do))
+    (let buf (cast wrap i64 bufu))
+    (if (le buf (const i64 0))
+      (do (return (const i64 1)))
+      (do))
+    (let total (bytes.len buf))
+    (let off (call c_load conn (const u64 104)))
+    (if (ge off total)
+      (do (return (const i64 1)))
+      (do))
+    (let fd (cast wrap i64 (call c_load conn (const u64 24))))
+    (let looping (const bool true))
+    (let status (const i64 1))
+    (while (and looping (lt off total))
+      (do
+        (let rem (sub total off))
+        (let n (call os_send_from fd buf off rem))
+        (if (gt n (const i64 0))
+          (do
+            (set off (add off (cast wrap u64 n)))
+            (if (lt off total)
+              (do
+                (call c_set conn (const u64 136)
+                          (add (call c_load conn (const u64 136)) (const u64 1))))
+              (do)))
+          (do
+            (if (eq n (const i64 0))
+              (do
+                (let e0 (call os_errno))
+                (if (or (eq e0 (call eagain))
+                        (or (eq e0 (call ewouldblock)) (eq e0 (call eintr))))
+                  (do
+                    (call c_set conn (const u64 144)
+                              (add (call c_load conn (const u64 144)) (const u64 1))))
+                  (do))
+                (set status (const i64 0))
+                (set looping (const bool false)))
+              (do
+                (let e (call os_errno))
+                (if (or (eq e (call eagain))
+                        (or (eq e (call ewouldblock)) (eq e (call eintr))))
+                  (do
+                    (call c_set conn (const u64 144)
+                              (add (call c_load conn (const u64 144)) (const u64 1)))
+                    (set status (const i64 0))
+                    (set looping (const bool false)))
+                  (do
+                    (set status (sub (const i64 0) e))
+                    (set looping (const bool false))))))))))
+    (call c_set conn (const u64 104) off)
+    (if (and (eq status (const i64 1)) (lt off total))
+      (do (return (const i64 0)))
+      (do))
+    (if (gt status (const i64 0))
+      (do (return (const i64 1)))
+      (do))
+    (return status))
+
+  (fn attempt_finish
+    (private)
+    (params (loop i64) (conn i64) (result i64) (err i64)) (ret bool)
+    (effects io alloc)
+    (let op (cast wrap i64 (call c_load conn (const u64 40))))
+    (if (le op (const i64 0))
+      (do (return (const bool true)))
+      (do))
+    (let st (call op_state loop op))
+    (if (ne st (const u32 1))
+      (do
+        (call finalize_terminal loop conn)
+        (return (const bool true)))
+      (do))
+    (let ok (call op_finish loop op result err))
+    (if (not ok)
+      (do
+        (call c_set conn (const u64 112) (const u64 1))
+        (call c_set conn (const u64 120) (cast wrap u64 result))
+        (call c_set conn (const u64 128) (cast wrap u64 err))
+        (return (const bool false)))
+      (do
+        (call apply_completion conn result err)
+        (return (const bool true)))))
+
+  (fn apply_completion
+    (private)
+    (params (conn i64) (result i64) (err i64)) (ret unit) (effects io alloc)
+    (let kind (call c_load conn (const u64 48)))
+    (call c_set conn (const u64 40) (const u64 0))
+    (call c_set conn (const u64 48) (const u64 0))
+    (call c_set conn (const u64 80) (const u64 0))
+    (call c_set conn (const u64 104) (const u64 0))
+    (call c_set conn (const u64 112) (const u64 0))
+    (call c_set conn (const u64 72) (const u64 0))
+    (call c_set conn (const u64 56) (cast wrap u64 err))
+    (if (ne err (const i64 0))
+      (do
+        (call c_set conn (const u64 32) (call state_failed))
+        (call release_tls conn))
+      (do
+        (if (eq kind (const u64 1))
+          (do
+            (call c_set conn (const u64 32) (call state_established)))
+          (do
+            (if (eq kind (const u64 2))
+              (do
+                (if (gt result (const i64 0))
+                  (do
+                    (call c_set conn (const u64 160) (cast wrap u64 result)))
+                  (do
+                    (call c_set conn (const u64 160) (const u64 0))
+                    (call c_set conn (const u64 32) (call state_peer_closed)))))
+              (do))))))
+    (return (const unit)))
+
+  (fn finalize_terminal
+    (private)
+    (params (loop i64) (conn i64)) (ret unit) (effects io alloc)
+    (let op (cast wrap i64 (call c_load conn (const u64 40))))
+    (if (le op (const i64 0))
+      (do (return (const unit)))
+      (do))
+    (let st (call op_state loop op))
+    (if (eq st (const u32 1))
+      (do (return (const unit)))
+      (do))
+    (let kind (call c_load conn (const u64 48)))
+    (call c_set conn (const u64 40) (const u64 0))
+    (call c_set conn (const u64 48) (const u64 0))
+    (call c_set conn (const u64 80) (const u64 0))
+    (call c_set conn (const u64 104) (const u64 0))
+    (call c_set conn (const u64 112) (const u64 0))
+    (call c_set conn (const u64 72) (const u64 0))
+    (if (eq st (const u32 2))
+      (do
+        (let eo (call op_error loop op))
+        (call c_set conn (const u64 56) (cast wrap u64 eo))
+        (if (ne eo (const i64 0))
+          (do
+            (call c_set conn (const u64 32) (call state_failed))
+            (call release_tls conn))
+          (do
+            (if (eq kind (const u64 1))
+              (do
+                (call c_set conn (const u64 32) (call state_established)))
+              (do
+                (if (eq kind (const u64 2))
+                  (do
+                    (let rv (call op_result loop op))
+                    (if (gt rv (const i64 0))
+                      (do
+                        (call c_set conn (const u64 160) (cast wrap u64 rv)))
+                      (do
+                        (call c_set conn (const u64 160) (const u64 0))
+                        (call c_set conn (const u64 32) (call state_peer_closed)))))
+                  (do)))))))
+      (do
+        (call c_set conn (const u64 56) (const u64 0))
+        (call c_set conn (const u64 32) (call state_closed))
+        (call release_tls conn)))
+    (return (const unit)))
+
+  (fn fail_conn_op
+    (private)
+    (params (loop i64) (conn i64) (result i64) (err i64)) (ret unit)
+    (effects io alloc)
+    (let ok (call attempt_finish loop conn result err))
+    (return (const unit)))
+
+  (fn inline_finish
+    (private)
+    (params (loop i64) (op i64) (result i64) (err i64)) (ret i64)
+    (effects io alloc)
+    (if (call op_finish loop op result err)
+      (do (return op))
+      (do
+        (let cx (call op_cancel loop op))
+        (return (const i64 -1)))))
+
+  (fn drive_handshake
+    (private)
+    (params (loop i64) (conn i64)) (ret unit) (effects io alloc)
+    (if (eq (call c_load conn (const u64 112)) (const u64 1))
+      (do
+        (let pr (cast wrap i64 (call c_load conn (const u64 120))))
+        (let pe (cast wrap i64 (call c_load conn (const u64 128))))
+        (let ok (call attempt_finish loop conn pr pe))
+        (if (not ok)
+          (do (let ig (call update_interest loop conn (const u32 0))))
+          (do))
+        (return (const unit)))
+      (do))
+    (let op (cast wrap i64 (call c_load conn (const u64 40))))
+    (if (le op (const i64 0))
+      (do (return (const unit)))
+      (do))
+    (if (ne (call op_state loop op) (const u32 1))
+      (do
+        (call finalize_terminal loop conn)
+        (return (const unit)))
+      (do))
+    (let th (cast wrap i64 (call c_load conn (const u64 16))))
+    (if (le th (const i64 0))
+      (do
+        (call fail_conn_op loop conn (const i64 -1) (call err_tls_io))
+        (return (const unit)))
+      (do))
+    (let fd (cast wrap i64 (call c_load conn (const u64 24))))
+    (let sc (cast wrap i64 (call c_load conn (const u64 96))))
+    (let guard (const u64 0))
+    (while (lt guard (const u64 64)) (do
+      (set guard (add guard (const u64 1)))
+      (let fs (call flush_out loop conn op))
+      (if (lt fs (const i64 0))
+        (do
+          (call fail_conn_op loop conn (const i64 -1) (sub (const i64 0) fs))
+          (return (const unit)))
+        (do))
+      (if (eq fs (const i64 0))
+        (do
+          (if (not (call update_interest loop conn (call event_write)))
+            (do (call fail_conn_op loop conn (const i64 -1) (call last_errno_or_tcp)))
+            (do))
+          (return (const unit)))
+        (do))
+      (if (call tls_handshake_done th)
+        (do
+          (if (not (call attempt_finish loop conn (const i64 0) (const i64 0)))
+            (do (let ig2 (call update_interest loop conn (const u32 0))))
+            (do))
+          (return (const unit)))
+        (do))
+      (let n (call os_recv_into fd sc (const u64 0) (call scratch_size)))
+      (if (gt n (const i64 0))
+        (do
+          (let chunk (bytes.slice_to_string sc (const u64 0) (cast wrap u64 n)))
+          (let out (call tls_handshake_step th chunk))
+          (let e (call tls_last_error))
+          (if (ne e (const i64 0))
+            (do
+              (call fail_conn_op loop conn (const i64 -1) (call err_tls_code e))
+              (return (const unit)))
+            (do))
+          (if (gt (str.len out) (const u64 0))
+            (do
+              (if (not (call set_out loop conn op out))
+                (do
+                  (call fail_conn_op loop conn (const i64 -1) (call err_tls_io))
+                  (return (const unit)))
+                (do)))
+            (do)))
+        (do
+          (if (eq n (const i64 0))
+            (do
+              (call fail_conn_op loop conn (const i64 -1) (call err_tls_peer_closed))
+              (return (const unit)))
+            (do
+              (let eos (call os_errno))
+              (if (or (eq eos (call eagain))
+                      (or (eq eos (call ewouldblock)) (eq eos (call eintr))))
+                (do
+                  (call c_set conn (const u64 144)
+                            (add (call c_load conn (const u64 144)) (const u64 1)))
+                  (if (not (call update_interest loop conn (call event_read)))
+                    (do (call fail_conn_op loop conn (const i64 -1) (call last_errno_or_tcp)))
+                    (do))
+                  (return (const unit)))
+                (do
+                  (call fail_conn_op loop conn (const i64 -1) eos)
+                  (return (const unit))))))))))
+    (if (eq (call op_state loop op) (const u32 1))
+      (do
+        (if (not (call update_interest loop conn (call event_read)))
+          (do (call fail_conn_op loop conn (const i64 -1) (call last_errno_or_tcp)))
+          (do)))
+      (do))
+    (return (const unit)))
+
+  (fn drive_write
+    (private)
+    (params (loop i64) (conn i64)) (ret unit) (effects io alloc)
+    (if (eq (call c_load conn (const u64 112)) (const u64 1))
+      (do
+        (let pr (cast wrap i64 (call c_load conn (const u64 120))))
+        (let pe (cast wrap i64 (call c_load conn (const u64 128))))
+        (let ok (call attempt_finish loop conn pr pe))
+        (if (not ok)
+          (do (let ig (call update_interest loop conn (const u32 0))))
+          (do))
+        (return (const unit)))
+      (do))
+    (let op (cast wrap i64 (call c_load conn (const u64 40))))
+    (if (le op (const i64 0))
+      (do (return (const unit)))
+      (do))
+    (if (ne (call op_state loop op) (const u32 1))
+      (do
+        (call finalize_terminal loop conn)
+        (return (const unit)))
+      (do))
+    (let fs (call flush_out loop conn op))
+    (if (lt fs (const i64 0))
+      (do
+        (call fail_conn_op loop conn (const i64 -1) (sub (const i64 0) fs))
+        (return (const unit)))
+      (do))
+    (if (eq fs (const i64 0))
+      (do
+        (if (not (call update_interest loop conn (call event_write)))
+          (do (call fail_conn_op loop conn (const i64 -1) (call last_errno_or_tcp)))
+          (do))
+        (return (const unit)))
+      (do))
+    (let rl (cast wrap i64 (call c_load conn (const u64 64))))
+    (if (not (call attempt_finish loop conn rl (const i64 0)))
+      (do (let ig2 (call update_interest loop conn (const u32 0))))
+      (do))
+    (return (const unit)))
+
+  (fn drop_read_prefix
+    (private)
+    (params (conn i64)) (ret bool) (effects alloc)
+    (let rb (cast wrap i64 (call c_load conn (const u64 88))))
+    (if (le rb (const i64 0))
+      (do (return (const bool false)))
+      (do))
+    (let total (bytes.len rb))
+    (let lrp (call c_load conn (const u64 160)))
+    (if (gt lrp total)
+      (do
+        (set lrp total)
+        (call c_set conn (const u64 160) total))
+      (do))
+    (if (gt lrp (const u64 0))
+      (do
+        (let rem (sub total lrp))
+        (if (not (bytes.copy_within rb (const u64 0) lrp rem))
+          (do (return (const bool false)))
+          (do))
+        (if (not (bytes.truncate rb rem))
+          (do (return (const bool false)))
+          (do))
+        (call c_set conn (const u64 160) (const u64 0)))
+      (do))
+    (return (const bool true)))
+
+  (fn drive_read
+    (private)
+    (params (loop i64) (conn i64)) (ret unit) (effects io alloc)
+    (if (eq (call c_load conn (const u64 112)) (const u64 1))
+      (do
+        (let pr (cast wrap i64 (call c_load conn (const u64 120))))
+        (let pe (cast wrap i64 (call c_load conn (const u64 128))))
+        (let ok (call attempt_finish loop conn pr pe))
+        (if (not ok)
+          (do (let ig (call update_interest loop conn (const u32 0))))
+          (do))
+        (return (const unit)))
+      (do))
+    (let op (cast wrap i64 (call c_load conn (const u64 40))))
+    (if (le op (const i64 0))
+      (do (return (const unit)))
+      (do))
+    (if (ne (call op_state loop op) (const u32 1))
+      (do
+        (call finalize_terminal loop conn)
+        (return (const unit)))
+      (do))
+    (let th (cast wrap i64 (call c_load conn (const u64 16))))
+    (if (le th (const i64 0))
+      (do
+        (call fail_conn_op loop conn (const i64 -1) (call err_tls_io))
+        (return (const unit)))
+      (do))
+    (let fd (cast wrap i64 (call c_load conn (const u64 24))))
+    (let sc (cast wrap i64 (call c_load conn (const u64 96))))
+    (let guard (const u64 0))
+    (while (lt guard (const u64 64)) (do
+      (set guard (add guard (const u64 1)))
+      (let fs (call flush_out loop conn op))
+      (if (lt fs (const i64 0))
+        (do
+          (call fail_conn_op loop conn (const i64 -1) (sub (const i64 0) fs))
+          (return (const unit)))
+        (do))
+      (if (eq fs (const i64 0))
+        (do
+          (if (not (call update_interest loop conn (call event_write)))
+            (do (call fail_conn_op loop conn (const i64 -1) (call last_errno_or_tcp)))
+            (do))
+          (return (const unit)))
+        (do))
+      (if (eq (call c_load conn (const u64 72)) (const u64 1))
+        (do
+          (let rl (cast wrap i64 (call c_load conn (const u64 64))))
+          (if (not (call attempt_finish loop conn rl (const i64 0)))
+            (do (let ig2 (call update_interest loop conn (const u32 0))))
+            (do))
+          (return (const unit)))
+        (do))
+      (let n (call os_recv_into fd sc (const u64 0) (call scratch_size)))
+      (if (gt n (const i64 0))
+        (do
+          (let chunk (bytes.slice_to_string sc (const u64 0) (cast wrap u64 n)))
+          (let plain (call tls_read_step th chunk))
+          (let e (call tls_last_error))
+          (if (gt (str.len plain) (const u64 0))
+            (do
+              (let rb (cast wrap i64 (call c_load conn (const u64 88))))
+              (if (or (le rb (const i64 0)) (not (bytes.append_str rb plain)))
+                (do
+                  (call fail_conn_op loop conn (const i64 -1) (call err_tls_io))
+                  (return (const unit)))
+                (do))
+              (let maxl (call c_load conn (const u64 152)))
+              (let total (bytes.len rb))
+              (let taken (select (lt maxl total) maxl total))
+              (call c_set conn (const u64 64) taken)
+              (call c_set conn (const u64 72) (const u64 1)))
+            (do))
+          (let po (call tls_take_out th))
+          (let e2 (call tls_last_error))
+          (if (ne e2 (const i64 0))
+            (do
+              (call fail_conn_op loop conn (const i64 -1) (call err_tls_code e2))
+              (return (const unit)))
+            (do))
+          (if (gt (str.len po) (const u64 0))
+            (do
+              (if (not (call set_out loop conn op po))
+                (do
+                  (call fail_conn_op loop conn (const i64 -1) (call err_tls_io))
+                  (return (const unit)))
+                (do)))
+            (do))
+          (if (ne e (const i64 0))
+            (do
+              (if (eq e (const i64 7))
+                (do
+                  (call c_set conn (const u64 32) (call state_peer_closed))
+                  (if (eq (call c_load conn (const u64 72)) (const u64 0))
+                    (do
+                      (call c_set conn (const u64 64) (const u64 0))
+                      (call c_set conn (const u64 72) (const u64 1)))
+                    (do)))
+                (do
+                  (call fail_conn_op loop conn (const i64 -1) (call err_tls_code e))
+                  (return (const unit)))))
+            (do)))
+        (do
+          (if (eq n (const i64 0))
+            (do
+              (call c_set conn (const u64 32) (call state_peer_closed))
+              (if (eq (call c_load conn (const u64 72)) (const u64 0))
+                (do
+                  (call c_set conn (const u64 64) (const u64 0))
+                  (call c_set conn (const u64 72) (const u64 1)))
+                (do)))
+            (do
+              (let eos (call os_errno))
+              (if (or (eq eos (call eagain))
+                      (or (eq eos (call ewouldblock)) (eq eos (call eintr))))
+                (do
+                  (call c_set conn (const u64 144)
+                            (add (call c_load conn (const u64 144)) (const u64 1)))
+                  (if (not (call update_interest loop conn (call event_read)))
+                    (do (call fail_conn_op loop conn (const i64 -1) (call last_errno_or_tcp)))
+                    (do))
+                  (return (const unit)))
+                (do
+                  (call fail_conn_op loop conn (const i64 -1) eos)
+                  (return (const unit))))))))))
+    (if (eq (call op_state loop op) (const u32 1))
+      (do
+        (if (not (call update_interest loop conn (call event_read)))
+          (do (call fail_conn_op loop conn (const i64 -1) (call last_errno_or_tcp)))
+          (do)))
+      (do))
+    (return (const unit)))
+
+  ; --- constructors ---
+
+  (fn client_new
+    (doc "create a stepwise TLS client connection over caller-owned non-blocking fd; returns connection handle or 0 (provider_last_error reports std.tls code)")
+    (params (loop i64) (fd i64) (host string) (ca_file string)
+            (verify bool) (alpn string))
+    (ret i64) (effects io alloc)
+    (if (lt fd (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (if (eq (call loop_backend loop) (const u32 0))
+      (do (return (const i64 0)))
+      (do))
+    (let th (call tls_client_new host ca_file verify alpn))
+    (if (le th (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (let conn (call conn_alloc loop fd th))
+    (if (le conn (const i64 0))
+      (do
+        (call tls_close th)
+        (return (const i64 0)))
+      (do))
+    (return conn))
+
+  (fn client_new_ticket
+    (doc "create a stepwise TLS client connection and offer a saved session ticket before the first handshake step; 0 on failure")
+    (params (loop i64) (fd i64) (host string) (ca_file string)
+            (verify bool) (alpn string) (ticket string))
+    (ret i64) (effects io alloc)
+    (let conn (call client_new loop fd host ca_file verify alpn))
+    (if (le conn (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (if (eq (str.len ticket) (const u64 0))
+      (do (return conn))
+      (do))
+    (if (call session_set conn ticket)
+      (do (return conn))
+      (do
+        (call close loop conn)
+        (return (const i64 0)))))
+
+  (fn server_ctx_new
+    (doc "create a shared stepwise TLS server context from cert/key PEM files and comma-separated ALPN list; 0 on failure")
+    (params (cert_file string) (key_file string) (alpn string))
+    (ret i64) (effects io alloc)
+    (return (call tls_server_ctx_new cert_file key_file alpn)))
+
+  (fn server_ctx_free
+    (doc "release a stepwise TLS server context handle")
+    (params (ctx i64)) (ret unit) (effects io alloc)
+    (call tls_server_ctx_free ctx)
+    (return (const unit)))
+
+  (fn server_ctx_add_sni
+    (doc "register an SNI hostname certificate/key override on a server context before server_new")
+    (params (ctx i64) (hostname string) (cert_file string) (key_file string))
+    (ret bool) (effects io alloc)
+    (return (call tls_server_ctx_add_sni ctx hostname cert_file key_file)))
+
+  (fn server_ctx_set_client_ca
+    (doc "request and verify client certificates on a server context against a CA PEM file")
+    (params (ctx i64) (ca_file string) (require bool))
+    (ret bool) (effects io alloc)
+    (return (call tls_server_ctx_set_client_ca ctx ca_file require)))
+
+  (fn server_new
+    (doc "create a stepwise TLS server connection over caller-owned non-blocking fd from a server_ctx_new handle; returns connection handle or 0")
+    (params (loop i64) (fd i64) (ctx i64))
+    (ret i64) (effects io alloc)
+    (if (lt fd (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (if (eq (call loop_backend loop) (const u32 0))
+      (do (return (const i64 0)))
+      (do))
+    (let th (call tls_server_new ctx))
+    (if (le th (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (let conn (call conn_alloc loop fd th))
+    (if (le conn (const i64 0))
+      (do
+        (call tls_close th)
+        (return (const i64 0)))
+      (do))
+    (return conn))
+
+  ; --- operation submission ---
+
+  (fn handshake_start
+    (doc "begin the TLS handshake on a fresh connection; returns op id or -1 (busy/invalid loop); completion result 0/error 0 on success")
+    (params (loop i64) (conn i64) (token u64) (deadline_ms i64))
+    (ret i64) (effects io alloc)
+    (if (not (call valid_conn conn))
+      (do (return (const i64 -1)))
+      (do))
+    (let cur (cast wrap i64 (call c_load conn (const u64 40))))
+    (if (gt cur (const i64 0))
+      (do
+        (if (eq (call op_state loop cur) (const u32 1))
+          (do (return (const i64 -1)))
+          (do))
+        (call finalize_terminal loop conn))
+      (do))
+    (let op (call op_begin loop (call kind_handshake) token deadline_ms))
+    (if (lt op (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (if (ne (call loop_backend loop) (const u32 1))
+      (do (return (call inline_finish loop op (const i64 -1) (call err_tls_unavailable))))
+      (do))
+    (let st (call c_load conn (const u64 32)))
+    (if (ne st (call state_init))
+      (do
+        (let closed_state (or (eq st (call state_closed))
+                              (or (eq st (call state_failed))
+                                  (eq st (call state_peer_closed)))))
+        (let ecode (select closed_state
+                     (call err_tls_closed) (call err_tls_invalid)))
+        (return (call inline_finish loop op (const i64 -1) ecode)))
+      (do))
+    (let th (cast wrap i64 (call c_load conn (const u64 16))))
+    (if (le th (const i64 0))
+      (do (return (call inline_finish loop op (const i64 -1) (call err_tls_closed))))
+      (do))
+    (if (not (call set_op_meta loop conn op))
+      (do (return (call inline_finish loop op (const i64 -1) (call err_tls_invalid))))
+      (do))
+    (call c_set conn (const u64 40) (cast wrap u64 op))
+    (call c_set conn (const u64 48) (const u64 1))
+    (call c_set conn (const u64 32) (call state_handshaking))
+    (call c_set conn (const u64 56) (const u64 0))
+    (call c_set conn (const u64 64) (const u64 0))
+    (call c_set conn (const u64 72) (const u64 0))
+    (call c_set conn (const u64 80) (const u64 0))
+    (call c_set conn (const u64 104) (const u64 0))
+    (call c_set conn (const u64 112) (const u64 0))
+    (call c_set conn (const u64 120) (const u64 0))
+    (call c_set conn (const u64 128) (const u64 0))
+    (let out (call tls_handshake_step th ""))
+    (let e (call tls_last_error))
+    (if (ne e (const i64 0))
+      (do
+        (call fail_conn_op loop conn (const i64 -1) (call err_tls_code e))
+        (return op))
+      (do))
+    (if (gt (str.len out) (const u64 0))
+      (do
+        (if (not (call set_out loop conn op out))
+          (do
+            (call fail_conn_op loop conn (const i64 -1) (call err_tls_io))
+            (return op))
+          (do)))
+      (do))
+    (call drive_handshake loop conn)
+    (return op))
+
+  (fn read_start
+    (doc "begin an application plaintext read op up to max_len (see op_data); completes result bytes or 0 at peer close, error 0, or negative result with mapped error")
+    (params (loop i64) (conn i64) (max_len u64) (token u64) (deadline_ms i64))
+    (ret i64) (effects io alloc)
+    (if (not (call valid_conn conn))
+      (do (return (const i64 -1)))
+      (do))
+    (let cur (cast wrap i64 (call c_load conn (const u64 40))))
+    (if (gt cur (const i64 0))
+      (do
+        (if (eq (call op_state loop cur) (const u32 1))
+          (do (return (const i64 -1)))
+          (do))
+        (call finalize_terminal loop conn))
+      (do))
+    (let op (call op_begin loop (call kind_read) token deadline_ms))
+    (if (lt op (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (if (ne (call loop_backend loop) (const u32 1))
+      (do (return (call inline_finish loop op (const i64 -1) (call err_tls_unavailable))))
+      (do))
+    (let st (call c_load conn (const u64 32)))
+    (if (eq st (call state_closed))
+      (do (return (call inline_finish loop op (const i64 -1) (call err_tls_closed))))
+      (do))
+    (if (eq st (call state_failed))
+      (do (return (call inline_finish loop op (const i64 -1) (call err_tls_closed))))
+      (do))
+    (if (and (ne st (call state_established)) (ne st (call state_peer_closed)))
+      (do (return (call inline_finish loop op (const i64 -1) (call err_tls_invalid))))
+      (do))
+    (if (eq max_len (const u64 0))
+      (do (return (call inline_finish loop op (const i64 0) (const i64 0))))
+      (do))
+    (if (not (call drop_read_prefix conn))
+      (do (return (call inline_finish loop op (const i64 -1) (call err_tls_io))))
+      (do))
+    (let rb (cast wrap i64 (call c_load conn (const u64 88))))
+    (if (le rb (const i64 0))
+      (do (return (call inline_finish loop op (const i64 -1) (call err_tls_io))))
+      (do))
+    (let avail (bytes.len rb))
+    (if (gt avail (const u64 0))
+      (do
+        (let take (select (lt max_len avail) max_len avail))
+        (if (eq take (const u64 0))
+          (do (return (call inline_finish loop op (const i64 0) (const i64 0))))
+          (do))
+        (if (not (call op_set_aux loop op (const u64 0) (const u64 0)
+                                   (cast wrap u64 conn) (const u64 0)))
+          (do (return (call inline_finish loop op (const i64 -1) (call err_tls_invalid))))
+          (do))
+        (if (call op_finish loop op (cast wrap i64 take) (const i64 0))
+          (do
+            (call c_set conn (const u64 160) take)
+            (call c_set conn (const u64 56) (const u64 0))
+            (return op))
+          (do
+            (let cx (call op_cancel loop op))
+            (return (const i64 -1)))))
+      (do))
+    (if (eq st (call state_peer_closed))
+      (do (return (call inline_finish loop op (const i64 0) (const i64 0))))
+      (do))
+    (let th (cast wrap i64 (call c_load conn (const u64 16))))
+    (if (le th (const i64 0))
+      (do (return (call inline_finish loop op (const i64 -1) (call err_tls_closed))))
+      (do))
+    (if (not (call set_op_meta loop conn op))
+      (do (return (call inline_finish loop op (const i64 -1) (call err_tls_invalid))))
+      (do))
+    (call c_set conn (const u64 40) (cast wrap u64 op))
+    (call c_set conn (const u64 48) (const u64 2))
+    (call c_set conn (const u64 56) (const u64 0))
+    (call c_set conn (const u64 64) (const u64 0))
+    (call c_set conn (const u64 72) (const u64 0))
+    (call c_set conn (const u64 80) (const u64 0))
+    (call c_set conn (const u64 104) (const u64 0))
+    (call c_set conn (const u64 112) (const u64 0))
+    (call c_set conn (const u64 120) (const u64 0))
+    (call c_set conn (const u64 128) (const u64 0))
+    (call c_set conn (const u64 152) max_len)
+    (call c_set conn (const u64 160) (const u64 0))
+    (call drive_read loop conn)
+    (return op))
+
+  (fn write_start
+    (doc "begin an application plaintext write op (data up to 1 MiB); partial ciphertext writes keep the op pending until flushed")
+    (params (loop i64) (conn i64) (data string) (token u64) (deadline_ms i64))
+    (ret i64) (effects io alloc)
+    (if (not (call valid_conn conn))
+      (do (return (const i64 -1)))
+      (do))
+    (let cur (cast wrap i64 (call c_load conn (const u64 40))))
+    (if (gt cur (const i64 0))
+      (do
+        (if (eq (call op_state loop cur) (const u32 1))
+          (do (return (const i64 -1)))
+          (do))
+        (call finalize_terminal loop conn))
+      (do))
+    (let op (call op_begin loop (call kind_write) token deadline_ms))
+    (if (lt op (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (if (ne (call loop_backend loop) (const u32 1))
+      (do (return (call inline_finish loop op (const i64 -1) (call err_tls_unavailable))))
+      (do))
+    (let st (call c_load conn (const u64 32)))
+    (if (eq st (call state_closed))
+      (do (return (call inline_finish loop op (const i64 -1) (call err_tls_closed))))
+      (do))
+    (if (eq st (call state_failed))
+      (do (return (call inline_finish loop op (const i64 -1) (call err_tls_closed))))
+      (do))
+    (if (eq st (call state_peer_closed))
+      (do (return (call inline_finish loop op (const i64 -1) (call err_tls_closed))))
+      (do))
+    (if (ne st (call state_established))
+      (do (return (call inline_finish loop op (const i64 -1) (call err_tls_invalid))))
+      (do))
+    (if (gt (str.len data) (call max_step))
+      (do (return (call inline_finish loop op (const i64 -1) (call err_tls_invalid))))
+      (do))
+    (let th (cast wrap i64 (call c_load conn (const u64 16))))
+    (if (le th (const i64 0))
+      (do (return (call inline_finish loop op (const i64 -1) (call err_tls_closed))))
+      (do))
+    (if (not (call set_op_meta loop conn op))
+      (do (return (call inline_finish loop op (const i64 -1) (call err_tls_invalid))))
+      (do))
+    (call c_set conn (const u64 40) (cast wrap u64 op))
+    (call c_set conn (const u64 48) (const u64 3))
+    (call c_set conn (const u64 56) (const u64 0))
+    (call c_set conn (const u64 64) (str.len data))
+    (call c_set conn (const u64 72) (const u64 0))
+    (call c_set conn (const u64 80) (const u64 0))
+    (call c_set conn (const u64 104) (const u64 0))
+    (call c_set conn (const u64 112) (const u64 0))
+    (call c_set conn (const u64 120) (const u64 0))
+    (call c_set conn (const u64 128) (const u64 0))
+    (let out (call tls_write_step th data))
+    (let e (call tls_last_error))
+    (if (ne e (const i64 0))
+      (do
+        (call fail_conn_op loop conn (const i64 -1) (call err_tls_code e))
+        (return op))
+      (do))
+    (if (gt (str.len out) (const u64 0))
+      (do
+        (if (not (call set_out loop conn op out))
+          (do
+            (call fail_conn_op loop conn (const i64 -1) (call err_tls_io))
+            (return op))
+          (do)))
+      (do))
+    (call drive_write loop conn)
+    (return op))
+
+  ; --- driving, cancellation, close ---
+
+  (fn step
+    (doc "advance the connection's pending op using non-blocking fd I/O; call after poll(); returns 1 while pending, 0 idle/completed, -1 invalid")
+    (params (loop i64) (conn i64)) (ret i64) (effects io alloc)
+    (if (not (call valid_conn conn))
+      (do (return (const i64 -1)))
+      (do))
+    (if (eq (call loop_backend loop) (const u32 0))
+      (do (return (const i64 -1)))
+      (do))
+    (let op (cast wrap i64 (call c_load conn (const u64 40))))
+    (if (le op (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (if (ne (call op_state loop op) (const u32 1))
+      (do
+        (call finalize_terminal loop conn)
+        (return (const i64 0)))
+      (do))
+    (if (eq (call c_load conn (const u64 112)) (const u64 1))
+      (do
+        (let pr (cast wrap i64 (call c_load conn (const u64 120))))
+        (let pe (cast wrap i64 (call c_load conn (const u64 128))))
+        (if (call attempt_finish loop conn pr pe)
+          (do (return (const i64 0)))
+          (do (return (const i64 1)))))
+      (do))
+    (let kind (call c_load conn (const u64 48)))
+    (if (eq kind (const u64 1))
+      (do (call drive_handshake loop conn))
+      (do))
+    (if (eq kind (const u64 2))
+      (do (call drive_read loop conn))
+      (do))
+    (if (eq kind (const u64 3))
+      (do (call drive_write loop conn))
+      (do))
+    (let op2 (cast wrap i64 (call c_load conn (const u64 40))))
+    (if (le op2 (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (if (ne (call op_state loop op2) (const u32 1))
+      (do
+        (call finalize_terminal loop conn)
+        (return (const i64 0)))
+      (do))
+    (return (const i64 1)))
+
+  (fn cancel
+    (doc "cancel the pending op on conn without a completion and abort the TLS connection state; true when a pending op was cancelled")
+    (params (loop i64) (conn i64)) (ret bool) (effects io alloc)
+    (if (not (call valid_conn conn))
+      (do (return (const bool false)))
+      (do))
+    (if (eq (call loop_backend loop) (const u32 0))
+      (do (return (const bool false)))
+      (do))
+    (let op (cast wrap i64 (call c_load conn (const u64 40))))
+    (if (le op (const i64 0))
+      (do (return (const bool false)))
+      (do))
+    (if (ne (call op_state loop op) (const u32 1))
+      (do
+        (call finalize_terminal loop conn)
+        (return (const bool false)))
+      (do))
+    (let ok (call op_cancel loop op))
+    (if (not ok)
+      (do
+        (call finalize_terminal loop conn)
+        (return (const bool false)))
+      (do))
+    (call c_set conn (const u64 40) (const u64 0))
+    (call c_set conn (const u64 48) (const u64 0))
+    (call c_set conn (const u64 80) (const u64 0))
+    (call c_set conn (const u64 104) (const u64 0))
+    (call c_set conn (const u64 112) (const u64 0))
+    (call c_set conn (const u64 72) (const u64 0))
+    (call c_set conn (const u64 64) (const u64 0))
+    (call c_set conn (const u64 56) (const u64 0))
+    (call c_set conn (const u64 32) (call state_closed))
+    (call release_tls conn)
+    (return (const bool true)))
+
+  (fn close
+    (doc "cancel any pending op, unregister the fd, release TLS state and free the connection handle; never closes the caller-owned fd; idempotent")
+    (params (loop i64) (conn i64)) (ret unit) (effects io alloc)
+    (if (not (call valid_conn conn))
+      (do (return (const unit)))
+      (do))
+    (let lb (call loop_backend loop))
+    (let op (cast wrap i64 (call c_load conn (const u64 40))))
+    (if (and (gt op (const i64 0)) (ne lb (const u32 0)))
+      (do
+        (if (eq (call op_state loop op) (const u32 1))
+          (do (let cx (call op_cancel loop op)))
+          (do)))
+      (do))
+    (let inter (call c_load conn (const u64 80)))
+    (if (and (ne inter (const u64 0)) (ne lb (const u32 0)))
+      (do
+        (let fd (cast wrap i64 (call c_load conn (const u64 24))))
+        (if (ge fd (const i64 0))
+          (do (let rm (call remove_fd loop fd)))
+          (do)))
+      (do))
+    (call release_tls conn)
+    (let rb (cast wrap i64 (call c_load conn (const u64 88))))
+    (if (gt rb (const i64 0))
+      (do (bytes.free rb))
+      (do))
+    (let sc (cast wrap i64 (call c_load conn (const u64 96))))
+    (if (gt sc (const i64 0))
+      (do (bytes.free sc))
+      (do))
+    (call c_set conn (const u64 0) (const u64 0))
+    (bytes.free conn)
+    (return (const unit)))
+
+  ; --- results and introspection ---
+
+  (fn op_data
+    (doc "return a copy of plaintext received by a completed read op; empty for pending/timeout/cancel/error/unknown or closed connection")
+    (params (loop i64) (op i64)) (ret string) (effects io alloc)
+    (if (ne (call op_state loop op) (const u32 2))
+      (do (return ""))
+      (do))
+    (if (ne (call op_kind loop op) (call kind_read))
+      (do (return ""))
+      (do))
+    (let res (call op_result loop op))
+    (if (le res (const i64 0))
+      (do (return ""))
+      (do))
+    (let cu (call op_aux loop op (const u64 2)))
+    (let conn (cast wrap i64 cu))
+    (if (not (call valid_conn conn))
+      (do (return ""))
+      (do))
+    (let rb (cast wrap i64 (call c_load conn (const u64 88))))
+    (if (le rb (const i64 0))
+      (do (return ""))
+      (do))
+    (let n (bytes.len rb))
+    (let ru (cast wrap u64 res))
+    (if (gt ru n)
+      (do (set ru n))
+      (do))
+    (if (eq ru (const u64 0))
+      (do (return ""))
+      (do))
+    (return (bytes.slice_to_string rb (const u64 0) ru)))
+
+  (fn conn_state
+    (doc "connection state (0 init, 1 handshaking, 2 established, 3 peer_closed, 4 closed, 5 failed) or state_invalid() for an invalid handle")
+    (params (conn i64)) (ret u64) (effects alloc)
+    (if (not (call valid_conn conn))
+      (do (return (call state_invalid)))
+      (do))
+    (return (call c_load conn (const u64 32))))
+
+  (fn last_error
+    (doc "last op error stored on the connection (0 if none); op_error(op) is authoritative for completed ops")
+    (params (conn i64)) (ret i64) (effects alloc)
+    (if (not (call valid_conn conn))
+      (do (return (const i64 0)))
+      (do))
+    (return (cast wrap i64 (call c_load conn (const u64 56)))))
+
+  (fn pending_op
+    (doc "operation id of the pending op on conn, or 0 when idle/invalid")
+    (params (conn i64)) (ret i64) (effects alloc)
+    (if (not (call valid_conn conn))
+      (do (return (const i64 0)))
+      (do))
+    (return (cast wrap i64 (call c_load conn (const u64 40)))))
+
+  (fn fd
+    (doc "caller-owned fd of a valid connection, or -1 for an invalid handle")
+    (params (conn i64)) (ret i64) (effects alloc)
+    (if (not (call valid_conn conn))
+      (do (return (const i64 -1)))
+      (do))
+    (return (cast wrap i64 (call c_load conn (const u64 24)))))
+
+  (fn partial_writes
+    (doc "number of partial ciphertext send_from calls observed on the connection")
+    (params (conn i64)) (ret u64) (effects alloc)
+    (if (not (call valid_conn conn))
+      (do (return (const u64 0)))
+      (do))
+    (return (call c_load conn (const u64 136))))
+
+  (fn would_block_count
+    (doc "number of EAGAIN/EWOULDBLOCK/EINTR fallback events observed on the connection")
+    (params (conn i64)) (ret u64) (effects alloc)
+    (if (not (call valid_conn conn))
+      (do (return (const u64 0)))
+      (do))
+    (return (call c_load conn (const u64 144))))
+
+  (fn provider_last_error
+    (doc "std.tls last_error provider code right after a failed call (0 ok, 1 invalid, 2 unavailable, 3 tcp, 4 handshake, 5 verify, 6 timeout, 7 peer_closed, 8 io)")
+    (params) (ret i64) (effects io alloc)
+    (return (call tls_last_error)))
+
+  (fn error_name
+    (doc "human-readable name for an anio.tls op error code")
+    (params (code i64)) (ret string) (effects)
+    (if (eq code (const i64 0)) (do (return "ok")) (do))
+    (if (eq code (const i64 110)) (do (return "timeout")) (do))
+    (if (eq code (const i64 100001)) (do (return "tls_invalid_argument")) (do))
+    (if (eq code (const i64 100002)) (do (return "tls_runtime_unavailable")) (do))
+    (if (eq code (const i64 100003)) (do (return "tls_tcp_failed")) (do))
+    (if (eq code (const i64 100004)) (do (return "tls_handshake_failed")) (do))
+    (if (eq code (const i64 100005)) (do (return "tls_verify_failed")) (do))
+    (if (eq code (const i64 100007)) (do (return "tls_peer_closed")) (do))
+    (if (eq code (const i64 100008)) (do (return "tls_io_failed")) (do))
+    (if (eq code (const i64 100009)) (do (return "tls_closed")) (do))
+    (return "unknown"))
+
+  (fn version
+    (doc "negotiated TLS version (empty for invalid/closed handle)")
+    (params (conn i64)) (ret string) (effects io alloc)
+    (if (not (call valid_conn conn)) (do (return "")) (do))
+    (let th (cast wrap i64 (call c_load conn (const u64 16))))
+    (if (le th (const i64 0)) (do (return "")) (do))
+    (return (call tls_version th)))
+
+  (fn cipher
+    (doc "negotiated TLS cipher suite (empty for invalid/closed handle)")
+    (params (conn i64)) (ret string) (effects io alloc)
+    (if (not (call valid_conn conn)) (do (return "")) (do))
+    (let th (cast wrap i64 (call c_load conn (const u64 16))))
+    (if (le th (const i64 0)) (do (return "")) (do))
+    (return (call tls_cipher th)))
+
+  (fn alpn_selected
+    (doc "negotiated ALPN protocol (empty if none or invalid/closed handle)")
+    (params (conn i64)) (ret string) (effects io alloc)
+    (if (not (call valid_conn conn)) (do (return "")) (do))
+    (let th (cast wrap i64 (call c_load conn (const u64 16))))
+    (if (le th (const i64 0)) (do (return "")) (do))
+    (return (call tls_alpn_selected th)))
+
+  (fn sni
+    (doc "SNI server name associated with the connection (empty for invalid/closed handle)")
+    (params (conn i64)) (ret string) (effects io alloc)
+    (if (not (call valid_conn conn)) (do (return "")) (do))
+    (let th (cast wrap i64 (call c_load conn (const u64 16))))
+    (if (le th (const i64 0)) (do (return "")) (do))
+    (return (call tls_sni th)))
+
+  (fn peer_cert_subject
+    (doc "peer certificate subject distinguished name (empty for invalid/closed handle)")
+    (params (conn i64)) (ret string) (effects io alloc)
+    (if (not (call valid_conn conn)) (do (return "")) (do))
+    (let th (cast wrap i64 (call c_load conn (const u64 16))))
+    (if (le th (const i64 0)) (do (return "")) (do))
+    (return (call tls_peer_cert_subject th)))
+
+  (fn peer_cert_cn
+    (doc "peer certificate subject common name (empty for invalid/closed handle)")
+    (params (conn i64)) (ret string) (effects io alloc)
+    (if (not (call valid_conn conn)) (do (return "")) (do))
+    (let th (cast wrap i64 (call c_load conn (const u64 16))))
+    (if (le th (const i64 0)) (do (return "")) (do))
+    (return (call tls_peer_cert_cn th)))
+
+  (fn peer_cert_verified
+    (doc "true when peer certificate verification was enabled and succeeded")
+    (params (conn i64)) (ret bool) (effects io alloc)
+    (if (not (call valid_conn conn)) (do (return (const bool false))) (do))
+    (let th (cast wrap i64 (call c_load conn (const u64 16))))
+    (if (le th (const i64 0)) (do (return (const bool false))) (do))
+    (return (call tls_peer_cert_verified th)))
+
+  (fn session_reused
+    (doc "true when the connection resumed a TLS session")
+    (params (conn i64)) (ret bool) (effects io alloc)
+    (if (not (call valid_conn conn)) (do (return (const bool false))) (do))
+    (let th (cast wrap i64 (call c_load conn (const u64 16))))
+    (if (le th (const i64 0)) (do (return (const bool false))) (do))
+    (return (call tls_session_reused th)))
+
+  (fn session_ticket
+    (doc "serialize the current TLS session for resumption (empty if unavailable/invalid)")
+    (params (conn i64)) (ret string) (effects io alloc)
+    (if (not (call valid_conn conn)) (do (return "")) (do))
+    (let th (cast wrap i64 (call c_load conn (const u64 16))))
+    (if (le th (const i64 0)) (do (return "")) (do))
+    (return (call tls_session_ticket th)))
+
+  (fn session_set
+    (doc "offer a saved session ticket before handshake_start; false when invalid/closed/already started or malformed")
+    (params (conn i64) (ticket string)) (ret bool) (effects io alloc)
+    (if (not (call valid_conn conn)) (do (return (const bool false))) (do))
+    (if (ne (call c_load conn (const u64 32)) (call state_init))
+      (do (return (const bool false)))
+      (do))
+    (if (ne (call c_load conn (const u64 40)) (const u64 0))
+      (do (return (const bool false)))
+      (do))
+    (let th (cast wrap i64 (call c_load conn (const u64 16))))
+    (if (le th (const i64 0)) (do (return (const bool false))) (do))
+    (return (call tls_session_set th ticket)))
+)

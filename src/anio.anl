@@ -61,7 +61,9 @@
   ; Aux fields are used by event-driven op helpers: for action ops (aux3 != 0)
   ; aux0 is the fd, aux1 an owned bytes buffer handle, aux2 an argument/offset
   ; and aux3 the built-in action code (1 connect, 2 accept, 3 recv, 4 send,
-  ; 5 dns query recv with loop-owned socket fd).
+  ; 5 dns query recv with loop-owned socket fd, 6 externally stepped TLS
+  ; transport in anio.tls; action 6 keeps the op pending on readiness and the
+  ; loop only unregisters the fd and frees aux1 on terminal transitions).
   ; The op table starts with 64 slots and doubles capacity up to 16384 slots;
   ; completed/cancelled slots are pushed on a LIFO reuse list (reuse_head,
   ; slot+1 encoded) and reused by op_begin. The timer heap doubles capacity as
@@ -2045,6 +2047,13 @@
     (let cc (call load_field loop (const u64 152)))
     (if (ge cc (const u64 4096))
       (do (return (const unit)))
+      (do))
+    (if (eq act (const u64 6))
+      (do
+        ; Externally stepped TLS transport ops (anio.tls): readiness is
+        ; consumed by anio.tls.step(); the loop only performs fd/buffer
+        ; cleanup on finish/cancel/expiry.
+        (return (const unit)))
       (do))
     (if (eq act (const u64 1))
       (do

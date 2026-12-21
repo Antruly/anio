@@ -122,6 +122,21 @@ over a loop-owned connected UDP socket using op kind `4101`, action `aux3 = 5`,
 per-op deadlines and deterministic cancellation. See [API.md](API.md) and
 [STABLE_API.md](STABLE_API.md).
 
+Module `anio.tls` (source `src/anio_tls.anl`): asynchronous TLS transport over
+a caller-owned non-blocking TCP fd using AnLangCode `std.tls` stepwise
+memory-BIO handles, op kinds `4110..4112` and action `aux3 = 6`. Covers client
+and server handshake, ALPN/SNI/certificate queries, session ticket
+save/resume, non-blocking plaintext read/write with partial ciphertext writes
+and `EAGAIN` fallback, bounded `max_len` read buffering, op deadlines
+(`err_timeout()`), deterministic cancellation and idempotent close (never
+closing the caller fd). `step(loop, conn)` drives the pending op after `poll()`;
+the loop's action-6 cleanup unregisters the fd and frees the op output buffer
+on finish/cancel/expiry. Linux epoll only; provider failures return `0` from
+constructors with `provider_last_error()` (`std.tls` codes). The stepwise
+`std.tls` API has no `close_notify`/`shutdown_step` primitive, so local close
+is a teardown (peer `close_notify` is still recognized on read). See
+[API.md](API.md) and [STABLE_API.md](STABLE_API.md).
+
 Timers are stored in a binary min-heap in a growable AnLang `bytes` buffer
 whose capacity is reused across start/stop/fire cycles. Loop state, the
 ready-event buffer, the 128-byte op-record table (starting at 64 slots,

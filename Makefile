@@ -1,6 +1,6 @@
 ANLANG_ROOT ?= $(HOME)/AnLangCode
 
-.PHONY: test tcp-test mem-test op-test op-tcp-test udp-test pipe-test dns-test net-advanced-test bench-test iocp-test iocp-vm-test evidence-test evidence-linux evidence-vm-test evidence-bench
+.PHONY: test tcp-test mem-test op-test op-tcp-test udp-test pipe-test dns-test net-advanced-test tls-transport-test bench-test iocp-test iocp-vm-test evidence-test evidence-linux evidence-vm-test evidence-bench
 test:
 	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_timer_smoke.py
 
@@ -27,6 +27,8 @@ dns-test:
 
 net-advanced-test:
 	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_net_advanced_smoke.py
+tls-transport-test:
+	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_tls_transport_smoke.py
 
 bench-test:
 	ANLANG_ROOT="$(ANLANG_ROOT)" ./bench/run.sh --quick --anl-mode both
