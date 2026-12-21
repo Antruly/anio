@@ -44,9 +44,9 @@
   ; Aux fields are used by event-driven op helpers: for action ops (aux3 != 0)
   ; aux0 is the fd, aux1 an owned bytes buffer handle, aux2 an argument/offset
   ; and aux3 the built-in action code (1 connect, 2 accept, 3 recv, 4 send).
-  ; The op table starts with 64 slots and grows by 64 slots at a time up to
-  ; 16384 slots; completed/cancelled slots are pushed on a LIFO reuse list
-  ; (reuse_head, slot+1 encoded) and reused by op_begin.
+  ; The op table starts with 64 slots and doubles capacity up to 16384 slots;
+  ; completed/cancelled slots are pushed on a LIFO reuse list (reuse_head,
+  ; slot+1 encoded) and reused by op_begin.
   ; Completion records are 40 bytes: op_id, token, kind, result, error in a
   ; fixed 4096-entry queue.
 
@@ -987,7 +987,8 @@
     (if (ge cap (const u64 16384))
       (do (return (const u64 18446744073709551615)))
       (do))
-    (let newcap (add cap (const u64 64)))
+    (let doubled (mul cap (const u64 2)))
+    (let newcap (select (gt doubled (const u64 16384)) (const u64 16384) doubled))
     (let total (mul newcap (const u64 96)))
     (if (not (bytes.reserve op_h total))
       (do (return (const u64 18446744073709551615)))
