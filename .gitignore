@@ -13,5 +13,6 @@ bench/.deps/
 bench/build/
 bench/results/*
 !bench/results/*.json
+!bench/results/*.md
 __pycache__/
 *.pyc

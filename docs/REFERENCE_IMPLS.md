@@ -155,3 +155,11 @@ p99 geomean 0.7240x, with per-cell details and raw repetitions in
 remaining matrix classes (repeating timers, pipelined request/response, UDP
 echo, file I/O, DNS burst, cancellation stress, larger connection/payload
 cells) and a sanitizer gate remain open; no Phase 2 claim has been made.
+
+**Rerun status (2026-12-22):** two full reruns at anio engine commit
+`b39852f` (`--reps 5` and `--reps 9`) on the same host produced geometric mean
+throughput 1.1349x / 1.1700x and p99 0.9492x / 0.8612x, but each run failed the
+Phase 1 gate on one tail-latency cell (1x64 B p99 ratio 2.53x; 1x4096 B p99
+ratio 1.17x). Both results are archived honestly in
+`docs/evidence/ANIO_EVIDENCE.md`; no Phase 1 PASS or Phase 2 claim is made from
+these loaded-host reruns.

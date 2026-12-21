@@ -331,6 +331,11 @@ ordering; monotonic never-reused ids; timer/`add_fd`/`remove_fd` integration
 with the op table active; and 1000 begin/cancel/finish cycles with pending and
 completion counts returning to zero.
 
+Cross-platform op-model evidence (Linux epoll interpreter+native and Windows
+10 IOCP interpreter on the VM, including op deadline/cancel checks) is recorded
+in [evidence/ANIO_EVIDENCE.md](evidence/ANIO_EVIDENCE.md); io_uring/kqueue op
+coverage is unverified because those backends do not exist yet.
+
 Existing coverage remains:
 
 ```sh
@@ -348,4 +353,7 @@ interpreter and native modes (with AddressSanitizer when available).
 `tests/anio_dns_smoke.py` covers `anio.dns` wire vectors/bad packets,
 resolver config, cache TTL/LRU and async connected-UDP queries against a local
 mock with deadline timeout, cancellation and owned-fd cleanup in interpreter
-and native modes.
+and native modes. `tests/anio_evidence_smoke.py` (`make evidence-test`)
+validates the committed cross-platform logs/screenshot/benchmark artifacts and
+re-runs the portable op-model/timer/TCP consistency probe locally in both
+AnLang modes.

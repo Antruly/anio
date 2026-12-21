@@ -1,6 +1,6 @@
 ANLANG_ROOT ?= $(HOME)/AnLangCode
 
-.PHONY: test tcp-test mem-test op-test op-tcp-test udp-test pipe-test dns-test bench-test iocp-test iocp-vm-test
+.PHONY: test tcp-test mem-test op-test op-tcp-test udp-test pipe-test dns-test bench-test iocp-test iocp-vm-test evidence-test evidence-linux evidence-vm-test evidence-bench
 test:
 	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_timer_smoke.py
 
@@ -33,3 +33,15 @@ iocp-test:
 
 iocp-vm-test:
 	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_iocp_smoke.py --vm --evidence docs/evidence/iocp_win10.txt
+
+evidence-test:
+	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_evidence_smoke.py
+
+evidence-linux:
+	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_evidence_smoke.py --collect-linux
+
+evidence-vm-test:
+	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_evidence_smoke.py --vm
+
+evidence-bench:
+	ANLANG_ROOT="$(ANLANG_ROOT)" ./bench/run.sh --full --reps 5

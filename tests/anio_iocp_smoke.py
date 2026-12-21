@@ -91,10 +91,16 @@ def make_source(anio_import):
     (call assert_true (lt (sub t1 t0) (const u64 250000000)))
     (call assert_false (call loop_stopped loop))
 
-    (let tid (call timer_start loop (const u64 25) (const u64 0)))
+    ; Windows interpreter clock_gettime granularity can be ~15 ms; retry poll
+    ; iterations until the 80 ms timer is observed due (still bounded).
+    (let tid (call timer_start loop (const u64 80) (const u64 0)))
     (call assert_true (gt tid (const i64 0)))
     (call assert_eq_i64 (call timer_count loop) (const i64 1))
-    (let p1 (call poll loop (const i64 1000)))
+    (let p1 (const i64 0))
+    (let tatt (const u64 0))
+    (while (and (eq p1 (const i64 0)) (lt tatt (const u64 50))) (do
+      (set p1 (call poll loop (const i64 50)))
+      (set tatt (add tatt (const u64 1)))))
     (call assert_eq_i64 p1 (const i64 1))
     (call assert_eq_u64 (call ready_token loop (const u64 0)) (cast wrap u64 tid))
     (call assert_eq_u32 (call ready_events loop (const u64 0)) (call event_timer))

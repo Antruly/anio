@@ -129,7 +129,11 @@ event), so a single `poll` never needs to allocate.
    `make pipe-test`, `make dns-test`, `make mem-test`). The IOCP slice is
    covered by `make iocp-test` on Linux (epoll compatibility + helper
    fallbacks) and by `tests/anio_iocp_smoke.py --vm` on the Windows 10 guest;
-   see [IOCP.md](IOCP.md).
+   see [IOCP.md](IOCP.md). Cross-platform evidence (raw logs, VM screenshot,
+   capability matrix and benchmark reruns) is in
+   [evidence/ANIO_EVIDENCE.md](evidence/ANIO_EVIDENCE.md) and validated by
+   `make evidence-test` / `tests/anio_evidence_smoke.py`. io_uring and kqueue
+   remain unverified because their backends are not implemented yet.
 2. Standard library integration: provider/conformance tests replacing the
    current `std.async` runtime path; keep the existing fallback semantics green.
 3. Ports: add `std.os` wrappers for io_uring, kqueue and IOCP and implement the

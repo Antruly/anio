@@ -1,0 +1,2074 @@
+{
+  "schema": 1,
+  "date": "2026-12-22",
+  "timestamp": "2026-12-22T02:52:48",
+  "mode": "full",
+  "reps": 5,
+  "host": "zwy-unbuntu26",
+  "kernel": "Linux 7.3.0-15-generic #15-Ubuntu SMP PREEMPT_DYNAMIC Mon Nov 30 18:49:54 UTC 2026",
+  "arch": "x86_64",
+  "cpu_model": "Intel(R) Core(TM) i7-14700K",
+  "cpu_count": 28,
+  "pinned_cpu": 0,
+  "compiler": {
+    "cc_path": "/home/zwy/.local/bin/clang",
+    "cc_version": "Ubuntu clang version 22.1.8 (1ubuntu1)",
+    "cxx_path": "/home/zwy/.local/bin/clang++",
+    "cxx_version": "Ubuntu clang version 22.1.8 (1ubuntu1)",
+    "anlangc_path": "/home/zwy/AnLangCode/build/anlangc",
+    "anlangc_version": "anlangc 0.1.0"
+  },
+  "flags": {
+    "anio": "anlangc build -O2 (emits clang -O2)",
+    "ref_c": "-O2 -DNDEBUG",
+    "ref_cxx": "-std=c++17 -O2 -DNDEBUG",
+    "libuv": "cmake Release; CFLAGS=-O2 -DNDEBUG",
+    "asio": "CXXFLAGS=-std=c++17 -O2 -DNDEBUG -DASIO_STANDALONE"
+  },
+  "command": "bench/run.sh --full --reps 5",
+  "runner_args": [
+    "--mode",
+    "full",
+    "--anl-mode",
+    "native",
+    "--build-dir",
+    "/home/zwy/dev/anio-wt/anio-evidence/bench/build",
+    "--results-dir",
+    "/home/zwy/dev/anio-wt/anio-evidence/bench/results",
+    "--status-file",
+    "/home/zwy/dev/anio-wt/anio-evidence/bench/build/build_status.tsv",
+    "--meta-file",
+    "/home/zwy/dev/anio-wt/anio-evidence/bench/build/meta.tsv",
+    "--reps",
+    "5"
+  ],
+  "measurement": {
+    "cpu": "wait4(2) rusage of timed process tree",
+    "max_rss": "GNU time %M (child max RSS)",
+    "driver_metrics": "reported by each driver's BENCH_RESULT line"
+  },
+  "deps": {
+    "libuv": {
+      "status": "ok",
+      "reason": "",
+      "version": "1.51.0",
+      "source": "bench/.deps/libuv-v1.51.0",
+      "tag": "v1.51.0",
+      "commit": "5152db2cbfeb5582e9c27c5ea1dba2cd9e10759b"
+    },
+    "asio": {
+      "status": "ok",
+      "reason": "",
+      "version": "asio-1-30-2",
+      "source": "bench/.deps/asio-1-30-2",
+      "tag": "asio-1-30-2",
+      "commit": "12e0ce9e0500bf0f247dbd1ae894272656456079"
+    }
+  },
+  "commits": {
+    "anio": "b39852f92b27fcf8e05e834b19e4261a61d4123a",
+    "libuv": "5152db2cbfeb5582e9c27c5ea1dba2cd9e10759b",
+    "asio": "12e0ce9e0500bf0f247dbd1ae894272656456079"
+  },
+  "results": [
+    {
+      "workload": "timer",
+      "impl": "anio",
+      "backend": "anlang-native",
+      "params": {
+        "timers": 100000,
+        "delay_ms": 0
+      },
+      "reps": 5,
+      "status": "ok",
+      "reason": "",
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ns": 22704740,
+          "throughput_per_s": 4404366.665,
+          "p50_ns": 11603581,
+          "p99_ns": 14300456,
+          "max_ns": 14350084,
+          "cpu_seconds": 0.02628,
+          "cpu_percent": 93.125,
+          "max_rss_kb": 7368,
+          "wall_ns": 28220053,
+          "schedule_ns": 8357970
+        },
+        {
+          "run": 2,
+          "elapsed_ns": 22943395,
+          "throughput_per_s": 4358552.865,
+          "p50_ns": 11666174,
+          "p99_ns": 14655789,
+          "max_ns": 14711199,
+          "cpu_seconds": 0.026602,
+          "cpu_percent": 97.45,
+          "max_rss_kb": 7428,
+          "wall_ns": 27298045,
+          "schedule_ns": 8234933
+        },
+        {
+          "run": 3,
+          "elapsed_ns": 22801994,
+          "throughput_per_s": 4385581.366,
+          "p50_ns": 11608391,
+          "p99_ns": 14350530,
+          "max_ns": 14396933,
+          "cpu_seconds": 0.026334,
+          "cpu_percent": 96.508,
+          "max_rss_kb": 7360,
+          "wall_ns": 27286946,
+          "schedule_ns": 8408547
+        },
+        {
+          "run": 4,
+          "elapsed_ns": 22923469,
+          "throughput_per_s": 4362341.494,
+          "p50_ns": 11616972,
+          "p99_ns": 14363850,
+          "max_ns": 14413048,
+          "cpu_seconds": 0.026806,
+          "cpu_percent": 95.985,
+          "max_rss_kb": 7368,
+          "wall_ns": 27927300,
+          "schedule_ns": 8513526
+        },
+        {
+          "run": 5,
+          "elapsed_ns": 23929262,
+          "throughput_per_s": 4178983.873,
+          "p50_ns": 12194421,
+          "p99_ns": 14929315,
+          "max_ns": 14974726,
+          "cpu_seconds": 0.027528,
+          "cpu_percent": 93.742,
+          "max_rss_kb": 7368,
+          "wall_ns": 29365630,
+          "schedule_ns": 8958393
+        }
+      ],
+      "metrics": {
+        "throughput_per_s": 4362341.494,
+        "p50_ns": 11616972,
+        "p99_ns": 14363850,
+        "max_ns": 14413048,
+        "elapsed_ns": 22923469,
+        "cpu_seconds": 0.026602,
+        "cpu_percent": 95.985,
+        "max_rss_kb": 7368,
+        "schedule_ns": 8408547
+      }
+    },
+    {
+      "workload": "timer",
+      "impl": "libuv",
+      "backend": "libuv-c",
+      "params": {
+        "timers": 100000,
+        "delay_ms": 0
+      },
+      "reps": 5,
+      "status": "ok",
+      "reason": "",
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ns": 42539099,
+          "throughput_per_s": 2350778.516,
+          "p50_ns": 35950635,
+          "p99_ns": 40415725,
+          "max_ns": 40520463,
+          "cpu_seconds": 0.05151,
+          "cpu_percent": 97.212,
+          "max_rss_kb": 20364,
+          "wall_ns": 52987360,
+          "schedule_ns": 11321212
+        },
+        {
+          "run": 2,
+          "elapsed_ns": 41327003,
+          "throughput_per_s": 2419725.427,
+          "p50_ns": 35016970,
+          "p99_ns": 39183187,
+          "max_ns": 39282710,
+          "cpu_seconds": 0.050093,
+          "cpu_percent": 98.218,
+          "max_rss_kb": 20360,
+          "wall_ns": 51001646,
+          "schedule_ns": 10782004
+        },
+        {
+          "run": 3,
+          "elapsed_ns": 40319471,
+          "throughput_per_s": 2480191.27,
+          "p50_ns": 33691471,
+          "p99_ns": 38117805,
+          "max_ns": 38185514,
+          "cpu_seconds": 0.049384,
+          "cpu_percent": 97.313,
+          "max_rss_kb": 20400,
+          "wall_ns": 50747661,
+          "schedule_ns": 11432358
+        },
+        {
+          "run": 4,
+          "elapsed_ns": 39932321,
+          "throughput_per_s": 2504237.107,
+          "p50_ns": 33486585,
+          "p99_ns": 37740074,
+          "max_ns": 37837413,
+          "cpu_seconds": 0.048873,
+          "cpu_percent": 96.634,
+          "max_rss_kb": 20392,
+          "wall_ns": 50575162,
+          "schedule_ns": 11129086
+        },
+        {
+          "run": 5,
+          "elapsed_ns": 39154276,
+          "throughput_per_s": 2553999.466,
+          "p50_ns": 32770122,
+          "p99_ns": 36981376,
+          "max_ns": 37079148,
+          "cpu_seconds": 0.047633,
+          "cpu_percent": 98.225,
+          "max_rss_kb": 20420,
+          "wall_ns": 48493831,
+          "schedule_ns": 11031428
+        }
+      ],
+      "metrics": {
+        "throughput_per_s": 2480191.27,
+        "p50_ns": 33691471,
+        "p99_ns": 38117805,
+        "max_ns": 38185514,
+        "elapsed_ns": 40319471,
+        "cpu_seconds": 0.049384,
+        "cpu_percent": 97.313,
+        "max_rss_kb": 20392,
+        "schedule_ns": 11129086
+      }
+    },
+    {
+      "workload": "timer",
+      "impl": "asio",
+      "backend": "asio-cpp",
+      "params": {
+        "timers": 100000,
+        "delay_ms": 0
+      },
+      "reps": 5,
+      "status": "ok",
+      "reason": "",
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ns": 33274078,
+          "throughput_per_s": 3005342.477,
+          "p50_ns": 21717725,
+          "p99_ns": 29152607,
+          "max_ns": 29302346,
+          "cpu_seconds": 0.040813,
+          "cpu_percent": 94.887,
+          "max_rss_kb": 40116,
+          "wall_ns": 43012328,
+          "schedule_ns": 19048595
+        },
+        {
+          "run": 2,
+          "elapsed_ns": 31524043,
+          "throughput_per_s": 3172181.944,
+          "p50_ns": 20330705,
+          "p99_ns": 27496768,
+          "max_ns": 27638076,
+          "cpu_seconds": 0.038746,
+          "cpu_percent": 95.217,
+          "max_rss_kb": 40184,
+          "wall_ns": 40692129,
+          "schedule_ns": 18789388
+        },
+        {
+          "run": 3,
+          "elapsed_ns": 31367890,
+          "throughput_per_s": 3187973.434,
+          "p50_ns": 19983265,
+          "p99_ns": 27386040,
+          "max_ns": 27528453,
+          "cpu_seconds": 0.03843,
+          "cpu_percent": 94.364,
+          "max_rss_kb": 40040,
+          "wall_ns": 40725211,
+          "schedule_ns": 18767247
+        },
+        {
+          "run": 4,
+          "elapsed_ns": 32166176,
+          "throughput_per_s": 3108855.712,
+          "p50_ns": 20962816,
+          "p99_ns": 28035275,
+          "max_ns": 28179964,
+          "cpu_seconds": 0.039398,
+          "cpu_percent": 93.54,
+          "max_rss_kb": 40216,
+          "wall_ns": 42118917,
+          "schedule_ns": 18834167
+        },
+        {
+          "run": 5,
+          "elapsed_ns": 32796957,
+          "throughput_per_s": 3049063.363,
+          "p50_ns": 20669168,
+          "p99_ns": 28272879,
+          "max_ns": 28426421,
+          "cpu_seconds": 0.040277,
+          "cpu_percent": 93.559,
+          "max_rss_kb": 40064,
+          "wall_ns": 43050007,
+          "schedule_ns": 19358580
+        }
+      ],
+      "metrics": {
+        "throughput_per_s": 3108855.712,
+        "p50_ns": 20669168,
+        "p99_ns": 28035275,
+        "max_ns": 28179964,
+        "elapsed_ns": 32166176,
+        "cpu_seconds": 0.039398,
+        "cpu_percent": 94.364,
+        "max_rss_kb": 40116,
+        "schedule_ns": 18834167
+      }
+    },
+    {
+      "workload": "tcp",
+      "impl": "anio",
+      "backend": "anlang-native",
+      "params": {
+        "connections": 1,
+        "messages": 200,
+        "payload": 64
+      },
+      "reps": 5,
+      "status": "ok",
+      "reason": "",
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ns": 1074903,
+          "throughput_per_s": 186063.301,
+          "p50_ns": 4865,
+          "p99_ns": 22571,
+          "max_ns": 39970,
+          "cpu_seconds": 0.003227,
+          "cpu_percent": 69.319,
+          "max_rss_kb": 1996,
+          "wall_ns": 4655281
+        },
+        {
+          "run": 2,
+          "elapsed_ns": 1059824,
+          "throughput_per_s": 188710.578,
+          "p50_ns": 4811,
+          "p99_ns": 20914,
+          "max_ns": 37716,
+          "cpu_seconds": 0.003222,
+          "cpu_percent": 70.861,
+          "max_rss_kb": 1928,
+          "wall_ns": 4546950
+        },
+        {
+          "run": 3,
+          "elapsed_ns": 1017441,
+          "throughput_per_s": 196571.595,
+          "p50_ns": 4764,
+          "p99_ns": 8612,
+          "max_ns": 37293,
+          "cpu_seconds": 0.002947,
+          "cpu_percent": 56.772,
+          "max_rss_kb": 1996,
+          "wall_ns": 5190933
+        },
+        {
+          "run": 4,
+          "elapsed_ns": 1009471,
+          "throughput_per_s": 198123.572,
+          "p50_ns": 4742,
+          "p99_ns": 9931,
+          "max_ns": 35607,
+          "cpu_seconds": 0.003094,
+          "cpu_percent": 66.336,
+          "max_rss_kb": 1928,
+          "wall_ns": 4664152
+        },
+        {
+          "run": 5,
+          "elapsed_ns": 1092680,
+          "throughput_per_s": 183036.205,
+          "p50_ns": 4833,
+          "p99_ns": 29951,
+          "max_ns": 38572,
+          "cpu_seconds": 0.003094,
+          "cpu_percent": 58.973,
+          "max_rss_kb": 1924,
+          "wall_ns": 5246492
+        }
+      ],
+      "metrics": {
+        "throughput_per_s": 188710.578,
+        "p50_ns": 4811,
+        "p99_ns": 20914,
+        "max_ns": 37716,
+        "elapsed_ns": 1059824,
+        "cpu_seconds": 0.003094,
+        "cpu_percent": 66.336,
+        "max_rss_kb": 1928,
+        "bytes_per_s": 24154953.984
+      }
+    },
+    {
+      "workload": "tcp",
+      "impl": "libuv",
+      "backend": "libuv-c",
+      "params": {
+        "connections": 1,
+        "messages": 200,
+        "payload": 64
+      },
+      "reps": 5,
+      "status": "ok",
+      "reason": "",
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ns": 1263808,
+          "throughput_per_s": 158251.886,
+          "p50_ns": 5844,
+          "p99_ns": 23111,
+          "max_ns": 40657,
+          "cpu_seconds": 0.003461,
+          "cpu_percent": 65.171,
+          "max_rss_kb": 2492,
+          "wall_ns": 5310672
+        },
+        {
+          "run": 2,
+          "elapsed_ns": 1236796,
+          "throughput_per_s": 161708.156,
+          "p50_ns": 5771,
+          "p99_ns": 11127,
+          "max_ns": 46991,
+          "cpu_seconds": 0.003465,
+          "cpu_percent": 76.377,
+          "max_rss_kb": 2520,
+          "wall_ns": 4536710
+        },
+        {
+          "run": 3,
+          "elapsed_ns": 1287949,
+          "throughput_per_s": 155285.652,
+          "p50_ns": 5802,
+          "p99_ns": 21454,
+          "max_ns": 64161,
+          "cpu_seconds": 0.003317,
+          "cpu_percent": 72.677,
+          "max_rss_kb": 2428,
+          "wall_ns": 4564060
+        },
+        {
+          "run": 4,
+          "elapsed_ns": 1221614,
+          "throughput_per_s": 163717.836,
+          "p50_ns": 5792,
+          "p99_ns": 11595,
+          "max_ns": 37973,
+          "cpu_seconds": 0.003221,
+          "cpu_percent": 70.231,
+          "max_rss_kb": 2476,
+          "wall_ns": 4586306
+        },
+        {
+          "run": 5,
+          "elapsed_ns": 1233085,
+          "throughput_per_s": 162194.82,
+          "p50_ns": 5821,
+          "p99_ns": 10918,
+          "max_ns": 42072,
+          "cpu_seconds": 0.003243,
+          "cpu_percent": 71.212,
+          "max_rss_kb": 2484,
+          "wall_ns": 4553979
+        }
+      ],
+      "metrics": {
+        "throughput_per_s": 161708.156,
+        "p50_ns": 5802,
+        "p99_ns": 11595,
+        "max_ns": 42072,
+        "elapsed_ns": 1236796,
+        "cpu_seconds": 0.003317,
+        "cpu_percent": 71.212,
+        "max_rss_kb": 2484,
+        "bytes_per_s": 20698643.968
+      }
+    },
+    {
+      "workload": "tcp",
+      "impl": "asio",
+      "backend": "asio-cpp",
+      "params": {
+        "connections": 1,
+        "messages": 200,
+        "payload": 64
+      },
+      "reps": 5,
+      "status": "ok",
+      "reason": "",
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ns": 1120771,
+          "throughput_per_s": 178448.586,
+          "p50_ns": 5061,
+          "p99_ns": 7169,
+          "max_ns": 84138,
+          "cpu_seconds": 0.003576,
+          "cpu_percent": 79.127,
+          "max_rss_kb": 4472,
+          "wall_ns": 4519333
+        },
+        {
+          "run": 2,
+          "elapsed_ns": 1033822,
+          "throughput_per_s": 193456.901,
+          "p50_ns": 5011,
+          "p99_ns": 6759,
+          "max_ns": 20873,
+          "cpu_seconds": 0.003371,
+          "cpu_percent": 74.751,
+          "max_rss_kb": 4524,
+          "wall_ns": 4509656
+        },
+        {
+          "run": 3,
+          "elapsed_ns": 1166804,
+          "throughput_per_s": 171408.394,
+          "p50_ns": 5016,
+          "p99_ns": 30607,
+          "max_ns": 81323,
+          "cpu_seconds": 0.003634,
+          "cpu_percent": 80.499,
+          "max_rss_kb": 4460,
+          "wall_ns": 4514317
+        },
+        {
+          "run": 4,
+          "elapsed_ns": 1046337,
+          "throughput_per_s": 191143.007,
+          "p50_ns": 5026,
+          "p99_ns": 8274,
+          "max_ns": 21178,
+          "cpu_seconds": 0.003679,
+          "cpu_percent": 81.358,
+          "max_rss_kb": 4456,
+          "wall_ns": 4521976
+        },
+        {
+          "run": 5,
+          "elapsed_ns": 1089576,
+          "throughput_per_s": 183557.641,
+          "p50_ns": 5034,
+          "p99_ns": 12330,
+          "max_ns": 47455,
+          "cpu_seconds": 0.00364,
+          "cpu_percent": 68.675,
+          "max_rss_kb": 4444,
+          "wall_ns": 5300290
+        }
+      ],
+      "metrics": {
+        "throughput_per_s": 183557.641,
+        "p50_ns": 5026,
+        "p99_ns": 8274,
+        "max_ns": 47455,
+        "elapsed_ns": 1089576,
+        "cpu_seconds": 0.003634,
+        "cpu_percent": 79.127,
+        "max_rss_kb": 4460,
+        "bytes_per_s": 23495378.048
+      }
+    },
+    {
+      "workload": "tcp",
+      "impl": "anio",
+      "backend": "anlang-native",
+      "params": {
+        "connections": 1,
+        "messages": 200,
+        "payload": 4096
+      },
+      "reps": 5,
+      "status": "ok",
+      "reason": "",
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ns": 1116905,
+          "throughput_per_s": 179066.259,
+          "p50_ns": 5119,
+          "p99_ns": 10783,
+          "max_ns": 34196,
+          "cpu_seconds": 0.003014,
+          "cpu_percent": 65.705,
+          "max_rss_kb": 1996,
+          "wall_ns": 4587147
+        },
+        {
+          "run": 2,
+          "elapsed_ns": 1109959,
+          "throughput_per_s": 180186.836,
+          "p50_ns": 5117,
+          "p99_ns": 8057,
+          "max_ns": 41515,
+          "cpu_seconds": 0.002957,
+          "cpu_percent": 65.478,
+          "max_rss_kb": 1996,
+          "wall_ns": 4516045
+        },
+        {
+          "run": 3,
+          "elapsed_ns": 1117646,
+          "throughput_per_s": 178947.538,
+          "p50_ns": 5147,
+          "p99_ns": 12501,
+          "max_ns": 32463,
+          "cpu_seconds": 0.003023,
+          "cpu_percent": 58.588,
+          "max_rss_kb": 1924,
+          "wall_ns": 5159730
+        },
+        {
+          "run": 4,
+          "elapsed_ns": 1130284,
+          "throughput_per_s": 176946.679,
+          "p50_ns": 5196,
+          "p99_ns": 13123,
+          "max_ns": 35415,
+          "cpu_seconds": 0.003068,
+          "cpu_percent": 67.577,
+          "max_rss_kb": 1928,
+          "wall_ns": 4539978
+        },
+        {
+          "run": 5,
+          "elapsed_ns": 1115547,
+          "throughput_per_s": 179284.244,
+          "p50_ns": 5117,
+          "p99_ns": 11372,
+          "max_ns": 39440,
+          "cpu_seconds": 0.00324,
+          "cpu_percent": 71.652,
+          "max_rss_kb": 1996,
+          "wall_ns": 4521865
+        }
+      ],
+      "metrics": {
+        "throughput_per_s": 179066.259,
+        "p50_ns": 5119,
+        "p99_ns": 11372,
+        "max_ns": 35415,
+        "elapsed_ns": 1116905,
+        "cpu_seconds": 0.003023,
+        "cpu_percent": 65.705,
+        "max_rss_kb": 1996,
+        "bytes_per_s": 1466910793.728
+      }
+    },
+    {
+      "workload": "tcp",
+      "impl": "libuv",
+      "backend": "libuv-c",
+      "params": {
+        "connections": 1,
+        "messages": 200,
+        "payload": 4096
+      },
+      "reps": 5,
+      "status": "ok",
+      "reason": "",
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ns": 1355933,
+          "throughput_per_s": 147499.913,
+          "p50_ns": 6470,
+          "p99_ns": 10265,
+          "max_ns": 28394,
+          "cpu_seconds": 0.00367,
+          "cpu_percent": 79.87,
+          "max_rss_kb": 2472,
+          "wall_ns": 4594940
+        },
+        {
+          "run": 2,
+          "elapsed_ns": 1390153,
+          "throughput_per_s": 143869.056,
+          "p50_ns": 6436,
+          "p99_ns": 14035,
+          "max_ns": 33753,
+          "cpu_seconds": 0.003532,
+          "cpu_percent": 66.426,
+          "max_rss_kb": 2488,
+          "wall_ns": 5317207
+        },
+        {
+          "run": 3,
+          "elapsed_ns": 1355465,
+          "throughput_per_s": 147550.84,
+          "p50_ns": 6353,
+          "p99_ns": 11387,
+          "max_ns": 32133,
+          "cpu_seconds": 0.003286,
+          "cpu_percent": 73.165,
+          "max_rss_kb": 2504,
+          "wall_ns": 4491240
+        },
+        {
+          "run": 4,
+          "elapsed_ns": 1579697,
+          "throughput_per_s": 126606.558,
+          "p50_ns": 7292,
+          "p99_ns": 24164,
+          "max_ns": 36198,
+          "cpu_seconds": 0.003654,
+          "cpu_percent": 81.195,
+          "max_rss_kb": 2504,
+          "wall_ns": 4500288
+        },
+        {
+          "run": 5,
+          "elapsed_ns": 1569270,
+          "throughput_per_s": 127447.794,
+          "p50_ns": 7319,
+          "p99_ns": 21891,
+          "max_ns": 31960,
+          "cpu_seconds": 0.003375,
+          "cpu_percent": 75.132,
+          "max_rss_kb": 2492,
+          "wall_ns": 4492092
+        }
+      ],
+      "metrics": {
+        "throughput_per_s": 143869.056,
+        "p50_ns": 6470,
+        "p99_ns": 14035,
+        "max_ns": 32133,
+        "elapsed_ns": 1390153,
+        "cpu_seconds": 0.003532,
+        "cpu_percent": 75.132,
+        "max_rss_kb": 2492,
+        "bytes_per_s": 1178575306.752
+      }
+    },
+    {
+      "workload": "tcp",
+      "impl": "asio",
+      "backend": "asio-cpp",
+      "params": {
+        "connections": 1,
+        "messages": 200,
+        "payload": 4096
+      },
+      "reps": 5,
+      "status": "ok",
+      "reason": "",
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ns": 1185864,
+          "throughput_per_s": 168653.404,
+          "p50_ns": 5508,
+          "p99_ns": 8463,
+          "max_ns": 49214,
+          "cpu_seconds": 0.003463,
+          "cpu_percent": 76.739,
+          "max_rss_kb": 4540,
+          "wall_ns": 4512681
+        },
+        {
+          "run": 2,
+          "elapsed_ns": 1184998,
+          "throughput_per_s": 168776.656,
+          "p50_ns": 5624,
+          "p99_ns": 9584,
+          "max_ns": 22782,
+          "cpu_seconds": 0.003896,
+          "cpu_percent": 86.453,
+          "max_rss_kb": 4444,
+          "wall_ns": 4506511
+        },
+        {
+          "run": 3,
+          "elapsed_ns": 1263205,
+          "throughput_per_s": 158327.429,
+          "p50_ns": 5418,
+          "p99_ns": 21353,
+          "max_ns": 107658,
+          "cpu_seconds": 0.004011,
+          "cpu_percent": 87.221,
+          "max_rss_kb": 4464,
+          "wall_ns": 4598674
+        },
+        {
+          "run": 4,
+          "elapsed_ns": 1237554,
+          "throughput_per_s": 161609.11,
+          "p50_ns": 5380,
+          "p99_ns": 21353,
+          "max_ns": 81726,
+          "cpu_seconds": 0.003722,
+          "cpu_percent": 68.998,
+          "max_rss_kb": 4408,
+          "wall_ns": 5394368
+        },
+        {
+          "run": 5,
+          "elapsed_ns": 1243830,
+          "throughput_per_s": 160793.678,
+          "p50_ns": 5488,
+          "p99_ns": 29628,
+          "max_ns": 47210,
+          "cpu_seconds": 0.003762,
+          "cpu_percent": 71.274,
+          "max_rss_kb": 4448,
+          "wall_ns": 5278194
+        }
+      ],
+      "metrics": {
+        "throughput_per_s": 161609.11,
+        "p50_ns": 5488,
+        "p99_ns": 21353,
+        "max_ns": 49214,
+        "elapsed_ns": 1237554,
+        "cpu_seconds": 0.003762,
+        "cpu_percent": 76.739,
+        "max_rss_kb": 4448,
+        "bytes_per_s": 1323901829.12
+      }
+    },
+    {
+      "workload": "tcp",
+      "impl": "anio",
+      "backend": "anlang-native",
+      "params": {
+        "connections": 64,
+        "messages": 200,
+        "payload": 64
+      },
+      "reps": 5,
+      "status": "ok",
+      "reason": "",
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ns": 57486308,
+          "throughput_per_s": 222661.716,
+          "p50_ns": 284306,
+          "p99_ns": 344038,
+          "max_ns": 475001,
+          "cpu_seconds": 0.061307,
+          "cpu_percent": 98.634,
+          "max_rss_kb": 1928,
+          "wall_ns": 62155790
+        },
+        {
+          "run": 2,
+          "elapsed_ns": 58869343,
+          "throughput_per_s": 217430.658,
+          "p50_ns": 288820,
+          "p99_ns": 432214,
+          "max_ns": 486191,
+          "cpu_seconds": 0.062642,
+          "cpu_percent": 97.346,
+          "max_rss_kb": 1928,
+          "wall_ns": 64349927
+        },
+        {
+          "run": 3,
+          "elapsed_ns": 57861639,
+          "throughput_per_s": 221217.377,
+          "p50_ns": 286118,
+          "p99_ns": 334350,
+          "max_ns": 493028,
+          "cpu_seconds": 0.061608,
+          "cpu_percent": 97.96,
+          "max_rss_kb": 1920,
+          "wall_ns": 62891288
+        },
+        {
+          "run": 4,
+          "elapsed_ns": 58795259,
+          "throughput_per_s": 217704.628,
+          "p50_ns": 289571,
+          "p99_ns": 363653,
+          "max_ns": 510024,
+          "cpu_seconds": 0.062575,
+          "cpu_percent": 97.41,
+          "max_rss_kb": 1924,
+          "wall_ns": 64238926
+        },
+        {
+          "run": 5,
+          "elapsed_ns": 57729145,
+          "throughput_per_s": 221725.092,
+          "p50_ns": 285462,
+          "p99_ns": 323251,
+          "max_ns": 476376,
+          "cpu_seconds": 0.061589,
+          "cpu_percent": 95.819,
+          "max_rss_kb": 1924,
+          "wall_ns": 64276227
+        }
+      ],
+      "metrics": {
+        "throughput_per_s": 221217.377,
+        "p50_ns": 286118,
+        "p99_ns": 344038,
+        "max_ns": 486191,
+        "elapsed_ns": 57861639,
+        "cpu_seconds": 0.061608,
+        "cpu_percent": 97.41,
+        "max_rss_kb": 1924,
+        "bytes_per_s": 28315824.256
+      }
+    },
+    {
+      "workload": "tcp",
+      "impl": "libuv",
+      "backend": "libuv-c",
+      "params": {
+        "connections": 64,
+        "messages": 200,
+        "payload": 64
+      },
+      "reps": 5,
+      "status": "ok",
+      "reason": "",
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ns": 68371435,
+          "throughput_per_s": 187212.686,
+          "p50_ns": 338512,
+          "p99_ns": 387590,
+          "max_ns": 545422,
+          "cpu_seconds": 0.07297,
+          "cpu_percent": 97.851,
+          "max_rss_kb": 2660,
+          "wall_ns": 74572793
+        },
+        {
+          "run": 2,
+          "elapsed_ns": 69394502,
+          "throughput_per_s": 184452.653,
+          "p50_ns": 342052,
+          "p99_ns": 400156,
+          "max_ns": 546066,
+          "cpu_seconds": 0.073967,
+          "cpu_percent": 97.948,
+          "max_rss_kb": 2692,
+          "wall_ns": 75516458
+        },
+        {
+          "run": 3,
+          "elapsed_ns": 68159397,
+          "throughput_per_s": 187795.089,
+          "p50_ns": 334870,
+          "p99_ns": 470502,
+          "max_ns": 587733,
+          "cpu_seconds": 0.072618,
+          "cpu_percent": 97.43,
+          "max_rss_kb": 2732,
+          "wall_ns": 74533830
+        },
+        {
+          "run": 4,
+          "elapsed_ns": 69194346,
+          "throughput_per_s": 184986.213,
+          "p50_ns": 342071,
+          "p99_ns": 395212,
+          "max_ns": 547634,
+          "cpu_seconds": 0.073613,
+          "cpu_percent": 97.782,
+          "max_rss_kb": 2752,
+          "wall_ns": 75282870
+        },
+        {
+          "run": 5,
+          "elapsed_ns": 69378658,
+          "throughput_per_s": 184494.776,
+          "p50_ns": 341695,
+          "p99_ns": 472075,
+          "max_ns": 539859,
+          "cpu_seconds": 0.073843,
+          "cpu_percent": 98.976,
+          "max_rss_kb": 2688,
+          "wall_ns": 74607242
+        }
+      ],
+      "metrics": {
+        "throughput_per_s": 184986.213,
+        "p50_ns": 341695,
+        "p99_ns": 400156,
+        "max_ns": 546066,
+        "elapsed_ns": 69194346,
+        "cpu_seconds": 0.073613,
+        "cpu_percent": 97.851,
+        "max_rss_kb": 2692,
+        "bytes_per_s": 23678235.264
+      }
+    },
+    {
+      "workload": "tcp",
+      "impl": "asio",
+      "backend": "asio-cpp",
+      "params": {
+        "connections": 64,
+        "messages": 200,
+        "payload": 64
+      },
+      "reps": 5,
+      "status": "ok",
+      "reason": "",
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ns": 66860355,
+          "throughput_per_s": 191443.794,
+          "p50_ns": 329278,
+          "p99_ns": 397791,
+          "max_ns": 609956,
+          "cpu_seconds": 0.071732,
+          "cpu_percent": 98.463,
+          "max_rss_kb": 4536,
+          "wall_ns": 72852008
+        },
+        {
+          "run": 2,
+          "elapsed_ns": 66218053,
+          "throughput_per_s": 193300.76,
+          "p50_ns": 327802,
+          "p99_ns": 371077,
+          "max_ns": 530930,
+          "cpu_seconds": 0.070943,
+          "cpu_percent": 97.803,
+          "max_rss_kb": 4456,
+          "wall_ns": 72536584
+        },
+        {
+          "run": 3,
+          "elapsed_ns": 66906574,
+          "throughput_per_s": 191311.544,
+          "p50_ns": 327710,
+          "p99_ns": 515521,
+          "max_ns": 548433,
+          "cpu_seconds": 0.071669,
+          "cpu_percent": 98.855,
+          "max_rss_kb": 4436,
+          "wall_ns": 72498965
+        },
+        {
+          "run": 4,
+          "elapsed_ns": 67066295,
+          "throughput_per_s": 190855.928,
+          "p50_ns": 329959,
+          "p99_ns": 433341,
+          "max_ns": 551399,
+          "cpu_seconds": 0.071898,
+          "cpu_percent": 98.615,
+          "max_rss_kb": 4436,
+          "wall_ns": 72907419
+        },
+        {
+          "run": 5,
+          "elapsed_ns": 67466426,
+          "throughput_per_s": 189723.997,
+          "p50_ns": 328164,
+          "p99_ns": 511778,
+          "max_ns": 659787,
+          "cpu_seconds": 0.07228,
+          "cpu_percent": 96.58,
+          "max_rss_kb": 4444,
+          "wall_ns": 74839274
+        }
+      ],
+      "metrics": {
+        "throughput_per_s": 191311.544,
+        "p50_ns": 328164,
+        "p99_ns": 433341,
+        "max_ns": 551399,
+        "elapsed_ns": 66906574,
+        "cpu_seconds": 0.071732,
+        "cpu_percent": 98.463,
+        "max_rss_kb": 4444,
+        "bytes_per_s": 24487877.632
+      }
+    },
+    {
+      "workload": "tcp",
+      "impl": "anio",
+      "backend": "anlang-native",
+      "params": {
+        "connections": 64,
+        "messages": 200,
+        "payload": 4096
+      },
+      "reps": 5,
+      "status": "ok",
+      "reason": "",
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ns": 67278290,
+          "throughput_per_s": 190254.538,
+          "p50_ns": 331910,
+          "p99_ns": 406037,
+          "max_ns": 537449,
+          "cpu_seconds": 0.071047,
+          "cpu_percent": 97.938,
+          "max_rss_kb": 1928,
+          "wall_ns": 72543071
+        },
+        {
+          "run": 2,
+          "elapsed_ns": 69290219,
+          "throughput_per_s": 184730.258,
+          "p50_ns": 339981,
+          "p99_ns": 478407,
+          "max_ns": 692046,
+          "cpu_seconds": 0.073154,
+          "cpu_percent": 98.085,
+          "max_rss_kb": 1924,
+          "wall_ns": 74582447
+        },
+        {
+          "run": 3,
+          "elapsed_ns": 68081752,
+          "throughput_per_s": 188009.263,
+          "p50_ns": 336594,
+          "p99_ns": 435073,
+          "max_ns": 535613,
+          "cpu_seconds": 0.071851,
+          "cpu_percent": 96.411,
+          "max_rss_kb": 1920,
+          "wall_ns": 74525984
+        },
+        {
+          "run": 4,
+          "elapsed_ns": 67221601,
+          "throughput_per_s": 190414.983,
+          "p50_ns": 331589,
+          "p99_ns": 388124,
+          "max_ns": 536860,
+          "cpu_seconds": 0.07086,
+          "cpu_percent": 97.194,
+          "max_rss_kb": 1928,
+          "wall_ns": 72905842
+        },
+        {
+          "run": 5,
+          "elapsed_ns": 69978746,
+          "throughput_per_s": 182912.68,
+          "p50_ns": 328738,
+          "p99_ns": 536399,
+          "max_ns": 680024,
+          "cpu_seconds": 0.073473,
+          "cpu_percent": 97.425,
+          "max_rss_kb": 1924,
+          "wall_ns": 75415216
+        }
+      ],
+      "metrics": {
+        "throughput_per_s": 188009.263,
+        "p50_ns": 331910,
+        "p99_ns": 435073,
+        "max_ns": 537449,
+        "elapsed_ns": 68081752,
+        "cpu_seconds": 0.071851,
+        "cpu_percent": 97.425,
+        "max_rss_kb": 1924,
+        "bytes_per_s": 1540171882.496
+      }
+    },
+    {
+      "workload": "tcp",
+      "impl": "libuv",
+      "backend": "libuv-c",
+      "params": {
+        "connections": 64,
+        "messages": 200,
+        "payload": 4096
+      },
+      "reps": 5,
+      "status": "ok",
+      "reason": "",
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ns": 89088714,
+          "throughput_per_s": 143677.009,
+          "p50_ns": 416407,
+          "p99_ns": 751093,
+          "max_ns": 780830,
+          "cpu_seconds": 0.093714,
+          "cpu_percent": 98.567,
+          "max_rss_kb": 3616,
+          "wall_ns": 95076878
+        },
+        {
+          "run": 2,
+          "elapsed_ns": 80895328,
+          "throughput_per_s": 158229.163,
+          "p50_ns": 397117,
+          "p99_ns": 522210,
+          "max_ns": 626026,
+          "cpu_seconds": 0.085771,
+          "cpu_percent": 97.512,
+          "max_rss_kb": 3640,
+          "wall_ns": 87959721
+        },
+        {
+          "run": 3,
+          "elapsed_ns": 82013417,
+          "throughput_per_s": 156072.024,
+          "p50_ns": 400647,
+          "p99_ns": 601852,
+          "max_ns": 718733,
+          "cpu_seconds": 0.086463,
+          "cpu_percent": 98.591,
+          "max_rss_kb": 3572,
+          "wall_ns": 87698914
+        },
+        {
+          "run": 4,
+          "elapsed_ns": 85503892,
+          "throughput_per_s": 149700.788,
+          "p50_ns": 424126,
+          "p99_ns": 498926,
+          "max_ns": 606596,
+          "cpu_seconds": 0.090079,
+          "cpu_percent": 98.333,
+          "max_rss_kb": 3624,
+          "wall_ns": 91605772
+        },
+        {
+          "run": 5,
+          "elapsed_ns": 80720337,
+          "throughput_per_s": 158572.182,
+          "p50_ns": 396708,
+          "p99_ns": 486574,
+          "max_ns": 627894,
+          "cpu_seconds": 0.084975,
+          "cpu_percent": 97.051,
+          "max_rss_kb": 3604,
+          "wall_ns": 87556637
+        }
+      ],
+      "metrics": {
+        "throughput_per_s": 156072.024,
+        "p50_ns": 400647,
+        "p99_ns": 522210,
+        "max_ns": 627894,
+        "elapsed_ns": 82013417,
+        "cpu_seconds": 0.086463,
+        "cpu_percent": 98.333,
+        "max_rss_kb": 3616,
+        "bytes_per_s": 1278542020.608
+      }
+    },
+    {
+      "workload": "tcp",
+      "impl": "asio",
+      "backend": "asio-cpp",
+      "params": {
+        "connections": 64,
+        "messages": 200,
+        "payload": 4096
+      },
+      "reps": 5,
+      "status": "ok",
+      "reason": "",
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ns": 75329892,
+          "throughput_per_s": 169919.267,
+          "p50_ns": 371119,
+          "p99_ns": 449502,
+          "max_ns": 650927,
+          "cpu_seconds": 0.080275,
+          "cpu_percent": 98.386,
+          "max_rss_kb": 5188,
+          "wall_ns": 81591911
+        },
+        {
+          "run": 2,
+          "elapsed_ns": 95679707,
+          "throughput_per_s": 133779.674,
+          "p50_ns": 474138,
+          "p99_ns": 601695,
+          "max_ns": 760302,
+          "cpu_seconds": 0.100311,
+          "cpu_percent": 98.28,
+          "max_rss_kb": 5132,
+          "wall_ns": 102066552
+        },
+        {
+          "run": 3,
+          "elapsed_ns": 88858691,
+          "throughput_per_s": 144048.937,
+          "p50_ns": 438442,
+          "p99_ns": 518164,
+          "max_ns": 700172,
+          "cpu_seconds": 0.09353,
+          "cpu_percent": 97.514,
+          "max_rss_kb": 5128,
+          "wall_ns": 95914372
+        },
+        {
+          "run": 4,
+          "elapsed_ns": 79339731,
+          "throughput_per_s": 161331.528,
+          "p50_ns": 390279,
+          "p99_ns": 535063,
+          "max_ns": 675553,
+          "cpu_seconds": 0.084188,
+          "cpu_percent": 98.139,
+          "max_rss_kb": 5128,
+          "wall_ns": 85784296
+        },
+        {
+          "run": 5,
+          "elapsed_ns": 76479411,
+          "throughput_per_s": 167365.306,
+          "p50_ns": 381303,
+          "p99_ns": 481775,
+          "max_ns": 603965,
+          "cpu_seconds": 0.081091,
+          "cpu_percent": 97.525,
+          "max_rss_kb": 5076,
+          "wall_ns": 83148594
+        }
+      ],
+      "metrics": {
+        "throughput_per_s": 161331.528,
+        "p50_ns": 390279,
+        "p99_ns": 518164,
+        "max_ns": 675553,
+        "elapsed_ns": 79339731,
+        "cpu_seconds": 0.084188,
+        "cpu_percent": 98.139,
+        "max_rss_kb": 5128,
+        "bytes_per_s": 1321627877.376
+      }
+    },
+    {
+      "workload": "tcp",
+      "impl": "anio",
+      "backend": "anlang-native",
+      "params": {
+        "connections": 256,
+        "messages": 200,
+        "payload": 64
+      },
+      "reps": 5,
+      "status": "ok",
+      "reason": "",
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ns": 262719106,
+          "throughput_per_s": 194884.951,
+          "p50_ns": 1298195,
+          "p99_ns": 1702807,
+          "max_ns": 2241130,
+          "cpu_seconds": 0.270569,
+          "cpu_percent": 98.696,
+          "max_rss_kb": 2444,
+          "wall_ns": 274143975
+        },
+        {
+          "run": 2,
+          "elapsed_ns": 273178722,
+          "throughput_per_s": 187423.089,
+          "p50_ns": 1351813,
+          "p99_ns": 1607400,
+          "max_ns": 2096389,
+          "cpu_seconds": 0.280768,
+          "cpu_percent": 98.697,
+          "max_rss_kb": 2376,
+          "wall_ns": 284474079
+        },
+        {
+          "run": 3,
+          "elapsed_ns": 271800846,
+          "throughput_per_s": 188373.218,
+          "p50_ns": 1343466,
+          "p99_ns": 1703030,
+          "max_ns": 2075334,
+          "cpu_seconds": 0.279892,
+          "cpu_percent": 99.088,
+          "max_rss_kb": 2444,
+          "wall_ns": 282469229
+        },
+        {
+          "run": 4,
+          "elapsed_ns": 284943741,
+          "throughput_per_s": 179684.593,
+          "p50_ns": 1413034,
+          "p99_ns": 2012386,
+          "max_ns": 2259430,
+          "cpu_seconds": 0.291865,
+          "cpu_percent": 99.04,
+          "max_rss_kb": 2376,
+          "wall_ns": 294693823
+        },
+        {
+          "run": 5,
+          "elapsed_ns": 272386091,
+          "throughput_per_s": 187968.482,
+          "p50_ns": 1343215,
+          "p99_ns": 1636455,
+          "max_ns": 2325710,
+          "cpu_seconds": 0.280116,
+          "cpu_percent": 99.216,
+          "max_rss_kb": 2444,
+          "wall_ns": 282329282
+        }
+      ],
+      "metrics": {
+        "throughput_per_s": 187968.482,
+        "p50_ns": 1343466,
+        "p99_ns": 1702807,
+        "max_ns": 2241130,
+        "elapsed_ns": 272386091,
+        "cpu_seconds": 0.280116,
+        "cpu_percent": 99.04,
+        "max_rss_kb": 2444,
+        "bytes_per_s": 24059965.696
+      }
+    },
+    {
+      "workload": "tcp",
+      "impl": "libuv",
+      "backend": "libuv-c",
+      "params": {
+        "connections": 256,
+        "messages": 200,
+        "payload": 64
+      },
+      "reps": 5,
+      "status": "ok",
+      "reason": "",
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ns": 345764635,
+          "throughput_per_s": 148077.608,
+          "p50_ns": 1670146,
+          "p99_ns": 2451099,
+          "max_ns": 2514019,
+          "cpu_seconds": 0.355564,
+          "cpu_percent": 98.923,
+          "max_rss_kb": 3628,
+          "wall_ns": 359436340
+        },
+        {
+          "run": 2,
+          "elapsed_ns": 358827229,
+          "throughput_per_s": 142687.053,
+          "p50_ns": 1759463,
+          "p99_ns": 2577758,
+          "max_ns": 2756222,
+          "cpu_seconds": 0.369144,
+          "cpu_percent": 99.196,
+          "max_rss_kb": 3596,
+          "wall_ns": 372136813
+        },
+        {
+          "run": 3,
+          "elapsed_ns": 353243530,
+          "throughput_per_s": 144942.499,
+          "p50_ns": 1751139,
+          "p99_ns": 2218173,
+          "max_ns": 2745635,
+          "cpu_seconds": 0.363039,
+          "cpu_percent": 98.392,
+          "max_rss_kb": 3544,
+          "wall_ns": 368972320
+        },
+        {
+          "run": 4,
+          "elapsed_ns": 344024024,
+          "throughput_per_s": 148826.816,
+          "p50_ns": 1704482,
+          "p99_ns": 2110142,
+          "max_ns": 2705535,
+          "cpu_seconds": 0.3535,
+          "cpu_percent": 98.958,
+          "max_rss_kb": 3644,
+          "wall_ns": 357223036
+        },
+        {
+          "run": 5,
+          "elapsed_ns": 353627437,
+          "throughput_per_s": 144785.146,
+          "p50_ns": 1714132,
+          "p99_ns": 2849129,
+          "max_ns": 3152169,
+          "cpu_seconds": 0.362994,
+          "cpu_percent": 99.019,
+          "max_rss_kb": 3588,
+          "wall_ns": 366591689
+        }
+      ],
+      "metrics": {
+        "throughput_per_s": 144942.499,
+        "p50_ns": 1714132,
+        "p99_ns": 2451099,
+        "max_ns": 2745635,
+        "elapsed_ns": 353243530,
+        "cpu_seconds": 0.362994,
+        "cpu_percent": 98.958,
+        "max_rss_kb": 3596,
+        "bytes_per_s": 18552639.872
+      }
+    },
+    {
+      "workload": "tcp",
+      "impl": "asio",
+      "backend": "asio-cpp",
+      "params": {
+        "connections": 256,
+        "messages": 200,
+        "payload": 64
+      },
+      "reps": 5,
+      "status": "ok",
+      "reason": "",
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ns": 321840589,
+          "throughput_per_s": 159084.969,
+          "p50_ns": 1544251,
+          "p99_ns": 2779485,
+          "max_ns": 3237474,
+          "cpu_seconds": 0.332526,
+          "cpu_percent": 98.917,
+          "max_rss_kb": 4872,
+          "wall_ns": 336166205
+        },
+        {
+          "run": 2,
+          "elapsed_ns": 305714433,
+          "throughput_per_s": 167476.555,
+          "p50_ns": 1512063,
+          "p99_ns": 2076761,
+          "max_ns": 2336262,
+          "cpu_seconds": 0.314938,
+          "cpu_percent": 98.547,
+          "max_rss_kb": 4872,
+          "wall_ns": 319581953
+        },
+        {
+          "run": 3,
+          "elapsed_ns": 307626154,
+          "throughput_per_s": 166435.784,
+          "p50_ns": 1511893,
+          "p99_ns": 2200104,
+          "max_ns": 2709392,
+          "cpu_seconds": 0.317253,
+          "cpu_percent": 98.585,
+          "max_rss_kb": 4872,
+          "wall_ns": 321807547
+        },
+        {
+          "run": 4,
+          "elapsed_ns": 296744126,
+          "throughput_per_s": 172539.22,
+          "p50_ns": 1474811,
+          "p99_ns": 1676861,
+          "max_ns": 2289403,
+          "cpu_seconds": 0.305813,
+          "cpu_percent": 99.273,
+          "max_rss_kb": 4860,
+          "wall_ns": 308053293
+        },
+        {
+          "run": 5,
+          "elapsed_ns": 300428202,
+          "throughput_per_s": 170423.415,
+          "p50_ns": 1490397,
+          "p99_ns": 1673310,
+          "max_ns": 2278855,
+          "cpu_seconds": 0.309662,
+          "cpu_percent": 99.113,
+          "max_rss_kb": 4860,
+          "wall_ns": 312434018
+        }
+      ],
+      "metrics": {
+        "throughput_per_s": 167476.555,
+        "p50_ns": 1511893,
+        "p99_ns": 2076761,
+        "max_ns": 2336262,
+        "elapsed_ns": 305714433,
+        "cpu_seconds": 0.314938,
+        "cpu_percent": 98.917,
+        "max_rss_kb": 4872,
+        "bytes_per_s": 21436999.04
+      }
+    },
+    {
+      "workload": "tcp",
+      "impl": "anio",
+      "backend": "anlang-native",
+      "params": {
+        "connections": 256,
+        "messages": 200,
+        "payload": 4096
+      },
+      "reps": 5,
+      "status": "ok",
+      "reason": "",
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ns": 330334638,
+          "throughput_per_s": 154994.342,
+          "p50_ns": 1619323,
+          "p99_ns": 2391290,
+          "max_ns": 2673624,
+          "cpu_seconds": 0.337075,
+          "cpu_percent": 98.764,
+          "max_rss_kb": 2376,
+          "wall_ns": 341292730
+        },
+        {
+          "run": 2,
+          "elapsed_ns": 335229195,
+          "throughput_per_s": 152731.328,
+          "p50_ns": 1663998,
+          "p99_ns": 1967310,
+          "max_ns": 2604213,
+          "cpu_seconds": 0.341891,
+          "cpu_percent": 98.753,
+          "max_rss_kb": 2376,
+          "wall_ns": 346208149
+        },
+        {
+          "run": 3,
+          "elapsed_ns": 331475709,
+          "throughput_per_s": 154460.79,
+          "p50_ns": 1636194,
+          "p99_ns": 2185582,
+          "max_ns": 2522645,
+          "cpu_seconds": 0.337871,
+          "cpu_percent": 98.912,
+          "max_rss_kb": 2376,
+          "wall_ns": 341586447
+        },
+        {
+          "run": 4,
+          "elapsed_ns": 318374888,
+          "throughput_per_s": 160816.704,
+          "p50_ns": 1562826,
+          "p99_ns": 2170334,
+          "max_ns": 2651234,
+          "cpu_seconds": 0.325557,
+          "cpu_percent": 99.013,
+          "max_rss_kb": 2376,
+          "wall_ns": 328802515
+        },
+        {
+          "run": 5,
+          "elapsed_ns": 328861259,
+          "throughput_per_s": 155688.755,
+          "p50_ns": 1629094,
+          "p99_ns": 1820833,
+          "max_ns": 2629618,
+          "cpu_seconds": 0.335822,
+          "cpu_percent": 98.949,
+          "max_rss_kb": 2376,
+          "wall_ns": 339388148
+        }
+      ],
+      "metrics": {
+        "throughput_per_s": 154994.342,
+        "p50_ns": 1629094,
+        "p99_ns": 2170334,
+        "max_ns": 2629618,
+        "elapsed_ns": 330334638,
+        "cpu_seconds": 0.337075,
+        "cpu_percent": 98.912,
+        "max_rss_kb": 2376,
+        "bytes_per_s": 1269713649.664
+      }
+    },
+    {
+      "workload": "tcp",
+      "impl": "libuv",
+      "backend": "libuv-c",
+      "params": {
+        "connections": 256,
+        "messages": 200,
+        "payload": 4096
+      },
+      "reps": 5,
+      "status": "ok",
+      "reason": "",
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ns": 452716097,
+          "throughput_per_s": 113095.161,
+          "p50_ns": 2229936,
+          "p99_ns": 3628592,
+          "max_ns": 4851179,
+          "cpu_seconds": 0.462609,
+          "cpu_percent": 98.999,
+          "max_rss_kb": 6692,
+          "wall_ns": 467287788
+        },
+        {
+          "run": 2,
+          "elapsed_ns": 378838927,
+          "throughput_per_s": 135149.786,
+          "p50_ns": 1839542,
+          "p99_ns": 2701835,
+          "max_ns": 2923888,
+          "cpu_seconds": 0.388993,
+          "cpu_percent": 99.163,
+          "max_rss_kb": 6736,
+          "wall_ns": 392276804
+        },
+        {
+          "run": 3,
+          "elapsed_ns": 376002504,
+          "throughput_per_s": 136169.306,
+          "p50_ns": 1849933,
+          "p99_ns": 2368187,
+          "max_ns": 2542983,
+          "cpu_seconds": 0.386426,
+          "cpu_percent": 99.232,
+          "max_rss_kb": 6700,
+          "wall_ns": 389415363
+        },
+        {
+          "run": 4,
+          "elapsed_ns": 398380005,
+          "throughput_per_s": 128520.506,
+          "p50_ns": 2004577,
+          "p99_ns": 2291141,
+          "max_ns": 2947381,
+          "cpu_seconds": 0.408362,
+          "cpu_percent": 99.003,
+          "max_rss_kb": 6732,
+          "wall_ns": 412473010
+        },
+        {
+          "run": 5,
+          "elapsed_ns": 371599494,
+          "throughput_per_s": 137782.75,
+          "p50_ns": 1827620,
+          "p99_ns": 2258292,
+          "max_ns": 2852671,
+          "cpu_seconds": 0.382424,
+          "cpu_percent": 99.238,
+          "max_rss_kb": 6768,
+          "wall_ns": 385362111
+        }
+      ],
+      "metrics": {
+        "throughput_per_s": 135149.786,
+        "p50_ns": 1849933,
+        "p99_ns": 2368187,
+        "max_ns": 2923888,
+        "elapsed_ns": 378838927,
+        "cpu_seconds": 0.388993,
+        "cpu_percent": 99.163,
+        "max_rss_kb": 6732,
+        "bytes_per_s": 1107147046.912
+      }
+    },
+    {
+      "workload": "tcp",
+      "impl": "asio",
+      "backend": "asio-cpp",
+      "params": {
+        "connections": 256,
+        "messages": 200,
+        "payload": 4096
+      },
+      "reps": 5,
+      "status": "ok",
+      "reason": "",
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ns": 330752563,
+          "throughput_per_s": 154798.498,
+          "p50_ns": 1642402,
+          "p99_ns": 1945868,
+          "max_ns": 2443138,
+          "cpu_seconds": 0.339957,
+          "cpu_percent": 99.346,
+          "max_rss_kb": 6864,
+          "wall_ns": 342194096
+        },
+        {
+          "run": 2,
+          "elapsed_ns": 340493488,
+          "throughput_per_s": 150369.983,
+          "p50_ns": 1675452,
+          "p99_ns": 2346977,
+          "max_ns": 2471209,
+          "cpu_seconds": 0.350114,
+          "cpu_percent": 99.445,
+          "max_rss_kb": 6884,
+          "wall_ns": 352068560
+        },
+        {
+          "run": 3,
+          "elapsed_ns": 334191805,
+          "throughput_per_s": 153205.432,
+          "p50_ns": 1648215,
+          "p99_ns": 1941949,
+          "max_ns": 2703726,
+          "cpu_seconds": 0.343081,
+          "cpu_percent": 98.918,
+          "max_rss_kb": 7124,
+          "wall_ns": 346832551
+        },
+        {
+          "run": 4,
+          "elapsed_ns": 331290792,
+          "throughput_per_s": 154547.006,
+          "p50_ns": 1644096,
+          "p99_ns": 1903503,
+          "max_ns": 2462846,
+          "cpu_seconds": 0.340102,
+          "cpu_percent": 99.052,
+          "max_rss_kb": 6868,
+          "wall_ns": 343357752
+        },
+        {
+          "run": 5,
+          "elapsed_ns": 317786513,
+          "throughput_per_s": 161114.452,
+          "p50_ns": 1580236,
+          "p99_ns": 1723430,
+          "max_ns": 2228445,
+          "cpu_seconds": 0.32699,
+          "cpu_percent": 99.29,
+          "max_rss_kb": 6880,
+          "wall_ns": 329329380
+        }
+      ],
+      "metrics": {
+        "throughput_per_s": 154547.006,
+        "p50_ns": 1644096,
+        "p99_ns": 1941949,
+        "max_ns": 2462846,
+        "elapsed_ns": 331290792,
+        "cpu_seconds": 0.340102,
+        "cpu_percent": 99.29,
+        "max_rss_kb": 6880,
+        "bytes_per_s": 1266049073.152
+      }
+    }
+  ],
+  "gate": {
+    "criteria": {
+      "throughput_min_ratio": 0.97,
+      "latency_max_ratio": 1.05,
+      "geomean_throughput_min_ratio": 1.0
+    },
+    "rows": [
+      {
+        "workload": "timer",
+        "params": {
+          "delay_ms": 0,
+          "timers": 100000
+        },
+        "status": "ok",
+        "anio_throughput_per_s": 4362341.494,
+        "best_ref_throughput_per_s": 3108855.712,
+        "best_ref_throughput_impl": "asio",
+        "throughput_ratio": 1.4032,
+        "throughput_pass": true,
+        "anio_p50_ns": 11616972,
+        "best_ref_p50_ns": 20669168,
+        "best_ref_p50_impl": "asio",
+        "p50_ratio": 0.562,
+        "p50_pass": true,
+        "anio_p99_ns": 14363850,
+        "best_ref_p99_ns": 28035275,
+        "best_ref_p99_impl": "asio",
+        "p99_ratio": 0.5123,
+        "p99_pass": true
+      },
+      {
+        "workload": "tcp",
+        "params": {
+          "connections": 1,
+          "messages": 200,
+          "payload": 64
+        },
+        "status": "fail",
+        "anio_throughput_per_s": 188710.578,
+        "best_ref_throughput_per_s": 183557.641,
+        "best_ref_throughput_impl": "asio",
+        "throughput_ratio": 1.0281,
+        "throughput_pass": true,
+        "anio_p50_ns": 4811,
+        "best_ref_p50_ns": 5026,
+        "best_ref_p50_impl": "asio",
+        "p50_ratio": 0.9572,
+        "p50_pass": true,
+        "anio_p99_ns": 20914,
+        "best_ref_p99_ns": 8274,
+        "best_ref_p99_impl": "asio",
+        "p99_ratio": 2.5277,
+        "p99_pass": false
+      },
+      {
+        "workload": "tcp",
+        "params": {
+          "connections": 1,
+          "messages": 200,
+          "payload": 4096
+        },
+        "status": "ok",
+        "anio_throughput_per_s": 179066.259,
+        "best_ref_throughput_per_s": 161609.11,
+        "best_ref_throughput_impl": "asio",
+        "throughput_ratio": 1.108,
+        "throughput_pass": true,
+        "anio_p50_ns": 5119,
+        "best_ref_p50_ns": 5488,
+        "best_ref_p50_impl": "asio",
+        "p50_ratio": 0.9328,
+        "p50_pass": true,
+        "anio_p99_ns": 11372,
+        "best_ref_p99_ns": 14035,
+        "best_ref_p99_impl": "libuv",
+        "p99_ratio": 0.8103,
+        "p99_pass": true
+      },
+      {
+        "workload": "tcp",
+        "params": {
+          "connections": 64,
+          "messages": 200,
+          "payload": 64
+        },
+        "status": "ok",
+        "anio_throughput_per_s": 221217.377,
+        "best_ref_throughput_per_s": 191311.544,
+        "best_ref_throughput_impl": "asio",
+        "throughput_ratio": 1.1563,
+        "throughput_pass": true,
+        "anio_p50_ns": 286118,
+        "best_ref_p50_ns": 328164,
+        "best_ref_p50_impl": "asio",
+        "p50_ratio": 0.8719,
+        "p50_pass": true,
+        "anio_p99_ns": 344038,
+        "best_ref_p99_ns": 400156,
+        "best_ref_p99_impl": "libuv",
+        "p99_ratio": 0.8598,
+        "p99_pass": true
+      },
+      {
+        "workload": "tcp",
+        "params": {
+          "connections": 64,
+          "messages": 200,
+          "payload": 4096
+        },
+        "status": "ok",
+        "anio_throughput_per_s": 188009.263,
+        "best_ref_throughput_per_s": 161331.528,
+        "best_ref_throughput_impl": "asio",
+        "throughput_ratio": 1.1654,
+        "throughput_pass": true,
+        "anio_p50_ns": 331910,
+        "best_ref_p50_ns": 390279,
+        "best_ref_p50_impl": "asio",
+        "p50_ratio": 0.8504,
+        "p50_pass": true,
+        "anio_p99_ns": 435073,
+        "best_ref_p99_ns": 518164,
+        "best_ref_p99_impl": "asio",
+        "p99_ratio": 0.8396,
+        "p99_pass": true
+      },
+      {
+        "workload": "tcp",
+        "params": {
+          "connections": 256,
+          "messages": 200,
+          "payload": 64
+        },
+        "status": "ok",
+        "anio_throughput_per_s": 187968.482,
+        "best_ref_throughput_per_s": 167476.555,
+        "best_ref_throughput_impl": "asio",
+        "throughput_ratio": 1.1224,
+        "throughput_pass": true,
+        "anio_p50_ns": 1343466,
+        "best_ref_p50_ns": 1511893,
+        "best_ref_p50_impl": "asio",
+        "p50_ratio": 0.8886,
+        "p50_pass": true,
+        "anio_p99_ns": 1702807,
+        "best_ref_p99_ns": 2076761,
+        "best_ref_p99_impl": "asio",
+        "p99_ratio": 0.8199,
+        "p99_pass": true
+      },
+      {
+        "workload": "tcp",
+        "params": {
+          "connections": 256,
+          "messages": 200,
+          "payload": 4096
+        },
+        "status": "fail",
+        "anio_throughput_per_s": 154994.342,
+        "best_ref_throughput_per_s": 154547.006,
+        "best_ref_throughput_impl": "asio",
+        "throughput_ratio": 1.0029,
+        "throughput_pass": true,
+        "anio_p50_ns": 1629094,
+        "best_ref_p50_ns": 1644096,
+        "best_ref_p50_impl": "asio",
+        "p50_ratio": 0.9909,
+        "p50_pass": true,
+        "anio_p99_ns": 2170334,
+        "best_ref_p99_ns": 1941949,
+        "best_ref_p99_impl": "asio",
+        "p99_ratio": 1.1176,
+        "p99_pass": false
+      }
+    ],
+    "geomean_throughput_ratio": 1.1349,
+    "geomean_p99_ratio": 0.9492,
+    "all_cells_pass": false,
+    "geomean_pass": true,
+    "status": "FAIL"
+  }
+}

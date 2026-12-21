@@ -32,6 +32,21 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- Cross-platform evidence kit: `tests/anio_evidence_smoke.py` (pure-AnLang
+  consistency probe covering loop wake/stop, timers, op model/deadline/cancel,
+  and TCP loopback echo on epoll and IOCP, plus artifact validation and VM
+  staging/screenshot capture), `make evidence-test`, `make evidence-linux`,
+  `make evidence-vm-test` and `make evidence-bench`.
+- `docs/evidence/ANIO_EVIDENCE.md` capability matrix (Linux epoll passed,
+  Windows 10 IOCP interpreter subset passed, io_uring/kqueue unverified) with
+  raw logs, binary/commit hashes, Windows VM screenshot
+  (`docs/evidence/win10-iocp-desktop.png`) and rerun libuv/Asio benchmark
+  JSON/markdown/logs for 2026-12-22. The reruns report the Phase 1 gate FAIL
+  on one tail-latency cell each instead of hiding the result; no Phase 2 claim.
+- `tests/anio_iocp_smoke.py` timer check now retries bounded poll iterations
+  for an 80 ms timer so the Windows interpreter's coarse clock granularity does
+  not cause flakes on the VM; it still asserts the same token/event/result.
+
 - Async DNS module `anio.dns` (`src/anio_dns.anl`, pure AnLang): DNS wire
   builder/parser for A/AAAA/CNAME with compressed names, TTLs, TC/rcode
   reporting and malformed-packet rejection; resolver config handles with

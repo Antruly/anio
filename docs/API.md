@@ -10,6 +10,13 @@ Authoritative AnLang module: `src/anio.anl` (module `anio`). It imports the
 syscall wrappers from `std.os` (AnLangCode). API is polling/event-iteration
 based until AnLang gains first-class closures.
 
+Cross-platform verification status, raw logs, Windows VM screenshot and
+benchmark reruns: [evidence/ANIO_EVIDENCE.md](evidence/ANIO_EVIDENCE.md).
+Linux epoll is verified in interpreter and native modes; Windows IOCP is
+verified in interpreter mode on the Windows 10 VM for the implemented
+overlapped subset; io_uring and kqueue remain unverified (no backend in this
+tree). `make evidence-test` checks those artifacts.
+
 ## Types and conventions
 
 - Loop handle: opaque positive `i64` returned by `loop_new()` (0 invalid, stale/freed handles rejected). `loop_backend(loop)`

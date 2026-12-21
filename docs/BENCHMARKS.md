@@ -312,3 +312,21 @@ the gate.
   cancellation stress, and TCP cells at 4096 connections / 64 KiB payloads.
 - **Unverified platforms**: only Linux x86_64 was measured; other platforms
   remain unknown. Phase 2 tuning has not started.
+
+### Rerun evidence — 2026-12-22, zwy-unbuntu26
+
+Two full reruns were archived on the same host/compiler stack at anio engine
+commit `b39852f92b27fcf8e05e834b19e4261a61d4123a` (`anio_src_sha256`
+`a9c524bac5b9384b9761d27c8b92287bdc715e15f588e09751cf2ea076a10e50`):
+
+| Run | Command | Result artifacts | Gate |
+| --- | --- | --- | --- |
+| 1 | `./bench/run.sh --full --reps 5` | `docs/evidence/bench-2026-12-22-reps5.json` / `.md`; `docs/evidence/bench-2026-12-22.log` | FAIL (geomean tput 1.1349x, p99 0.9492x; TCP 1x64 B p99 ratio 2.5277x) |
+| 2 | `./bench/run.sh --full --reps 9` | `bench/results/2026-12-22-zwy-unbuntu26.json` / `.md`; `docs/evidence/bench-2026-12-22-reps9.log` | FAIL (geomean tput 1.1700x, p99 0.8612x; TCP 1x4096 B p99 ratio 1.1655x) |
+
+Both runs are published; the failing cell differs between them, consistent
+with host/VM tail-latency noise on CPU 0 rather than a stable regression. The
+2026-12-21 baseline above still records its PASS; this rerun does **not** claim
+a Phase 1 PASS and makes no Phase 2 claim. Full per-cell tables and raw
+repetitions are in the JSON/Markdown artifacts and the cross-platform evidence
+document `docs/evidence/ANIO_EVIDENCE.md`.

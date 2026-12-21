@@ -241,6 +241,7 @@ AnLang/Linux-numbered (`EINVAL=22`, `ENOENT=2`, `EBADF=9`, `ETIMEDOUT=110`).
 | `make iocp-test` / `tests/anio_iocp_smoke.py` (new API + portable branch) | epoll Linux | interpreter + native | pass |
 | `tests/anio_iocp_smoke.py` under Wine pre-check | IOCP (Wine) | interpreter | pass |
 | `tests/anio_iocp_smoke.py --vm` on Windows 10 19045 guest | IOCP | interpreter (`anlangc.exe run`) | pass (raw output below) |
+| `make evidence-vm-test` / `tests/anio_evidence_smoke.py --vm` on Windows 10 19045 guest | IOCP | interpreter (`anlangc.exe run`) | pass (probe + IOCP smoke, screenshot in `docs/evidence/win10-iocp-desktop.png`) |
 | AnLangCode `iocp-stub-test`, `iocp-overlapped-stub-test` | non-Windows stubs | interpreter + native | pass |
 
 `tests/anio_iocp_smoke.py` generates one AnLang program covering: backend
@@ -261,7 +262,14 @@ requires `backend=2`, `IOCP_RC=0` and the success marker.
 
 Raw guest output saved at [docs/evidence/iocp_win10.txt](evidence/iocp_win10.txt)
 (Windows 10 19045, `anlangc 0.1.0` from AnLangCode `feat/iocp-primitives`
-`011353e`, 2026-12-21):
+`011353e`, 2026-12-21). The expanded 2026-12-22 evidence rerun (same toolchain
+pair, current `src/anio.anl`, probe + IOCP smoke + VNC console screenshot) is
+at [docs/evidence/ANIO_EVIDENCE.md](evidence/ANIO_EVIDENCE.md),
+[win10-iocp.log](evidence/win10-iocp.log) and
+[win10-iocp-desktop.png](evidence/win10-iocp-desktop.png). The Windows
+interpreter binary predates newer AnLangCode stdlib syntax, so that rerun
+stages the matching `win-port` stdlib snapshot (`038ac3d`) and records both
+hashes.
 
 ```text
 == IOCP START == 

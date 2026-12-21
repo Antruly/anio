@@ -1,0 +1,56 @@
+== ANIO EVIDENCE WIN10 IOCP ==
+collected_utc: 2026-12-21T19:24:09Z
+host: zwy-unbuntu26
+anio_commit: b39852f92b27fcf8e05e834b19e4261a61d4123a
+anio_worktree_status: M .gitignore;  M CHANGELOG.md;  M Makefile;  M docs/ANLANG.md;  M docs/API.md;  M docs/BENCHMARKS.md;  M docs/IOCP.md;  M docs/OP_MODEL.md;  M docs/REFERENCE_IMPLS.md;  M docs/STABLE_API.md;  M tests/anio_iocp_smoke.py; ?? bench/results/2026-12-22-zwy-unbuntu26.json; ?? bench/results/2026-12-22-zwy-unbuntu26.md; ?? docs/evidence/ANIO_EVIDENCE.md; ?? docs/evidence/bench-2026-12-22-reps5.json; ?? docs/evidence/bench-2026-12-22-reps5.md; ?? docs/evidence/bench-2026-12-22-reps9.log; ?? docs/evidence/bench-2026-12-22.log; ?? docs/evidence/linux-epoll.log; ?? docs/evidence/win10-iocp-desktop.png; ?? docs/evidence/win10-iocp.log; ?? tests/anio_evidence_smoke.py
+anio_src_sha256: a9c524bac5b9384b9761d27c8b92287bdc715e15f588e09751cf2ea076a10e50
+win_anlangc: /home/zwy/AnLangCode-wt/win-port/build-win/anlangc.exe
+win_anlangc_sha256: e1c19c6c2356eace8bbc9e67f0136cb57c852e264e09729eac558b259737357f
+win_anlangc_anlangcode_commit: 011353e28fa69df561979e2be8fcb40710bc7fd5
+win_stdlib: /home/zwy/AnLangCode-wt/win-port/anlang/lib
+win_stdlib_anlangcode_commit: 011353e28fa69df561979e2be8fcb40710bc7fd5
+win_stdlib_submodule_commit: 038ac3d4a028523e2c1c49dc46e3896ceb230598
+win_stdlib_sha256: 9669dd0f7ae2dde1467e5aa53d42cc5cd422e0ce886f609b847a10c97d99a3bf
+probe_sha256: 595e14278f1d3d15111078e390d64f11090ad6d268fe597228dfee4cafdd6735
+vm_share: /home/zwy/vms/share
+guest_automation: run.cmd via \\host.lan\Data\run.now; trigger=QEMU HMP fallback (guest agent loop did not consume run.now)
+screenshot: win10-iocp-desktop.png (1280x800, 61737 bytes, VNC 127.0.0.1::5900)
+command: ANLANG_ROOT=/home/zwy/AnLangCode python3 tests/anio_evidence_smoke.py --vm
+
+== guest raw output ==
+== WIN EVIDENCE START == 
+
+Microsoft Windows [Version 10.0.19045.2965]
+== BINARY == 
+anlangc 0.1.0
+SHA256 hash of C:\anio-evidence\anlangc.exe:
+e1c19c6c2356eace8bbc9e67f0136cb57c852e264e09729eac558b259737357f
+CertUtil: -hashfile command completed successfully.
+== PROBE == 
+ANIO_EVIDENCE_PROBE_START
+backend
+2
+CHECK backend_selected=pass
+CHECK wake=pass
+CHECK timer_one_shot=pass
+CHECK timer_repeat=pass
+CHECK timer_cancel=pass
+CHECK poll_timeout=pass
+CHECK loop_stop=pass
+CHECK op_model=pass
+CHECK op_cancel=pass
+CHECK op_deadline=pass
+CHECK tcp_echo=pass
+CHECK iocp_overlapped_timeout=pass
+CHECK iocp_overlapped_cancel=pass
+ANIO_EVIDENCE_PROBE_OK
+0
+PROBE_RC=0 
+== IOCP SMOKE == 
+backend
+2
+anio iocp smoke ok
+0
+IOCP_SMOKE_RC=0 
+== WIN EVIDENCE END == 
+== END WIN10 IOCP ==

@@ -17,7 +17,12 @@ repository scaffold); the AnLang engine rewrite, the polling API, the
 operation model (ids, completions, cancellation, deadlines), the TCP operation
 helpers, the Windows IOCP backend slice and the DNS wire/async surface are
 tracked under `Unreleased` in
-[CHANGELOG.md](../CHANGELOG.md). The snapshot vendored into
+[CHANGELOG.md](../CHANGELOG.md). Verification status and raw platform
+evidence are recorded in [evidence/ANIO_EVIDENCE.md](evidence/ANIO_EVIDENCE.md):
+Linux epoll interpreter/native and Windows 10 IOCP interpreter (overlapped
+subset) are backed by logs; io_uring/kqueue are unverified and not part of the
+exported backend contract yet (`loop_backend` returns `1` epoll or `2` IOCP).
+The snapshot vendored into
 AnLangCode is `ecb4328` (`; vendored from Antruly/anio @ ecb4328` in
 `anlang/lib/vendor/anio/anio.anl`); the operation-model and `anio.op_tcp`
 exports below are additive on top of that snapshot and should be included in
@@ -659,6 +664,9 @@ Pre-vendor checklist for any standard-library vendor PR:
 
 ## 9. References
 
+- [evidence/ANIO_EVIDENCE.md](evidence/ANIO_EVIDENCE.md) — cross-platform
+  capability matrix, raw Linux/Windows VM logs, screenshot, benchmark reruns
+  and known gaps.
 - [API.md](API.md) — concise function tables for `anio`, `anio.tcp`,
   `anio.op_tcp`, `anio.udp`, `anio.pipe` and `anio.dns`.
 - [OP_MODEL.md](OP_MODEL.md) — operation states/transitions, id/token

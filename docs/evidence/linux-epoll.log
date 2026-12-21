@@ -1,0 +1,107 @@
+== ANIO EVIDENCE LINUX EPOLL ==
+collected_utc: 2026-12-21T19:22:50Z
+host: zwy-unbuntu26
+uname: uname_result(system='Linux', node='zwy-unbuntu26', release='7.3.0-15-generic', version='#15-Ubuntu SMP PREEMPT_DYNAMIC Mon Nov 30 18:49:54 UTC 2026', machine='x86_64') 
+kernel_release: 7.3.0-15-generic
+arch: x86_64
+anio_commit: b39852f92b27fcf8e05e834b19e4261a61d4123a
+anio_worktree_status: M .gitignore;  M CHANGELOG.md;  M Makefile;  M docs/ANLANG.md;  M docs/API.md;  M docs/BENCHMARKS.md;  M docs/IOCP.md;  M docs/OP_MODEL.md;  M docs/REFERENCE_IMPLS.md;  M docs/STABLE_API.md;  M tests/anio_iocp_smoke.py; ?? bench/results/2026-12-22-zwy-unbuntu26.json; ?? bench/results/2026-12-22-zwy-unbuntu26.md; ?? docs/evidence/ANIO_EVIDENCE.md; ?? docs/evidence/bench-2026-12-22-reps5.json; ?? docs/evidence/bench-2026-12-22-reps5.md; ?? docs/evidence/bench-2026-12-22-reps9.log; ?? docs/evidence/bench-2026-12-22.log; ?? docs/evidence/linux-epoll.log; ?? docs/evidence/win10-iocp-desktop.png; ?? docs/evidence/win10-iocp.log; ?? tests/anio_evidence_smoke.py
+anio_src_sha256: a9c524bac5b9384b9761d27c8b92287bdc715e15f588e09751cf2ea076a10e50
+anlangc: /home/zwy/AnLangCode/build/anlangc
+anlangc_sha256: 4ca94a27a39e9bfd57e2652bfb8cbd9a0830dfe43dd60eb46b80da46cafcf47d
+anlangcode_root: /home/zwy/AnLangCode
+anlangcode_commit: 3238b0333ed1f6424c65d85df4b36ed0a6e46816
+backend_expected: 1 (Linux epoll + eventfd)
+io_uring_status: unverified (anio has no io_uring backend in this tree; loop_new tries epoll first and falls back to IOCP only on epoll_create ENOSYS)
+command: ANLANG_ROOT=/home/zwy/AnLangCode python3 tests/anio_evidence_smoke.py --collect-linux
+== probe interpreter ==
+command: /home/zwy/AnLangCode/build/anlangc run /tmp/anio-evidence-qb35xk5e/anio_evidence_probe.anl
+ANIO_EVIDENCE_PROBE_START
+backend
+1
+CHECK backend_selected=pass
+CHECK wake=pass
+CHECK timer_one_shot=pass
+CHECK timer_repeat=pass
+CHECK timer_cancel=pass
+CHECK poll_timeout=pass
+CHECK loop_stop=pass
+CHECK op_model=pass
+CHECK op_cancel=pass
+CHECK op_deadline=pass
+CHECK epoll_iocp_helpers_reject=pass
+CHECK tcp_echo=pass
+CHECK epoll_readiness=pass
+ANIO_EVIDENCE_PROBE_OK
+0
+rc=0
+== probe native ==
+command: /tmp/anio-evidence-qb35xk5e/anio_evidence_probe
+ANIO_EVIDENCE_PROBE_START
+backend
+1
+CHECK backend_selected=pass
+CHECK wake=pass
+CHECK timer_one_shot=pass
+CHECK timer_repeat=pass
+CHECK timer_cancel=pass
+CHECK poll_timeout=pass
+CHECK loop_stop=pass
+CHECK op_model=pass
+CHECK op_cancel=pass
+CHECK op_deadline=pass
+CHECK epoll_iocp_helpers_reject=pass
+CHECK tcp_echo=pass
+CHECK epoll_readiness=pass
+ANIO_EVIDENCE_PROBE_OK
+rc=0
+== existing smoke tests ==
+$ ANLANG_ROOT=/home/zwy/AnLangCode make test
+make[1]: 进入目录“/home/zwy/dev/anio-wt/anio-evidence”
+ANLANG_ROOT="/home/zwy/AnLangCode" python3 tests/anio_timer_smoke.py
+anio timer smoke ok (interpreter + native)
+make[1]: 离开目录“/home/zwy/dev/anio-wt/anio-evidence”
+rc=0
+$ ANLANG_ROOT=/home/zwy/AnLangCode make tcp-test
+make[1]: 进入目录“/home/zwy/dev/anio-wt/anio-evidence”
+ANLANG_ROOT="/home/zwy/AnLangCode" python3 tests/anio_tcp_smoke.py
+anio tcp smoke ok (interpreter + native)
+make[1]: 离开目录“/home/zwy/dev/anio-wt/anio-evidence”
+rc=0
+$ ANLANG_ROOT=/home/zwy/AnLangCode make op-test
+make[1]: 进入目录“/home/zwy/dev/anio-wt/anio-evidence”
+ANLANG_ROOT="/home/zwy/AnLangCode" python3 tests/anio_op_smoke.py
+anio op smoke ok (interpreter + native)
+make[1]: 离开目录“/home/zwy/dev/anio-wt/anio-evidence”
+rc=0
+$ ANLANG_ROOT=/home/zwy/AnLangCode make op-tcp-test
+make[1]: 进入目录“/home/zwy/dev/anio-wt/anio-evidence”
+ANLANG_ROOT="/home/zwy/AnLangCode" python3 tests/anio_op_tcp_smoke.py
+anio op tcp smoke ok (interpreter + native)
+make[1]: 离开目录“/home/zwy/dev/anio-wt/anio-evidence”
+rc=0
+$ ANLANG_ROOT=/home/zwy/AnLangCode make pipe-test
+make[1]: 进入目录“/home/zwy/dev/anio-wt/anio-evidence”
+ANLANG_ROOT="/home/zwy/AnLangCode" python3 tests/anio_pipe_smoke.py
+anio pipe smoke ok (interpreter + native)
+make[1]: 离开目录“/home/zwy/dev/anio-wt/anio-evidence”
+rc=0
+$ ANLANG_ROOT=/home/zwy/AnLangCode make udp-test
+make[1]: 进入目录“/home/zwy/dev/anio-wt/anio-evidence”
+ANLANG_ROOT="/home/zwy/AnLangCode" python3 tests/anio_udp_smoke.py
+anio udp smoke ok (interpreter + native)
+make[1]: 离开目录“/home/zwy/dev/anio-wt/anio-evidence”
+rc=0
+$ ANLANG_ROOT=/home/zwy/AnLangCode make dns-test
+make[1]: 进入目录“/home/zwy/dev/anio-wt/anio-evidence”
+ANLANG_ROOT="/home/zwy/AnLangCode" python3 tests/anio_dns_smoke.py
+anio dns smoke ok (interpreter + native, mock queries=22)
+make[1]: 离开目录“/home/zwy/dev/anio-wt/anio-evidence”
+rc=0
+$ ANLANG_ROOT=/home/zwy/AnLangCode make iocp-test
+make[1]: 进入目录“/home/zwy/dev/anio-wt/anio-evidence”
+ANLANG_ROOT="/home/zwy/AnLangCode" python3 tests/anio_iocp_smoke.py
+anio iocp smoke ok (epoll compat: interpreter + native)
+make[1]: 离开目录“/home/zwy/dev/anio-wt/anio-evidence”
+rc=0
+== END LINUX EPOLL ==
