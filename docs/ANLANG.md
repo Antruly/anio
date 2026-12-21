@@ -160,9 +160,12 @@ event), so a single `poll` never needs to allocate.
    DNS wire/cache/resolver plus async UDP query paths in `anio.dns`
    (`make test`, `make tcp-test`, `make op-test`, `make op-tcp-test`,
    `make pipe-test`, `make dns-test`, `make mem-test`,
-   `make net-advanced-test`, `make tls-transport-test`, `make uring-test`).
-   The io_uring slice is covered by `tests/anio_uring_smoke.py` on real Linux
-   epoll+io_uring dual backends and explicit unavailable fallback; the IOCP slice is
+   `make net-advanced-test`, `make tls-transport-test`, `make uring-test`,
+   `make uring-stress-test`). The io_uring slice is covered by
+   `tests/anio_uring_smoke.py` on real Linux epoll+io_uring dual backends and
+   explicit unavailable fallback, and by `tests/anio_uring_stress_smoke.py`
+   (dual-backend stress, counter/fd-leak invariants, EAGAIN recovery and
+   `ANIO_IO_URING_DISABLE=1` fallback/skip); the IOCP slice is
    covered by `make iocp-test` on Linux (epoll compatibility + helper
    fallbacks) and by `tests/anio_iocp_smoke.py --vm` on the Windows 10 guest;
    see [IOCP.md](IOCP.md). Cross-platform evidence (raw logs, VM screenshot,

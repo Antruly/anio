@@ -32,6 +32,26 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- io_uring stress and robustness verification slice (pure AnLang tests and
+  Makefile; no C/C++ engine code): added `tests/anio_uring_stress_smoke.py` and
+  `make uring-stress-test` covering both Linux epoll and io_uring loop
+  backends with a parity profile (reduced identical workload in interpreter
+  and native, outputs compared byte-for-byte) and a high-count full profile
+  (native-only because of the interpreter's fixed 1,000,000-step budget,
+  matching the benchmark policy). Coverage includes thousands of op
+  begin/finish/cancel cycles and op-table growth batches, deadline expiry
+  batches, cancellation/deadline dead-letter reclaim, one-shot and repeating
+  timer storms, fd register/unregister cycles with late poll dead-letters,
+  loop create/destroy cycles exceeding the 64-slot ring table, counter
+  invariants (`pending_requests`, `dead_letters`, `cq_harvested`, `cancels`,
+  `loop_timeouts`, op/completion counts) and a `/proc/self/fd` leak check;
+  error paths cover negative/unknown fds, duplicate finish/cancel, closed-fd
+  `EBADF` completion, raw `std.os` ring and loop request/fd-table `EAGAIN`
+  saturation with recovery, and a separate-process
+  `ANIO_IO_URING_DISABLE=1` explicit `ENOSYS` fallback/skip case. Native full
+  runs are repeated under AddressSanitizer/LeakSanitizer when `libasan` is
+  available. Updated `docs/API.md`, `docs/OP_MODEL.md`, `docs/STABLE_API.md`
+  and `docs/ANLANG.md`.
 - Phase 1/2 benchmark acceptance matrix expansion (pure AnLang engine; no
   C/C++ engine code): added `bench/anl/anio_timer_cancel_bench.anl`,
   `bench/anl/anio_udp_echo.anl` and `bench/anl/anio_dns_burst.anl` plus

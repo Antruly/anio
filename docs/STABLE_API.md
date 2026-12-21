@@ -895,6 +895,7 @@ ANLANG_ROOT=/home/zwy/AnLangCode make tls-transport-test # tests/anio_tls_transp
 ANLANG_ROOT=/home/zwy/AnLangCode make iocp-test     # tests/anio_iocp_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make mem-test      # tests/anio_mem_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make uring-test    # tests/anio_uring_smoke.py
+ANLANG_ROOT=/home/zwy/AnLangCode make uring-stress-test # tests/anio_uring_stress_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make bench-matrix-test # tests/anio_bench_matrix_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make uring-bench-test # tests/anio_uring_bench_smoke.py
 ```
@@ -956,7 +957,25 @@ timeout and legacy recv/send completion mapping, verifies cancel and deadline
 late-CQE dead-letter cleanup, checks `ANIO_BACKEND` provider selection and
 explicit `ENOSYS` fallback via `ANIO_IO_URING_DISABLE=1`, and prints a visible
 `SKIP io_uring unavailable` marker (while still testing epoll fallback) when
-the host kernel/qemu rejects io_uring. `make bench-matrix-test` runs the benchmark drivers in quick
+the host kernel/qemu rejects io_uring. `make uring-stress-test` runs
+`tests/anio_uring_stress_smoke.py` with a parity profile (reduced identical
+workload in interpreter and native with compared outputs) and a native-only
+full profile, plus an AddressSanitizer/LeakSanitizer native pass when
+`libasan` is available. It covers both epoll and io_uring loops with thousands
+of op begin/finish/cancel cycles (`3000` finish/cancel pairs plus a `130`-op
+batch per backend in the full profile), deadline expiry batches, cancellation
+and deadline dead-letter reclaim, `2000`-timer and `64`-repeating timer storms,
+`1000` fd register/unregister cycles per backend with late poll dead-letter
+accounting, `96` loop create/destroy cycles exceeding the 64-slot ring table,
+counter invariants (`pending_requests`, `dead_letters`, `cq_harvested`,
+`cancels`, `loop_timeouts`, pending/completion counts) and a `/proc/self/fd`
+leak check; error paths cover negative/unknown fds, duplicate finish/cancel,
+closed-fd `EBADF` completion, raw `std.os` ring and loop request/fd-table
+`EAGAIN` saturation with recovery, and a separate process asserting explicit
+`ANIO_IO_URING_DISABLE=1` `ENOSYS` probe/fallback/skip. The interpreter's fixed
+1,000,000-step budget keeps full-size counts native-only (matching
+`docs/BENCHMARKS.md`), while interpreter/native parity uses the reduced
+profile. `make bench-matrix-test` runs the benchmark drivers in quick
 interpreter+native mode, then the full matrix (`bench/run.sh --matrix --reps 5`)
 and validates `bench/results/<date>-<host>.json`/`.md`: medians recomputed from
 raw runs, Phase 1 gate ratios/geomeans, Phase 2 target status and unverified
@@ -1009,7 +1028,8 @@ Pre-vendor checklist for any standard-library vendor PR:
    and the diff verified idempotent.
 5. `make test`, `make tcp-test`, `make op-test`, `make op-tcp-test`,
    `make dns-test`, `make net-advanced-test`, `make tls-transport-test`,
-   `make uring-test` and `make uring-bench-test` green here, and the AnLangCode
+   `make uring-test`, `make uring-bench-test` and `make uring-stress-test`
+   green here, and the AnLangCode
    adapter conformance test green after vendoring; both changelogs updated.
 
 ## 9. References

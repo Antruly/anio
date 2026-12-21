@@ -549,6 +549,23 @@ probe fails (including `ANIO_IO_URING_DISABLE=1`). See
 [BENCHMARKS.md](BENCHMARKS.md) for measured results (currently Phase 2 target
 NOT MET and TCP regression gate FAIL, published as measured).
 
+Stress/robustness verification: `make uring-stress-test`
+(`tests/anio_uring_stress_smoke.py`) exercises both epoll and io_uring loops
+with repeated op begin/finish/cancel reuse and table growth, deadline expiry,
+cancellation/deadline dead-letter reclaim, timer storms (one-shot and
+repeating), fd register/unregister cycles, loop create/destroy cycles,
+`/proc/self/fd` leak checks and counter invariants (`pending_requests`,
+`dead_letters`, `cq_harvested`, `cancels`, `loop_timeouts`, op/completion
+counts). It also covers negative/closed fd rejects, duplicate finish/cancel,
+`EBADF` completion delivery for a closed positive fd, raw `std.os` ring and
+loop request/fd-table saturation with `EAGAIN` rollback and recovery, and a
+separate-process `ANIO_IO_URING_DISABLE=1` explicit `ENOSYS` fallback/skip
+case. Interpreter and native run a reduced parity profile with compared
+outputs (the AnLang interpreter has a fixed 1,000,000 evaluation-step budget),
+while native runs the full high-count profile and also runs it under
+AddressSanitizer/LeakSanitizer when `libasan` is present. No public API is
+changed by this test slice.
+
 ## `std.os` primitives used (AnLangCode)
 
 `epoll_create`, `epoll_add`, `epoll_mod`, `epoll_del`, `epoll_wait`,

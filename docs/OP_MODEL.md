@@ -399,6 +399,7 @@ programs in interpreter and native modes (plus AddressSanitizer passes when
 ANLANG_ROOT=/home/zwy/AnLangCode make op-test
 ANLANG_ROOT=/home/zwy/AnLangCode make mem-test
 ANLANG_ROOT=/home/zwy/AnLangCode make uring-test
+ANLANG_ROOT=/home/zwy/AnLangCode make uring-stress-test
 ```
 
 Coverage: begin/finish/result/error/token/kind and token 0; cancel pending
@@ -463,6 +464,26 @@ The operation-model lifecycle driver (`bench/anl/anio_op_bench.anl`) verifies
 `op_begin`/`op_finish` state, result, error, token/kind and completion-queue
 clear each batch on both backends; measured io_uring vs epoll op/timer/TCP
 results and the Phase 2 outcome are in [BENCHMARKS.md](BENCHMARKS.md).
+`tests/anio_uring_stress_smoke.py` (`make uring-stress-test`) is the stress
+and robustness slice: both epoll and io_uring loops run high-frequency op
+begin/finish/cancel reuse and op-table growth, deadline expiry batches,
+cancellation/deadline dead-letter reclaim, one-shot/repeating timer storms,
+fd register/unregister cycles with late poll dead-lettering, and loop
+create/destroy cycles exceeding the 64-slot `std.os` ring table so slot reuse
+is asserted; every case checks pending/dead-letter/CQE/cancel counters and a
+`/proc/self/fd` leak invariant. Error paths cover negative/unknown fds,
+duplicate finish/cancel, closed-fd `EBADF` completion, raw `std.os` ring
+saturation `EAGAIN`, and (full native profile) loop request-table and fd-table
+saturation `EAGAIN` followed by recovery; a separate process with
+`ANIO_IO_URING_DISABLE=1` asserts explicit `ENOSYS` probe/fallback/skip for
+`ANIO_BACKEND=io_uring`, `auto`, `loop_new_with_backend(3)` and
+`loop_new_io_uring`. The parity profile runs reduced identical workloads in
+interpreter and native with byte-for-byte output comparison (the AnLang
+interpreter's fixed 1,000,000-step budget makes full-size counts native-only,
+matching the benchmark policy); the native full profile runs thousands of op
+cycles per backend plus 2000-timer storms, 1000 fd cycles, 96 loop cycles and
+hundreds of dead-letter reclaims, and is repeated under
+AddressSanitizer/LeakSanitizer when `libasan` is present.
 
 ## 10. io_uring backend operation mapping
 
@@ -517,7 +538,9 @@ Completion mapping and bounds:
   when `loop_free` destroys the ring), never while a kernel request may still
   reference them. A cancelled request slot retains its slot until its CQE
   arrives or the loop is freed, so table capacity is bounded (128 request
-  slots; exhaustion reports `EAGAIN`).
+  slots; exhaustion reports `EAGAIN` after rolling back the new op id, and
+  `make uring-stress-test` asserts full-table `EAGAIN` recovery after the
+  cancelled/dead slots are drained and reclaimed).
 - If the 4096-record completion queue is full when a CQE is harvested, the
   request slot enters state `3` (deferred) with result/error/data offsets
   preserved; `poll` uses zero wait while deferred records exist and delivers
