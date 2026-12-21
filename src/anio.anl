@@ -907,7 +907,6 @@
         (call heap_set heap i (const u64 0) (call heap_get heap newc (const u64 0)))
         (call heap_set heap i (const u64 8) (call heap_get heap newc (const u64 8)))
         (call heap_set heap i (const u64 16) (call heap_get heap newc (const u64 16)))
-        (call heap_set heap i (const u64 24) (const u64 0))
         (call store_field loop (const u64 24) newc)
         (let dl (call heap_get heap i (const u64 8)))
         (let need_up (const bool false))
