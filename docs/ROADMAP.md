@@ -7,7 +7,9 @@ repository: the engine is AnLang source in this repository; the standard library
 Reference designs: libuv (event loop, cross-platform handles and tests) and
 Asio (proactor/executor composition, composed operations). `anio` does not copy
 their code; it keeps the public surface small and explicit and targets better
-measured performance on modern kernels.
+measured performance on modern kernels. See [REFERENCE_IMPLS.md](REFERENCE_IMPLS.md)
+for the concrete lessons borrowed, pitfalls to avoid, AnLang adaptation rules,
+and the behavioral/performance validation plan against both libraries.
 
 ## Phase 0 — AnLang foundation (current)
 
