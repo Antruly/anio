@@ -199,6 +199,7 @@ LIBUV_REASON=""
 LIBUV_VERSION="unknown"
 LIBUV_SOURCE="unknown"
 LIBUV_TAG="unknown"
+LIBUV_COMMIT="unknown"
 LIBUV_CFLAGS=""
 LIBUV_LIBS=""
 
@@ -206,6 +207,7 @@ ensure_libuv() {
   if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists libuv 2>/dev/null; then
     LIBUV_VERSION="$(pkg-config --modversion libuv 2>/dev/null || echo unknown)"
     LIBUV_TAG="system-${LIBUV_VERSION}"
+    LIBUV_COMMIT="system-package-${LIBUV_VERSION}"
     LIBUV_SOURCE="system pkg-config libuv"
     LIBUV_CFLAGS="$(pkg-config --cflags libuv 2>/dev/null || true)"
     LIBUV_LIBS="$(pkg-config --libs libuv 2>/dev/null || echo -luv) -lpthread -ldl -lrt -lm"
@@ -215,6 +217,7 @@ ensure_libuv() {
   if [ -f /usr/include/uv.h ] && ldconfig -p 2>/dev/null | grep -q 'libuv\.so'; then
     LIBUV_VERSION="$(uv_version_from_header /usr/include/uv/version.h)"
     LIBUV_TAG="system-${LIBUV_VERSION}"
+    LIBUV_COMMIT="system-package-${LIBUV_VERSION}"
     LIBUV_SOURCE="system /usr/include/uv.h + libuv"
     LIBUV_CFLAGS=""
     LIBUV_LIBS="-luv -lpthread -ldl -lrt -lm"
@@ -229,6 +232,11 @@ ensure_libuv() {
     if [ -f "${src}/include/uv.h" ] && [ -f "${build}/libuv.a" ]; then
       LIBUV_VERSION="$(uv_version_from_header "${src}/include/uv/version.h")"
       LIBUV_TAG="$tag"
+      case "$tag" in
+        v1.51.0) LIBUV_COMMIT="5152db2cbfeb5582e9c27c5ea1dba2cd9e10759b" ;;
+        v1.48.0) LIBUV_COMMIT="e9f29cb984231524e3931aa0ae2c5dae1a32884e" ;;
+        *) LIBUV_COMMIT="unknown" ;;
+      esac
       LIBUV_SOURCE="bench/.deps/libuv-${tag}"
       LIBUV_CFLAGS="-I${src}/include"
       LIBUV_LIBS="${build}/libuv.a -lpthread -ldl -lrt -lm"
@@ -283,6 +291,11 @@ ensure_libuv() {
     if [ -n "$lib" ] && [ -f "${src}/include/uv.h" ]; then
       LIBUV_VERSION="$(uv_version_from_header "${src}/include/uv/version.h")"
       LIBUV_TAG="$tag"
+      case "$tag" in
+        v1.51.0) LIBUV_COMMIT="5152db2cbfeb5582e9c27c5ea1dba2cd9e10759b" ;;
+        v1.48.0) LIBUV_COMMIT="e9f29cb984231524e3931aa0ae2c5dae1a32884e" ;;
+        *) LIBUV_COMMIT="unknown" ;;
+      esac
       LIBUV_SOURCE="bench/.deps/libuv-${tag}"
       LIBUV_CFLAGS="-I${src}/include"
       LIBUV_LIBS="${lib} -lpthread -ldl -lrt -lm"
@@ -299,6 +312,7 @@ ASIO_REASON=""
 ASIO_VERSION="unknown"
 ASIO_SOURCE="unknown"
 ASIO_TAG="unknown"
+ASIO_COMMIT="unknown"
 ASIO_INC=""
 ASIO_DEFINE=""
 
@@ -306,6 +320,7 @@ ensure_asio() {
   if [ -f /usr/include/asio.hpp ]; then
     ASIO_VERSION="system"
     ASIO_TAG="system"
+    ASIO_COMMIT="system-package"
     ASIO_SOURCE="system /usr/include/asio.hpp"
     ASIO_INC="/usr/include"
     ASIO_DEFINE="-DASIO_STANDALONE"
@@ -315,6 +330,7 @@ ensure_asio() {
   if [ -f /usr/include/boost/asio.hpp ]; then
     ASIO_VERSION="boost-system"
     ASIO_TAG="boost-system"
+    ASIO_COMMIT="system-package-boost-asio"
     ASIO_SOURCE="system /usr/include/boost/asio.hpp"
     ASIO_INC="/usr/include"
     ASIO_DEFINE="-DANIO_USE_BOOST_ASIO"
@@ -329,6 +345,11 @@ ensure_asio() {
     if [ -f "${inc}/asio.hpp" ]; then
       ASIO_VERSION="$tag"
       ASIO_TAG="$tag"
+      case "$tag" in
+        asio-1-30-2) ASIO_COMMIT="12e0ce9e0500bf0f247dbd1ae894272656456079" ;;
+        asio-1-28-0) ASIO_COMMIT="c465349fa5cd91a64bb369f5131ceacab2c0c1c3" ;;
+        *) ASIO_COMMIT="unknown" ;;
+      esac
       ASIO_SOURCE="bench/.deps/${tag}"
       ASIO_INC="$inc"
       ASIO_DEFINE="-DASIO_STANDALONE"
@@ -360,6 +381,11 @@ ensure_asio() {
     if [ -f "${inc}/asio.hpp" ]; then
       ASIO_VERSION="$tag"
       ASIO_TAG="$tag"
+      case "$tag" in
+        asio-1-30-2) ASIO_COMMIT="12e0ce9e0500bf0f247dbd1ae894272656456079" ;;
+        asio-1-28-0) ASIO_COMMIT="c465349fa5cd91a64bb369f5131ceacab2c0c1c3" ;;
+        *) ASIO_COMMIT="unknown" ;;
+      esac
       ASIO_SOURCE="bench/.deps/${tag}"
       ASIO_INC="$inc"
       ASIO_DEFINE="-DASIO_STANDALONE"
@@ -476,11 +502,13 @@ meta libuv_reason "$LIBUV_REASON"
 meta libuv_version "$LIBUV_VERSION"
 meta libuv_source "$LIBUV_SOURCE"
 meta libuv_tag "$LIBUV_TAG"
+meta libuv_commit "$LIBUV_COMMIT"
 meta asio_status "$ASIO_STATUS"
 meta asio_reason "$ASIO_REASON"
 meta asio_version "$ASIO_VERSION"
 meta asio_source "$ASIO_SOURCE"
 meta asio_tag "$ASIO_TAG"
+meta asio_commit "$ASIO_COMMIT"
 
 RUNNER_ARGS=(
   --mode "$MODE"

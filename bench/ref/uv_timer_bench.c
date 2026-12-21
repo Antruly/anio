@@ -133,9 +133,11 @@ int main(int argc, char **argv) {
       return 1;
     }
     /* libuv timers are driven by the millisecond loop clock; refresh it so
-     * each timer's expiry is relative to its own scheduling call. */
+     * each timer's expiry is relative to its own scheduling call. Measure
+     * latency against the caller's monotonic scheduling deadline (matching
+     * the anio and Asio drivers), not libuv's coarse loop clock. */
     uv_update_time(&loop);
-    ctx->deadline_ns = ((uint64_t)uv_now(&loop) + delay_ms) * 1000000ull;
+    ctx->deadline_ns = monotonic_ns() + delay_ms * 1000000ull;
     rc = uv_timer_start(&ctx->handle, on_timer, delay_ms, 0);
     if (rc < 0) {
       fprintf(stderr, "uv_timer_bench: uv_timer_start: %s\n", uv_strerror(rc));

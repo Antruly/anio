@@ -15,6 +15,7 @@ status "failed" and an explicit reason, while other rows still run.
 import argparse
 import datetime
 import json
+import math
 import os
 import platform
 import re
@@ -421,6 +422,87 @@ def execute_row(impl, workload, params, status_info, meta, reps, timeout_s, base
     return row
 
 
+
+def compute_gate(rows):
+    """Evaluate the Phase 1 gate per workload cell against the better reference."""
+    cells = {}
+    for row in rows:
+        if row["impl"] not in ("anio", "libuv", "asio"):
+            continue
+        key = (row["workload"], json.dumps(row["params"], sort_keys=True))
+        cells.setdefault(key, {})[row["impl"]] = row
+    entries = []
+    tput_ratios = []
+    p99_ratios = []
+    for (workload, pkey), impls in cells.items():
+        params = json.loads(pkey)
+        anio = impls.get("anio")
+        refs = [impls[i] for i in ("libuv", "asio") if i in impls]
+        refs_ok = [r for r in refs if r["status"] == "ok"]
+        entry = {"workload": workload, "params": params}
+        if (anio is None or anio["status"] != "ok" or not refs_ok):
+            entry["status"] = "incomplete"
+            entry["reason"] = "missing ok anio or reference row"
+            entries.append(entry)
+            continue
+        am = anio["metrics"]
+        best_tput = max(refs_ok, key=lambda r: r["metrics"]["throughput_per_s"])
+        best_p50 = min(refs_ok, key=lambda r: r["metrics"]["p50_ns"])
+        best_p99 = min(refs_ok, key=lambda r: r["metrics"]["p99_ns"])
+        ratio_t = am["throughput_per_s"] / best_tput["metrics"]["throughput_per_s"]
+        ratio_p50 = am["p50_ns"] / max(best_p50["metrics"]["p50_ns"], 1)
+        ratio_p99 = am["p99_ns"] / max(best_p99["metrics"]["p99_ns"], 1)
+        checks = {
+            "throughput": ratio_t >= 0.97,
+            "p50": ratio_p50 <= 1.05,
+            "p99": ratio_p99 <= 1.05,
+        }
+        entry.update({
+            "status": "ok" if all(checks.values()) else "fail",
+            "anio_throughput_per_s": am["throughput_per_s"],
+            "best_ref_throughput_per_s": best_tput["metrics"]["throughput_per_s"],
+            "best_ref_throughput_impl": best_tput["impl"],
+            "throughput_ratio": round(ratio_t, 4),
+            "throughput_pass": checks["throughput"],
+            "anio_p50_ns": am["p50_ns"],
+            "best_ref_p50_ns": best_p50["metrics"]["p50_ns"],
+            "best_ref_p50_impl": best_p50["impl"],
+            "p50_ratio": round(ratio_p50, 4),
+            "p50_pass": checks["p50"],
+            "anio_p99_ns": am["p99_ns"],
+            "best_ref_p99_ns": best_p99["metrics"]["p99_ns"],
+            "best_ref_p99_impl": best_p99["impl"],
+            "p99_ratio": round(ratio_p99, 4),
+            "p99_pass": checks["p99"],
+        })
+        tput_ratios.append(ratio_t)
+        p99_ratios.append(ratio_p99)
+        entries.append(entry)
+
+    def geomean(vals):
+        if not vals:
+            return None
+        return round(math.exp(sum(math.log(v) for v in vals) / len(vals)), 4)
+
+    geo_t = geomean(tput_ratios)
+    geo_p99 = geomean(p99_ratios)
+    all_cells = bool(entries) and all(e.get("status") == "ok" for e in entries)
+    geo_ok = geo_t is not None and geo_t >= 1.0
+    return {
+        "criteria": {
+            "throughput_min_ratio": 0.97,
+            "latency_max_ratio": 1.05,
+            "geomean_throughput_min_ratio": 1.00,
+        },
+        "rows": entries,
+        "geomean_throughput_ratio": geo_t,
+        "geomean_p99_ratio": geo_p99,
+        "all_cells_pass": all_cells,
+        "geomean_pass": geo_ok,
+        "status": "PASS" if (all_cells and geo_ok) else "FAIL",
+    }
+
+
 def render_markdown(payload):
     lines = []
     lines.append(f"# anio benchmark results — {payload['date']} on {payload['host']}")
@@ -433,8 +515,14 @@ def render_markdown(payload):
     lines.append(f"- Flags: anio `{payload['flags']['anio']}`; refs `{payload['flags']['ref_c']}` / `{payload['flags']['ref_cxx']}`")
     libuv = payload["deps"].get("libuv", {})
     asio = payload["deps"].get("asio", {})
-    lines.append(f"- libuv: {libuv.get('version', 'unknown')} ({libuv.get('source', 'unknown')})")
-    lines.append(f"- Asio: {asio.get('version', 'unknown')} ({asio.get('source', 'unknown')})")
+    lines.append(
+        f"- libuv: {libuv.get('version', 'unknown')} commit `{libuv.get('commit', 'unknown')}` "
+        f"({libuv.get('source', 'unknown')})"
+    )
+    lines.append(
+        f"- Asio: {asio.get('version', 'unknown')} commit `{asio.get('commit', 'unknown')}` "
+        f"({asio.get('source', 'unknown')})"
+    )
     lines.append(f"- anio commit: `{payload['commits'].get('anio', 'unknown')}`")
     lines.append(f"- Command: `{payload['command']}`")
     meas = payload.get("measurement", {})
@@ -485,7 +573,38 @@ def render_markdown(payload):
                 f"{row['impl']} | {row['backend']} | failed | - | - | - | - | - | "
                 f"{row['reason']} |"
             )
-    lines.append("")
+
+    gate = payload.get("gate")
+    if gate:
+        lines.append("## Phase 1 gate")
+        lines.append("")
+        lines.append(
+            f"Overall: **{gate['status']}** — per-cell throughput >= "
+            f"{gate['criteria']['throughput_min_ratio']}x, p50/p99 latency <= "
+            f"{gate['criteria']['latency_max_ratio']}x of the better reference, "
+            f"geomean throughput >= {gate['criteria']['geomean_throughput_min_ratio']}x."
+        )
+        lines.append("")
+        lines.append(
+            f"Geomean throughput ratio: {gate['geomean_throughput_ratio']}; "
+            f"geomean p99 ratio: {gate['geomean_p99_ratio']}."
+        )
+        lines.append("")
+        lines.append("| Workload | Params | Status | Throughput ratio (better ref) | p50 ratio | p99 ratio |")
+        lines.append("| --- | --- | --- | ---: | ---: | ---: |")
+        for e in gate["rows"]:
+            if e.get("status") == "incomplete":
+                lines.append(
+                    f"| {e['workload']} | `{e['params']}` | incomplete | - | - | - |"
+                )
+                continue
+            lines.append(
+                f"| {e['workload']} | `{e['params']}` | {e['status']} | "
+                f"{e['throughput_ratio']:.4f}x ({e['best_ref_throughput_impl']}) | "
+                f"{e['p50_ratio']:.4f}x ({e['best_ref_p50_impl']}) | "
+                f"{e['p99_ratio']:.4f}x ({e['best_ref_p99_impl']}) |"
+            )
+        lines.append("")
     return "\n".join(lines)
 
 
@@ -591,6 +710,7 @@ def main():
         "version": meta.get("libuv_version", "unknown"),
         "source": meta.get("libuv_source", "unknown"),
         "tag": meta.get("libuv_tag", "unknown"),
+        "commit": meta.get("libuv_commit", "unknown"),
     }
     asio_meta = {
         "status": meta.get("asio_status", "unknown"),
@@ -598,6 +718,7 @@ def main():
         "version": meta.get("asio_version", "unknown"),
         "source": meta.get("asio_source", "unknown"),
         "tag": meta.get("asio_tag", "unknown"),
+        "commit": meta.get("asio_commit", "unknown"),
     }
     payload = {
         "schema": 1,
@@ -640,10 +761,17 @@ def main():
         "deps": {"libuv": libuv_meta, "asio": asio_meta},
         "commits": {
             "anio": git_head(repo),
-            "libuv": libuv_meta["tag"] if libuv_meta["tag"] != "unknown" else libuv_meta["version"],
-            "asio": asio_meta["tag"] if asio_meta["tag"] != "unknown" else asio_meta["version"],
+            "libuv": (
+                libuv_meta["commit"] if libuv_meta["commit"] != "unknown"
+                else libuv_meta["version"]
+            ),
+            "asio": (
+                asio_meta["commit"] if asio_meta["commit"] != "unknown"
+                else asio_meta["version"]
+            ),
         },
         "results": rows,
+        "gate": compute_gate(rows),
     }
 
     os.makedirs(args.results_dir, exist_ok=True)
