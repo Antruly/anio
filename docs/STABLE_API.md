@@ -1,8 +1,8 @@
 # anio stable API
 
 Status: **stable, pre-1.0** — API version **0.1** plus the additive,
-unreleased operation-model, TCP-operation and Windows IOCP surface — baseline
-snapshot `ecb4328` — 2026-12-21.
+unreleased operation-model, TCP-operation, Windows IOCP and async-file
+surface — baseline snapshot `ecb4328` — 2026-12-22.
 
 This document is the normative statement of the public surface `std.anio` and
 other AnLang callers may depend on. "Stable" means the module ids, exported
@@ -15,22 +15,23 @@ part of this contract.
 The current latest released changelog entry is `0.1.0` (2026-12-20, initial
 repository scaffold); the AnLang engine rewrite, the polling API, the
 operation model (ids, completions, cancellation, deadlines), the TCP operation
-helpers and the Windows IOCP backend slice are tracked under `Unreleased` in
-[CHANGELOG.md](../CHANGELOG.md). The snapshot vendored into
+helpers, the `anio.file` worker-pool module and the Windows IOCP backend slice
+are tracked under `Unreleased` in [CHANGELOG.md](../CHANGELOG.md). The snapshot vendored into
 AnLangCode is `ecb4328` (`; vendored from Antruly/anio @ ecb4328` in
 `anlang/lib/vendor/anio/anio.anl`); the operation-model and `anio.op_tcp`
 exports below are additive on top of that snapshot and should be included in
 the next vendored snapshot. This document describes the exported surface
-currently in `src/anio.anl`, `src/anio_tcp.anl` and `src/anio_op_tcp.anl`, not
-planned additions.
+currently in `src/anio.anl`, `src/anio_tcp.anl`, `src/anio_op_tcp.anl` and
+`src/anio_file.anl`, not planned additions.
 
 ## 1. Scope and boundary
 
 `anio` owns the asynchronous transport and event engine: loop lifecycle,
 timers, the operation model (stable ids/tokens, states, completion queue,
 cancellation and deadlines), ready-event polling, fd registration, raw
-non-blocking IPv4 TCP stream helpers and operation-submitting TCP helpers on
-top of that model. Coroutine scheduling, synchronous I/O (`std.net`, `std.fs`,
+non-blocking IPv4 TCP stream helpers, operation-submitting TCP helpers and
+worker-pool-backed asynchronous file operations on top of that model.
+Coroutine scheduling, synchronous I/O (`std.net`, `std.fs`,
 terminal I/O), protocol layers and thread-pool policy stay in the AnLang
 standard library, and `std.anio` is a thin vendored adapter over this public
 surface. The dependency direction is acyclic: `std.os` (syscall wrappers in
@@ -50,6 +51,9 @@ Module ids:
   `std/errno.anl`.
 - `anio.op_tcp` — source `src/anio_op_tcp.anl`; imports `anio.anl`,
   `anio_tcp.anl` and `std/errno.anl`.
+- `anio.file` — source `src/anio_file.anl`; imports `anio.anl`,
+  `std/os.anl`, `std/errno.anl`, `std/sync.anl`, `std/thread.anl` and
+  `std/time.anl` (all AnLang).
 
 Handle and value conventions:
 
@@ -72,6 +76,23 @@ Handle and value conventions:
   (`aux0..aux3`) readable/writable via `op_aux`/`op_set_aux`; `anio.op_tcp`
   reserves kinds `4097..4100` and uses `aux3 = 1..4` as built-in fd action
   codes with `aux0` fd, `aux1` owned buffer, `aux2` max_len/offset.
+  `anio.file` reserves kinds `8193..8199` (`open`, `read`, `write`, `append`,
+  `close`, `read_file`, `write_file`) and uses plain ops (`aux3 == 0`).
+- **File pool handle**: positive `i64` returned by `anio.file.pool_new`, backed
+  by a `sync.atomic` pointer to a `bytes`-backed pool state (mutex-protected
+  job table, queue ring and worker slots; layout internal). `<= 0`, stale and
+  forged handles are rejected with failure sentinels. A pool is bound to one
+  loop; submitting/harvesting with a different loop is rejected (`-1` / `0`).
+  Bounds: `max_workers` 1..16 (default 2), `queue_cap` 1..1024 (default 64),
+  job table capacity `queue_cap + max_workers`; whole-file operations are
+  capped at `anio.file.max_bytes()` = 64 MiB.
+- **File operation results**: successful `submit_open` result is the fd (>0);
+  `submit_read` is bytes read (>=0, 0 EOF); `submit_write` and path
+  `submit_write_file`/`submit_append_file` are bytes written; `submit_close` is
+  `0`; `submit_read_file` is an owned `bytes` handle (>0, read length via
+  `bytes.len`, release with `bytes.free`). Failures use result `-1` with error
+  set to a positive POSIX errno (except deadline expiry: result `0`, error
+  `110`).
 - **Completion index**: `u64` in `[0, completion_count(loop))`; out-of-range
   indexes and invalid/freed loops return `0`. The completion queue is bounded
   at 4096 records of (`op_id`, `token`, `kind`, `result`, `error`).
@@ -103,10 +124,11 @@ Handle and value conventions:
 ## 3. Stable function surface
 
 Exported count in the current source (baseline snapshot `ecb4328` plus the
-unreleased op model, TCP-op helpers and IOCP slice): **46** functions in module
-`anio` (plus **60** private helpers), **10** functions in module `anio.tcp` and
-**9** functions in module `anio.op_tcp` (plus **6** private helpers). Every
-row below is `stable`.
+unreleased op model, TCP-op helpers, IOCP slice and async file module): **46**
+functions in module `anio` (plus **60** private helpers), **10** functions in
+module `anio.tcp`, **9** functions in module `anio.op_tcp` (plus **6** private
+helpers) and **28** functions in module `anio.file` (plus **47** private
+helpers). Every row below is `stable`.
 
 ### Module `anio` (`src/anio.anl`)
 
@@ -192,6 +214,47 @@ See [OP_TCP.md](OP_TCP.md) for full semantics and limits.
 | `submit_recv(loop i64, fd i64, max_len u64, token u64, deadline_ms i64) -> i64` | `io alloc` | Submit single receive up to `min(max_len, 16 MiB)`. Completion `result = bytes received, error 0`; EOF `result 0, error 0`; error `result -1, error errno`; bytes fetched with `op_data`. `max_len 0` completes immediately `(0,0)`. | stable |
 | `submit_send(loop i64, fd i64, data string, token u64, deadline_ms i64) -> i64` | `io alloc` | Copy `data` and submit send op. Completion `result = bytes sent, error 0`; partial sends advance progress and stay pending; error `result = bytes sent so far, error errno`. Empty `data` completes immediately `(0,0)`. | stable |
 | `op_data(loop i64, op i64) -> string` | `io alloc` | Owned copy of received bytes for a completed recv op; `""` when unknown/stale/pending/cancelled/timed out/error. | stable |
+
+### Module `anio.file` (`src/anio_file.anl`)
+
+Worker-pool-backed asynchronous file operations on the op model. A bounded
+`std.thread` pool coordinated by `std.sync` mutexes/atomics (state in `bytes`
+buffers) executes blocking file calls off the loop thread and signals
+`loop_wake(loop)` on completion; `harvest`/`poll` transfer finished jobs into
+the loop completion queue via `op_finish`. Loop-facing functions are called on
+the loop thread; worker threads never touch loop state. See [OP_MODEL.md](OP_MODEL.md)
+§8 for lifecycle, cancellation/deadline rules and memory strategy.
+
+| Signature | Effects | Semantics and failure rules | Stability |
+| --- | --- | --- | --- |
+| `pool_new(loop i64, max_workers u32, queue_cap u32) -> i64` | `io alloc task` | Create a worker pool bound to a live loop. `max_workers 0` = 2 (range 1..16), `queue_cap 0` = 64 (range 1..1024). Returns positive pool handle or `0` on invalid/freed loop, out-of-range parameters or allocation failure. | stable (additive) |
+| `pool_valid(pool i64) -> bool` | `alloc task` | True while the pool handle is live; false for `<= 0`, forged or freed handles. | stable (additive) |
+| `pool_loop(pool i64) -> i64` | `alloc task` | Loop handle bound to the pool, or `0` for invalid/freed pool. | stable (additive) |
+| `pool_shutdown(pool i64) -> bool` | `io alloc task` | Stop accepting submissions, mark queued jobs to finish on the next harvest with `ECANCELED` (`125`), let running jobs finish, join all workers. Idempotent; `false` for invalid/freed pool. Does not mutate loop ops; harvest afterwards to complete them. | stable (additive) |
+| `pool_free(pool i64) -> bool` | `io alloc task` | Shut down and release the pool: join workers, free job payloads, unharvested read result buffers, worker contexts, state buffer, mutex and atomic handle; stale handles rejected afterwards. `false` for invalid/freed pool. | stable (additive) |
+| `pool_poll(pool i64) -> bool` | `io alloc task` | Non-blocking pump: reap finished workers and start queued jobs; `true` while the pool handle is live. | stable (additive) |
+| `pool_active_workers(pool i64) -> u64` | `alloc task` | Current live worker thread count; `0` for invalid/freed pool. | stable (additive) |
+| `pool_live_jobs(pool i64) -> u64` | `alloc task` | Queued/running/unharvested job count; `0` for invalid/freed pool. | stable (additive) |
+| `submit_open(loop, pool, path string, mode string, token u64, deadline_ms i64) -> i64` | `io alloc task` | Submit open with `r`/`rb`, `w`/`wb` or `a`/`ab`; completion `result = fd (>0), error 0` or `result -1, error errno`. Invalid path/mode complete the returned op with `EINVAL`/`ENAMETOOLONG`; submission refusal returns `-1`. | stable (additive) |
+| `submit_read(loop, pool, fd i64, buf i64, buf_off u64, max_len u64, token u64, deadline_ms i64) -> i64` | `io alloc task` | Submit chunked read from `fd` into caller-owned `bytes` buffer `buf[buf_off..buf_off+max_len)` (logical length unchanged; buffer must stay live while pending). Completion `result = bytes read (0 EOF), error 0` or `result -1, error errno` (`EINVAL` invalid buffer/range at submit; `EBADF` bad fd). | stable (additive) |
+| `submit_write(loop, pool, fd i64, data string, token u64, deadline_ms i64) -> i64` | `io alloc task` | Submit write of copied `data` to `fd`; completion `result = bytes written, error 0` or `result -1, error errno`; data above 64 MiB completes with `EFBIG`. | stable (additive) |
+| `submit_close(loop, pool, fd i64, token u64, deadline_ms i64) -> i64` | `io alloc task` | Submit close of `fd`; completion `result 0, error 0` or `result -1, error errno` (`EBADF`). | stable (additive) |
+| `submit_read_file(loop, pool, path string, token u64, deadline_ms i64) -> i64` | `io alloc task` | Submit whole-file read (1 MiB chunks, binary-safe, max `max_bytes()`). Completion `result = owned bytes handle (>0), error 0` (read length via `bytes.len`; free the handle with `bytes.free` after inspection) or `result -1, error errno` (`ENOENT`/`EACCES`/`EISDIR`/`EFBIG`/`EINVAL`/`ENAMETOOLONG`). | stable (additive) |
+| `submit_write_file(loop, pool, path string, data string, token u64, deadline_ms i64) -> i64` | `io alloc task` | Submit create/truncate write of all `data` (max `max_bytes()`); completion `result = bytes written, error 0` or `result -1, error errno`. | stable (additive) |
+| `submit_append_file(loop, pool, path string, data string, token u64, deadline_ms i64) -> i64` | `io alloc task` | Submit create/append write of all `data` (max `max_bytes()`); completion `result = bytes written, error 0` or `result -1, error errno`. | stable (additive) |
+| `submit_append(loop, pool, path string, data string, token u64, deadline_ms i64) -> i64` | `io alloc task` | Alias of `submit_append_file`. | stable (additive) |
+| `cancel(loop, pool, op i64) -> bool` | `io alloc task` | Cancel pending file op: `op_cancel(loop, op)` (no completion) and remove/free queued job or mark running job to discard its result; `true` if the loop op was pending, `false` otherwise. Direct `anio.op_cancel` is also honored at harvest (late result discarded and freed). | stable (additive) |
+| `harvest(loop, pool i64) -> u64` | `io alloc task` | Drain finished worker jobs into the loop completion queue (`op_finish`) and return delivered count. Cancelled/timed-out/stale results are freed and dropped; a full 4096-record completion queue defers delivery to a later harvest. `0` for invalid pool/loop mismatch. | stable (additive) |
+| `poll(loop, pool i64, timeout_ms i64) -> i64` | `io alloc task` | Run `anio.poll(loop, timeout_ms)` and then harvest finished file jobs; returns the `anio.poll` ready-event count (`-1` on syscall error). Deadline expiry uses the loop's normal `err_timeout()` completion. | stable (additive) |
+| `op_data(loop i64, op i64) -> string` | `io alloc` | Copy of the result bytes for a completed `submit_read_file` op; empty for pending/error/other/unknown ops. Does not free the result handle. | stable (additive) |
+| `max_bytes() -> u64` | `(effects)` | Whole-file operation byte cap `67108864` (64 MiB). | stable (additive) |
+| `kind_open() -> u32` | `(effects)` | Kind `8193`. | stable (additive) |
+| `kind_read() -> u32` | `(effects)` | Kind `8194`. | stable (additive) |
+| `kind_write() -> u32` | `(effects)` | Kind `8195`. | stable (additive) |
+| `kind_append() -> u32` | `(effects)` | Kind `8196`. | stable (additive) |
+| `kind_close() -> u32` | `(effects)` | Kind `8197`. | stable (additive) |
+| `kind_read_file() -> u32` | `(effects)` | Kind `8198`. | stable (additive) |
+| `kind_write_file() -> u32` | `(effects)` | Kind `8199`. | stable (additive) |
 
 ## 4. Error model
 
@@ -344,6 +407,28 @@ See [OP_TCP.md](OP_TCP.md) for full semantics and limits.
   deferred in pending state-3 records (preserving harvest order) and `poll`
   uses a zero wait until delivered; callers must clear completions. A 0-byte
   recv completion reports EOF with `event_read`, result 0.
+- **File operations (`anio.file`).** Submit functions begin a plain loop op
+  (`aux3 == 0`, kinds `8193..8199`) and enqueue a job in a pool bound to that
+  loop; they return the stable op id or `-1` on refusal. Worker threads execute
+  blocking `std.os` file calls and store results in the mutex-protected pool
+  job table, then call `loop_wake(loop)`. `harvest(loop, pool)` (also called by
+  `poll(loop, pool, timeout_ms)` after `anio.poll`) calls `op_finish` on the
+  loop thread for jobs whose op is still pending; cancelled/timed-out ops have
+  their late worker results (and read-file result handles) freed and dropped
+  without a completion. `cancel(loop, pool, op)` calls `op_cancel` (no
+  completion) and removes a queued job immediately, marks a running job to
+  discard its result, or frees a finished job's result; direct `anio.op_cancel`
+  is also honored at harvest. Deadline expiry is evaluated by `anio.poll` using
+  the loop's normal rule (`result 0`, `error == 110`). Pool queue/job caps are
+  bounded (`queue_cap` 1..1024, `max_workers` 1..16, job table
+  `queue_cap + max_workers`), whole-file ops are capped at 64 MiB in 1 MiB
+  read/write chunks, and `pool_shutdown` marks queued jobs to finish on harvest with
+  `ECANCELED` (`125`) while letting running jobs finish. `pool_free` joins all
+  workers and frees job payloads, unharvested result handles, worker contexts,
+  pool state, mutex and atomic handle. `std.thread.spawn` in the AnLangCode
+  interpreter is synchronous, so blocking worker file calls block interpreter
+  runs; native builds provide true worker threads. Worker results are
+  delivered only on the loop thread; the loop itself stays single-threaded.
 - **Freed/tombstoned loops.** `loop_free` replaces the header's fd/handle
   fields with tombstones (backend and wakeup handles = `UINT64_MAX` or `0`,
   heap/ready/op/completion/IOCP handles = `0`, backend tag = `0`, stopped = `1`,
@@ -418,6 +503,15 @@ Guarantees the thin adapter may depend on:
 - Timers use monotonic time (`std.time.monotonic_ns`), one-shot and repeating
   semantics, per-poll firing caps and deterministic cancellation via
   `timer_stop`.
+- The `anio.file` module surface: module id `anio.file`, exact exported
+  signatures/effects above, plain-op kinds `8193..8199`, result/error
+  conventions (including owned `bytes` handle results for `submit_read_file`
+  and errno values `ENOENT`/`EACCES`/`EISDIR`/`EINVAL`/`EBADF`/`EFBIG`/
+  `ENAMETOOLONG`/`ECANCELED`), pool bound to one loop with bounded
+  workers/queue/job table, `harvest`/`poll` completion delivery on the loop
+  thread, deterministic cancel/deadline cleanup with late-result discard, and
+  `pool_shutdown`/`pool_free` join/release semantics with no leaked fds or
+  result handles.
 - `loop_wake` and `loop_stop` wake a blocked `poll` (eventfd on epoll,
   `PostQueuedCompletionStatus` key 0 on IOCP) and cause `poll` to return
   promptly; `loop_backend` reports `1`/`2`.
@@ -438,7 +532,8 @@ Guarantees the thin adapter may depend on:
   guaranteed at this snapshot).
 
 Explicitly **not** guaranteed at the current surface (baseline snapshot
-`ecb4328` plus the unreleased operation model):
+`ecb4328` plus the unreleased operation model, TCP-op helpers and async file
+module):
 
 - No closure-based callback API and no `(fnref ...)` completion callbacks yet;
   only the polling/ready-event model exists.
@@ -452,9 +547,13 @@ Explicitly **not** guaranteed at the current surface (baseline snapshot
   no retention of arbitrarily old recycled op slots.
 - No thread-safe op submission or cross-thread completion; loop mutation stays
   single-threaded.
-- No UDP, pipes, Unix sockets, async filesystem, DNS, TLS hooks; only the
-  Linux epoll and Windows IOCP (socket overlapped subset, interpreter-verified)
-  backends exist today.
+- No op-model integration for UDP, pipes, Unix sockets, DNS or TLS hooks, and
+  no remaining async filesystem helpers (`stat`/`rename`/`unlink`/`mkdir`);
+  async file open/read/write/append/close and whole-file helpers live in
+  `anio.file` on a `std.thread` worker pool. Only the Linux epoll and Windows IOCP (socket
+  overlapped subset, interpreter-verified) backends exist today; `anio.file`
+  uses the portable worker-pool path on both rather than native overlapped file
+  I/O.
 - IOCP limits in this slice: one in-flight submission per fd, 64
   registrations/64 pending slots, 256 runtime requests, copied string
   recv/send buffers, no overlapped file/UDP wrappers, no per-request cancel,
@@ -482,6 +581,7 @@ ANLANG_ROOT=/home/zwy/AnLangCode make op-test       # tests/anio_op_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make op-tcp-test   # tests/anio_op_tcp_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make udp-test      # tests/anio_udp_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make pipe-test     # tests/anio_pipe_smoke.py
+ANLANG_ROOT=/home/zwy/AnLangCode make file-test     # tests/anio_file_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make iocp-test     # tests/anio_iocp_smoke.py
 ```
 
@@ -499,8 +599,17 @@ submissions, readiness/`ready_events` observation, payload/token/result
 verification, `op_data`, deadline timeout with `err_timeout()`, deterministic
 cancel with fd reuse, stale/forged/negative/cross-loop/duplicate rejects and
 completion queue bounds/clear in interpreter and native modes (with an
-AddressSanitizer native pass when `libasan` is available). `make iocp-test`
-exercises the backend/API surface on Linux (epoll compatibility, `loop_wake`,
+AddressSanitizer native pass when `libasan` is available). `make file-test` covers
+`anio.file` pool lifecycle/validation, cross-loop and stale-handle rejection,
+async open/read/write/append/close and whole-file helpers, 1.15 MiB binary
+read/write/append round-trips, 12 concurrent jobs, errno mapping
+(`ENOENT`/`EACCES` (when non-root)/`EISDIR`/`EINVAL`/`EBADF`), deadline expiry
+with late-result discard, pending/direct cancellation, bounded queue/job
+capacity, repeated pool cycles, `/proc/self/fd` leak checks and ASan native
+pass in interpreter and native modes; a generated native-only FIFO program
+covers blocked-worker deadline expiry and deterministic queued/running
+cancellation with real threads (the interpreter spawns workers synchronously).
+`make iocp-test` exercises the backend/API surface on Linux (epoll compatibility, `loop_wake`,
 ready metadata, submit-helper fallbacks) in interpreter and native modes; the
 same generated program is run on the Windows 10 VM through
 `tests/anio_iocp_smoke.py --vm`, covering IOCP completion-port setup,
@@ -532,13 +641,14 @@ Pre-vendor checklist for any standard-library vendor PR:
 4. Vendored snapshot sha recorded; `anlang/scripts/vendor_anio.sh <sha>` run
    in AnLangCode, headers updated to `; vendored from Antruly/anio @ <sha>`,
    and the diff verified idempotent.
-5. `make test`, `make tcp-test`, `make op-test` and `make op-tcp-test` green
-   here, and the AnLangCode adapter conformance test green after vendoring; both
-   changelogs updated.
+5. `make test`, `make tcp-test`, `make op-test`, `make op-tcp-test` and
+   `make file-test` green here, and the AnLangCode adapter conformance test
+   green after vendoring; both changelogs updated.
 
 ## 9. References
 
-- [API.md](API.md) — concise function tables for `anio` and `anio.tcp`.
+- [API.md](API.md) — concise function tables for `anio`, `anio.tcp` and
+  `anio.file`.
 - [OP_MODEL.md](OP_MODEL.md) — operation states/transitions, id/token
   lifetime rules, deadline semantics, completion queue bounds, error codes and
   memory strategy.

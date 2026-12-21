@@ -8,13 +8,17 @@ This document describes the low-level polling/op model exported by the loop:
 stable operation ids, per-operation states, deterministic cancellation,
 per-operation deadlines, a bounded completion queue and event-driven fd
 actions. TCP stream helpers built on this model are specified in
-[OP_TCP.md](OP_TCP.md). Existing loop, timer, ready-event, fd-registration and
-`anio.tcp` APIs are unchanged.
+[OP_TCP.md](OP_TCP.md). Async file helpers on this model are implemented in
+`src/anio_file.anl` (module `anio.file`, kinds `8193..8199`) and described in
+§8. Existing loop, timer, ready-event, fd-registration and `anio.tcp` APIs are
+unchanged.
 
 ## 1. Public API
 
 All functions below are in module `anio` (`src/anio.anl`) and have effects
-`io alloc`, except `err_timeout()` which is pure `(effects)`.
+`io alloc`, except `err_timeout()` which is pure `(effects)`. The separate
+`anio.file` module completes plain ops through the same records/completion
+queue; its functions are listed in §8 and [STABLE_API.md](STABLE_API.md).
 
 | Function | Semantics |
 | --- | --- |
@@ -192,6 +196,10 @@ and errors supplied to `op_finish` are caller-defined `i64` values and are
 returned unchanged. Validation failures use the documented sentinels (`-1`,
 `false`, `0`) rather than errno; loop-module operations do not set or read
 errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
+`anio.file` reports positive POSIX errno values in the completion/op `error`
+field (`ENOENT`/`EACCES`/`EISDIR`/`EINVAL`/`EFBIG`/`EBADF`/`ENAMETOOLONG`, plus
+`ECANCELED` for queued jobs cancelled by `pool_shutdown`), with `result -1`;
+see §8.
 
 ## 7. Loop lifecycle and memory strategy
 
@@ -247,19 +255,89 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
   pending/count are zero, and runs the native binary under AddressSanitizer
   when available.
 
-## 8. Non-goals
+## 8. Async file operations (`anio.file`)
+
+`src/anio_file.anl` (module `anio.file`) implements asynchronous open, read,
+write, append and close on this operation model. Blocking file syscalls run on
+a bounded `std.thread` worker pool coordinated by `std.sync` mutexes and
+atomics with a `bytes`-backed job table (`std.os` supplies only thin syscall
+wrappers); worker threads never touch loop state and call `loop_wake(loop)` when
+a job finishes.
+
+- **Kinds**: `8193` open, `8194` read, `8195` write, `8196` append, `8197`
+  close, `8198` read_file, `8199` write_file (pure `kind_*` accessors). Ops are
+  plain (`aux3 == 0`); the loop does not interpret their aux fields.
+- **Submission**: `submit_open`, `submit_read`, `submit_write`,
+  `submit_close`, `submit_read_file`, `submit_write_file`,
+  `submit_append_file`/`submit_append` each take `(loop, pool, ..., token,
+  deadline_ms)` and return a stable op id from `op_begin`, or `-1` on
+  submission refusal (invalid/freed pool, loop mismatch with the pool binding,
+  invalid/stopped loop, invalid deadline, shutdown, or bounded queue/job-table
+  exhaustion: `queue_cap` 1..1024, `max_workers` 1..16, job table
+  `queue_cap + max_workers`, defaults 64 and 2). Validation failures discovered
+  before queueing (empty/NUL path `EINVAL`, path > 4096 `ENAMETOOLONG`, invalid
+  mode `EINVAL`, data > 64 MiB `EFBIG`, invalid read buffer/range `EINVAL`)
+  complete the returned op immediately with `result -1` and that error.
+- **Results**: `submit_open` result = fd > 0; `submit_read` result = bytes read
+  (0 EOF) into the caller-owned `bytes` buffer (logical length unchanged);
+  `submit_write` and path `submit_write_file`/`submit_append_file` result =
+  bytes written; `submit_close` result = 0; `submit_read_file` result = owned
+  `bytes` handle (> 0, free with `bytes.free`; `op_data` copies it). Failures
+  use `result -1` and `error` = positive POSIX errno (`ENOENT=2`, `EACCES=13`,
+  `EISDIR=21`, `EINVAL=22`, `EFBIG=27`, `EBADF=9`, `ENAMETOOLONG=36`;
+  `pool_shutdown` marks queued jobs to finish on harvest with
+  `ECANCELED=125`).
+- **Harvest / poll integration**: `harvest(loop, pool)` scans finished pool
+  jobs on the loop thread and calls `op_finish(loop, op, result, error)` for
+  jobs whose op is still pending; `poll(loop, pool, timeout_ms)` runs
+  `anio.poll(loop, timeout_ms)` and then `harvest`. Worker completion signals
+  the loop's wakeup path so a blocked `anio.poll` returns promptly. If the
+  fixed 4096-record completion queue is full, delivery defers to the next
+  harvest without losing the result.
+- **Cancellation**: `cancel(loop, pool, op)` calls `op_cancel(loop, op)` (no
+  completion on success) and removes a queued job (freeing its payload),
+  marks a running job to discard/free its result, or frees a finished job's
+  result; `false` when the op is not pending. Direct `anio.op_cancel` is also
+  honored: harvest sees the op is no longer pending, frees any result handle
+  and drops the completion. Cancelling a completed/cancelled/unknown op fails
+  deterministically.
+- **Deadlines**: `op_begin` stores the deadline on the loop op; `anio.poll`
+  expires due file ops with `result 0, error err_timeout()` (`110`) exactly
+  like other plain ops. The worker job continues to completion, but harvest
+  discards and frees its late result; no duplicate completion is appended.
+- **Pool lifecycle and memory**: `pool_new(loop, max_workers, queue_cap)`
+  binds a pool to one valid loop. `pool_shutdown` stops submissions, marks queued
+  jobs to finish on harvest with `ECANCELED`, waits for running jobs, joins
+  workers and is idempotent; `pool_free` shuts down if needed, frees job
+  payloads, unharvested read result handles, worker contexts, pool state,
+  mutex and atomic handle, rejecting stale handles afterwards. A loop's epoch
+  tombstone stays allocated as documented in §7. Whole-file operations are
+  capped at 64 MiB and processed in 1 MiB chunks; `submit_read`/`submit_write`
+  use zero-copy `std.os.read_into`/`write_from` spans.
+- **Threading caveat**: `std.thread.spawn` in the AnLangCode interpreter is
+  synchronous at this snapshot, so worker file calls run inline and blocking
+  files block interpreter runs; native builds run real worker threads with
+  concurrent jobs. Observable op/completion semantics are identical in both.
+- **Not covered yet**: stat, rename, unlink, mkdir, directory listing and
+  native overlapped file completion on IOCP; no callback layer.
+
+## 9. Non-goals
 
 - No thread-safe or cross-thread operation submission/completion; loops stay
-  single-threaded and cross-thread wakeup is limited to `loop_wake`/`loop_stop`.
+  single-threaded and cross-thread wakeup is limited to
+  `loop_wake`/`loop_stop`. `anio.file` pools run workers on other threads but
+  only harvest results on the loop thread and signal via `loop_wake`.
 - No process-wide monotonic id counter (no hidden global mutable state).
 - No integration of UDP or Unix-socket operations with op ids; TCP
-  connect/accept/recv/send live in `anio.op_tcp` (see [OP_TCP.md](OP_TCP.md)).
-  The raw fd registration (`add_fd`/`remove_fd`) and raw `anio.tcp` helpers
-  remain unchanged and are usable independently.
+  connect/accept/recv/send live in `anio.op_tcp` (see [OP_TCP.md](OP_TCP.md))
+  and async file open/read/write/append/close live in `anio.file` (§8). The
+  raw fd registration (`add_fd`/`remove_fd`) and raw `anio.tcp` helpers remain
+  unchanged and are usable independently.
 - IOCP integration binds TCP/fd submission helpers (`submit_recv/send/accept/
   connect`) to op ids, cancellation and deadlines; epoll `add_fd`/fd readiness
-  dispatch and member operations in `anio.tcp` are separate surfaces, and UDP,
-  file and datagram operations are not integrated with IOCP.
+  dispatch and member operations in `anio.tcp` are separate surfaces. UDP,
+  datagram operations and native overlapped file I/O are not integrated with
+  IOCP; `anio.file` uses the portable worker-pool path on both backends.
 - No callback layer built on the op model in this change (AnLang function
   values/`fnref` callbacks are a follow-up).
 - No injectable/fake clock or deterministic time-advance hook; tests use real
@@ -276,9 +354,11 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
   current bounded table sizes.
 - No backend beyond Linux epoll and the Windows IOCP slice (IOCP supports one
   in-flight submission per fd, copied send/recv strings and no overlapped file/
-  UDP primitives yet; see [IOCP.md](IOCP.md)).
+  UDP primitives yet; see [IOCP.md](IOCP.md)). `anio.file` covers
+  open/read/write/append/close and whole-file read/write/append only; stat,
+  rename, unlink and mkdir remain follow-up work.
 
-## 9. Verification
+## 10. Verification
 
 `tests/anio_op_smoke.py` generates and runs an AnLang program in interpreter
 and native modes (plus an AddressSanitizer pass when `libasan` is present):
@@ -309,3 +389,15 @@ connect/accept/recv/send through the completion queue, `op_data`, readiness
 observation, deadline timeout (`err_timeout()`), deterministic cancel, stale/
 forged/cross-loop/duplicate rejects and completion queue bounds/clear in
 interpreter and native modes (with AddressSanitizer when available).
+
+`tests/anio_file_smoke.py` (`make file-test`) covers `anio.file` pool
+lifecycle/validation, cross-loop/stale/freed-handle rejection, async
+open/read/write/append/close and whole-file helpers, a 1.15 MiB binary
+write/read/append round-trip, 12 concurrent jobs, errno mapping
+(`ENOENT`/`EACCES` when non-root/`EISDIR`/`EINVAL`/`EBADF`), deadline expiry
+with late-result discard, pending/direct cancellation, bounded queue/job
+capacity, repeated create/use/free cycles, `/proc/self/fd` snapshot equality
+and an AddressSanitizer native pass in interpreter and native modes. A
+native-only FIFO program additionally verifies a blocked worker does not block
+`anio.file.poll`, deadline expiry while blocked, and deterministic
+queued/running cancellation/removal with real threads.

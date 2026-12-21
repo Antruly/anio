@@ -96,6 +96,17 @@ helpers (`submit_connect`, `submit_accept`, `submit_recv`, `submit_send`,
 through the loop completion queue; `poll` dispatches ready I/O entries to
 pending action ops. See [OP_TCP.md](OP_TCP.md).
 
+Module `anio.file` (source `src/anio_file.anl`): asynchronous file open, read,
+write, append and close plus whole-file read/write/append helpers on the op
+model (`pool_new`/`pool_shutdown`/`pool_free`, `submit_open`/`submit_read`/
+`submit_write`/`submit_close`, `submit_read_file`/`submit_write_file`/
+`submit_append_file`/`submit_append`, `cancel`, `harvest`, `poll`, `op_data`,
+`kind_*`, `max_bytes`). A bounded `std.thread`/`std.sync` worker pool bound to
+one loop runs blocking `std.os` file calls off the loop thread and wakes the
+loop on completion; `harvest`/`poll` finish the stable op ids with
+result/error, deadlines and cancellation, and whole-file operations are capped
+at 64 MiB. See [OP_MODEL.md](OP_MODEL.md) §8 and `docs/API.md`.
+
 Timers are stored in a binary min-heap in an AnLang `bytes` buffer; the loop
 state, ready-event buffer, 128-byte op-record table (starting at 64 slots,
 growing in 64-slot steps up to 16384 slots with free/terminal slot reuse) and
@@ -111,9 +122,9 @@ event), so a single `poll` never needs to allocate.
    one-shot, repeating self-cancel, stop-before-fire, ordering, timeout, and
    the TCP loopback path through `add_fd`/`remove_fd`, connect/accept, and
    send/recv on raw `anio.tcp` fds, the non-blocking pipe loopback path on
-   `anio.pipe` handles, and the operation-submitting TCP path in `anio.op_tcp`
-   (`make test`, `make tcp-test`, `make op-test`, `make op-tcp-test`,
-   `make pipe-test`). The IOCP slice is covered by `make iocp-test` on Linux
+   `anio.pipe` handles, the operation-submitting TCP path in `anio.op_tcp`,
+   and the async file path in `anio.file` (`make test`, `make tcp-test`,
+   `make op-test`, `make op-tcp-test`, `make pipe-test`, `make file-test`). The IOCP slice is covered by `make iocp-test` on Linux
    (epoll compatibility + helper fallbacks) and by `tests/anio_iocp_smoke.py
    --vm` on the Windows 10 guest; see [IOCP.md](IOCP.md).
 2. Standard library integration: provider/conformance tests replacing the
