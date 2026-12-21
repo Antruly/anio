@@ -434,21 +434,26 @@ primitives.
 
 ## Module `anio.dns` (source `src/anio_dns.anl`)
 
-DNS wire codec, resolver configuration, bounded TTL cache and connected-UDP
-async queries driven by the anio op model. Wire/cache/resolver/result
-functions have effects `io alloc` or `alloc` (constants are pure); socket and
-loop functions declare `io alloc`. Malformed packets parse to `0`; result
+DNS wire codec, resolver configuration (explicit IPv4 nameserver or
+resolv.conf text/file with multiple nameservers and retry/rotation options),
+bounded TTL/LRU cache with optional negative caching, and connected-UDP async
+queries driven by the anio op model. Wire/cache/resolver/result functions have
+effects `io alloc` or `alloc` (constants are pure); socket and loop functions
+declare `io alloc`. Malformed or oversized packets parse to `0`; result
 handles are opaque `i64` `bytes` handles freed with `result_free`.
 
 Wire constants (pure `(effects)`): `qtype_a() = 1`, `qtype_aaaa() = 28`,
 `qtype_cname() = 5`, `qclass_in() = 1`; `rcode_noerror/formerr/servfail/
 nxdomain/notimp/refused() = 0..5`; `kind_query() = 4101`;
-`max_udp_packet() = 65535`.
+`max_udp_packet() = 65535`; `resolver_max_nameservers() = 8`,
+`resolver_default_attempts() = 2`, `resolver_max_attempts() = 8`,
+`resolver_max_timeout_ms() = 600000`; `cache_max_negative_ttl() = 86400`,
+`cache_entry_positive() = 1`, `cache_entry_negative() = 2`.
 
 | Function | Description |
 | --- | --- |
 | `build_query(id u16, host string, qtype u16) -> string` | Build a recursive DNS query (header RD=1, encoded name, qtype, IN class). Returns `""` for invalid host/label (>63, empty label, over-length) or unsupported qtype (only A/AAAA/CNAME). |
-| `parse_response(packet string) -> i64` | Parse a response into a result handle, or `0` on malformed input (short header, QR=0, truncated question/answer, invalid label/compression pointer/loop, A/AAAA length mismatch, CNAME rdata mismatch, >512 answers). Supports compression pointers in owner names and CNAME rdata, TTLs, TC flag and rcode. |
+| `parse_response(packet string) -> i64` | Parse a response into a result handle, or `0` on malformed input. Rejects packets larger than 65535 bytes, short headers, QR=0, question count >16, answer/authority/additional counts >512, truncated or out-of-bounds sections, invalid labels, compression pointers below offset 12 or pointing at themselves/loops, A/AAAA length mismatch and CNAME rdata that does not consume its rdlength exactly. Supports compression pointers in owner names and CNAME rdata, TTLs, TC flag and rcode. |
 | `result_valid/result_free(h i64)` | Check/free a result handle. |
 | `result_id/result_flags/result_rcode(h i64) -> u64` | Transaction id, raw flags and rcode (`0` for invalid handle). |
 | `result_truncated(h i64) -> bool` | TC flag. |
@@ -460,22 +465,35 @@ nxdomain/notimp/refused() = 0..5`; `kind_query() = 4101`;
 | `result_answer_ipv4/ipv6(h, idx) -> string` | Formatted dotted-decimal / RFC 5952 IPv6 for matching A/AAAA records; empty otherwise. |
 | `result_answer_cname(h, idx) -> string` | Decoded CNAME target or empty. |
 | `result_min_ttl(h) -> u64` | Minimum TTL across answers; `0` when none. |
-| `resolver_new(ip string, port u32) -> i64` | Create a resolver config for a dotted-quad IPv4 address and port; `0` on invalid input. Also `resolver_ip`, `resolver_port`, `resolver_free`. |
-| `resolver_parse_text(text string) -> i64` | Parse resolv.conf text, returning the first valid IPv4 `nameserver` (port 53) or `0`. |
-| `resolver_load(path string) -> i64` | Read a resolv.conf file and parse it; `0` when unreadable or no valid nameserver. |
+| `resolver_new(ip string, port u32) -> i64` | Create a resolver config with one dotted-quad IPv4 nameserver and port `0..65535`; `0` on invalid input. Defaults: attempts `2`, per-attempt timeout `0` (caller timeout), rotation off. Also `resolver_ip`, `resolver_port`, `resolver_free`. |
+| `resolver_nameserver_count(h) -> u64` / `resolver_nameserver_ip(h, idx) -> string` / `resolver_nameserver_port(h, idx) -> u32` | Nameserver list introspection (`0`/`""`/`0` for invalid handle or index). `resolver_ip`/`resolver_port` return entry 0. |
+| `resolver_add_nameserver(h, ip string, port u32) -> bool` | Append a valid IPv4 nameserver; rejects invalid input, duplicates `(ip, port)`, full list (>8) and invalid handles. |
+| `resolver_set_attempts(h, attempts u64) -> bool` / `resolver_attempts(h) -> u64` | Set/read attempt rounds over the nameserver list (`1..8`; default `2`; `0` for invalid handle). |
+| `resolver_set_timeout_ms(h, timeout_ms i64) -> bool` / `resolver_timeout_ms(h) -> i64` | Set/read per-attempt timeout (`0` = use caller `timeout_ms`, max `600000`); rejects negative/too-large values. |
+| `resolver_set_rotate(h, enabled bool) -> bool` / `resolver_rotate(h) -> bool` | Enable/read rotating the starting nameserver per `resolve_with` call. |
+| `resolver_parse_text(text string) -> i64` | Parse resolv.conf text: collects all valid IPv4 `nameserver` entries (port 53, up to 8, duplicates ignored) and `options` tokens `attempts:1..8`, `timeout:1..600` (seconds, stored as ms) and `rotate`; ignores comments (`#`/`;`) and unknown tokens; `0` when no valid nameserver. |
+| `resolver_load(path string) -> i64` | Read a resolv.conf file (max 64 KiB) and parse it; `0` when unreadable or no valid nameserver. |
 | `resolver_load_default() -> i64` | Load `/etc/resolv.conf`; optional convenience. |
 | `cache_new(capacity u64) -> i64` | Create a bounded TTL cache (capacity 1..64 entries); `0` on failure. |
-| `cache_put(cache, host, qtype u16, response string, ttl_s u64, now_ns u64) -> bool` | Store a raw response with expiry `now_ns + ttl_s*1e9`; normalizes host (ASCII lowercase, trailing-dot stripped), updates existing entry or evicts expired/LRU entry. Rejects empty/long host or response. |
-| `cache_get(cache, host, qtype u16, now_ns u64) -> string` | Return a cached response if live at `now_ns` (touches LRU), else `""`. |
+| `cache_set_negative_ttl(h, ttl_s u64) -> bool` / `cache_negative_ttl(h) -> u64` | Configure/read negative-cache TTL in seconds (`0` disables, max `86400`); `false`/`0` on invalid handle or out-of-range TTL. |
+| `cache_put(cache, host, qtype u16, response string, ttl_s u64, now_ns u64) -> bool` | Store a raw positive response with expiry `now_ns + ttl_s*1e9`; normalizes host (ASCII lowercase, trailing-dot stripped), updates an existing entry, otherwise reuses an expired slot, then a free slot, then evicts the least-recently-used entry. Rejects empty host/response, host >256 bytes or response >2048 bytes. |
+| `cache_put_negative(cache, host, qtype u16, response string, ttl_s u64, now_ns u64) -> bool` | Store a raw negative response when negative caching is enabled; effective TTL is `ttl_s` capped by `cache_negative_ttl`, or the configured TTL when `ttl_s == 0`; `false` when disabled or invalid. |
+| `cache_get(cache, host, qtype u16, now_ns u64) -> string` | Return a cached response if live at `now_ns` (touches LRU, drops expired entry), else `""`. |
+| `cache_entry_kind(cache, host, qtype u16, now_ns u64) -> u64` | Live entry kind at `now_ns`: `0` miss/expired, `cache_entry_positive()` or `cache_entry_negative()`. |
+| `cache_purge_expired(cache, now_ns u64) -> u64` | Drop all entries expired at `now_ns` and return the number removed. |
+| `cache_live_count(cache, now_ns u64) -> u64` | Number of entries live at `now_ns` (positive and negative). |
 | `cache_ttl(cache, host, qtype u16, now_ns u64) -> i64` | Remaining whole seconds, or `-1` on miss/expiry. |
 | `cache_remove(cache, host, qtype u16) -> bool` | Remove one entry. |
 | `cache_count/cache_capacity(cache) -> u64`, `cache_clear(cache)`, `cache_free(cache)` | Bounds/introspection/management. |
 | `submit_query(loop, resolver_ip, resolver_port, host, qtype u16, token u64, timeout_ms i64) -> i64` | Submit an async query: `op_begin(kind_query, token, timeout_ms)`, build packet with transaction id = low 16 bits of op id, create/connect a non-blocking UDP socket, send the query, register read readiness with token = op id and action code 5 (`aux0=fd`, `aux1` owned 65535-byte receive buffer, `aux2=query id`, `aux3=5`). Returns positive op id, or `-1` on invalid loop/deadline/host/exhaustion. Loop completion closes the owned socket and frees the buffer on completion, deadline expiry or cancellation. |
-| `submit_query_with(loop, resolver i64, host, qtype u16, token u64, timeout_ms i64) -> i64` | Same using a resolver config handle; `-1` for invalid resolver. |
+| `submit_query_with(loop, resolver i64, host, qtype u16, token u64, timeout_ms i64) -> i64` | Same using nameserver 0 of a resolver config handle; `-1` for invalid resolver. |
+| `submit_query_with_index(loop, resolver i64, idx u64, host, qtype u16, token u64, timeout_ms i64) -> i64` | Same using nameserver `idx` of a resolver config handle; `-1` for invalid resolver or out-of-range index. |
 | `op_response(loop, op i64) -> string` | Raw DNS response bytes for a completed successful query op; `""` otherwise. |
 | `take_result(loop, op i64) -> i64` | Parse and validate the completed response (transaction id must equal the query id) and return a result handle; `0` on pending/timeout/cancel/socket error/malformed packet/id mismatch. |
 | `resolve(loop, resolver_ip, resolver_port, host, qtype u16, timeout_ms i64) -> i64` | Convenience helper: submit with token 0, poll until terminal state, return `take_result`; completion record remains queued. |
-| `resolve_with(loop, resolver, host, qtype u16, timeout_ms i64) -> i64` | Same using a resolver config handle. |
+| `resolve_with(loop, resolver, host, qtype u16, timeout_ms i64) -> i64` | Query using a resolver config: tries up to `resolver.attempts` rounds over all configured nameservers (starting at the first entry or the rotated start), using the configured per-attempt timeout or `timeout_ms`; accepts NOERROR/NXDOMAIN replies and retries timeout, transport, malformed/SERVFAIL and other rcodes; returns a parsed result handle (last reply if all attempts fail) or `0`. |
+| `resolve_follow(loop, resolver, host, qtype u16, timeout_ms i64, max_hops u64) -> i64` | Resolve A/AAAA and follow CNAME answer chains up to `max_hops` (`0` = default 8; values >16 return `0`); returns the final result handle, a non-NOERROR result, or `0` on loop/self-target/hop-limit/error. |
+| `resolve_with_cache(loop, resolver, cache, host, qtype u16, timeout_ms i64, now_ns u64) -> i64` | Resolve using nameserver fallback and a bounded cache: returns a live cached result when present (removing unparseable entries), otherwise performs a query. Non-truncated NOERROR answers with answers are cached with `result_min_ttl`; NOERROR NODATA and NXDOMAIN are cached with `cache_negative_ttl` when enabled; `now_ns` drives expiry. |
 | `last_errno() -> i64` | Last socket helper errno. |
 
 Async query semantics: deadlines use the anio op deadline (`timeout_ms == 0`
@@ -486,14 +504,21 @@ appends no completion. `op_aux(loop, op, 0)` reports the owned fd while pending
 and `0` after completion/expiry/cancellation. Parsed responses with nonzero
 rcode or TC set still return a result handle so callers can inspect
 `result_rcode`/`result_truncated`; malformed packets and mismatched ids return
-`0` from `take_result`.
+`0` from `take_result`. `resolve_with`/`resolve_follow`/`resolve_with_cache`
+issue each retry/fallback as a separate kind-4101 op, so completion records
+remain queued for the caller to drain.
 
 Limitations: the connected-UDP transport is IPv4 and requires the Linux epoll
 backend readiness dispatch (the IOCP slice has no UDP overlapped operation);
-there is no TCP fallback for truncated replies, EDNS(0)/OPT handling, search
-domains, `/etc/hosts`, or IPv6 resolver/AAAA addresses in resolver configs.
-Cache eviction is a simple bounded LRU with fixed per-entry storage (key 256
-bytes, response 2048 bytes); callers may layer another policy above it.
+resolver configs accept IPv4 nameservers only (AAAA answers are parsed and
+queried, but IPv6 resolver transport is not supported). `resolver_parse_text`
+reads only `nameserver` lines and `options attempts/timeout/rotate`; search
+domains, `ndots`, `sortlist`, `/etc/hosts` and per-nameserver ports are not
+applied. There is no TCP fallback for truncated replies, no EDNS(0)/OPT
+handling and no DNS-over-TLS. Cache eviction is a simple bounded LRU with
+fixed per-entry storage (key 256 bytes, response 2048 bytes); callers may
+layer another policy above it, and raw responses larger than 2048 bytes are
+not cached.
 
 ## Module `anio.pipe` (source `src/anio_pipe.anl`)
 

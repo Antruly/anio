@@ -316,7 +316,8 @@
                       (let lo (cast wrap u64 (str.byte_at packet (add pos (const u64 1)))))
                       (let hi (cast wrap u64 (band b (const u32 63))))
                       (let ptr (bor (shl hi (const u64 8)) lo))
-                      (if (ge ptr n)
+                      (if (or (ge ptr n)
+                              (or (lt ptr (const u64 12)) (eq ptr pos)))
                         (do (set ok (const bool false)))
                         (do
                           (if (not jumped)
@@ -380,6 +381,16 @@
     (return (const u64 128)))
 
   (fn result_max_answers
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 512)))
+
+  (fn result_max_questions
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 16)))
+
+  (fn result_max_sections
     (private)
     (params) (ret u64) (effects)
     (return (const u64 512)))
@@ -460,7 +471,7 @@
     (doc "parse a DNS response packet into a result handle; 0 on malformed input")
     (params (packet string)) (ret i64) (effects alloc)
     (let n (str.len packet))
-    (if (lt n (const u64 12))
+    (if (or (lt n (const u64 12)) (gt n (call max_udp_packet)))
       (do (return (const i64 0)))
       (do))
     (let id (call read_u16_be packet (const u64 0)))
@@ -473,7 +484,10 @@
     (let an (call read_u16_be packet (const u64 6)))
     (let ns (call read_u16_be packet (const u64 8)))
     (let ar (call read_u16_be packet (const u64 10)))
-    (if (gt an (call result_max_answers))
+    (if (or (gt qd (call result_max_questions))
+            (or (gt an (call result_max_answers))
+                (or (gt ns (call result_max_sections))
+                    (gt ar (call result_max_sections)))))
       (do (return (const i64 0)))
       (do))
     (let h (bytes.new (call result_base_size)))
@@ -932,6 +946,49 @@
     (return s))
 
   ; --- resolver configuration ---
+  ;
+  ; Resolver handle layout (320 bytes, little-endian u64 fields):
+  ;   [0..64) header:
+  ;     0 magic, 8 nameserver count (1..8), 16 attempts (1..8, default 2),
+  ;     24 per-attempt timeout ms (0 = use caller timeout, max 600000),
+  ;     32 flags (bit0 rotate), 40 rotation counter, 48/56 reserved.
+  ;   [64..320) 8 nameserver slots of 32 bytes:
+  ;     0..15 IPv4 text bytes, 16 port, 24 text length.
+
+  (fn resolver_hdr_size
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 64)))
+
+  (fn resolver_max_nameservers
+    (doc "maximum nameserver entries per resolver config (8)")
+    (params) (ret u64) (effects)
+    (return (const u64 8)))
+
+  (fn resolver_slot_size
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 32)))
+
+  (fn resolver_ip_field
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 0)))
+
+  (fn resolver_default_attempts
+    (doc "default attempt rounds per nameserver (2)")
+    (params) (ret u64) (effects)
+    (return (const u64 2)))
+
+  (fn resolver_max_attempts
+    (doc "maximum attempt rounds accepted by resolver_set_attempts (8)")
+    (params) (ret u64) (effects)
+    (return (const u64 8)))
+
+  (fn resolver_max_timeout_ms
+    (doc "maximum per-attempt timeout in milliseconds (600000)")
+    (params) (ret i64) (effects)
+    (return (const i64 600000)))
 
   (fn resolver_valid
     (private)
@@ -939,18 +996,35 @@
     (if (le h (const i64 0))
       (do (return (const bool false)))
       (do))
-    (if (lt (bytes.len h) (const u64 24))
+    (let need (add (call resolver_hdr_size)
+                   (mul (call resolver_max_nameservers)
+                        (call resolver_slot_size))))
+    (if (lt (bytes.len h) need)
       (do (return (const bool false)))
       (do))
     (if (ne (bytes.load_u64_le h (const u64 0) (const u64 0))
             (call resolver_magic))
       (do (return (const bool false)))
       (do))
-    (let len (bytes.load_u64_le h (const u64 16) (const u64 0)))
-    (if (gt (add (const u64 24) len) (bytes.len h))
+    (let cnt (bytes.load_u64_le h (const u64 8) (const u64 0)))
+    (if (gt cnt (call resolver_max_nameservers))
+      (do (return (const bool false)))
+      (do))
+    (let att (bytes.load_u64_le h (const u64 16) (const u64 0)))
+    (if (or (eq att (const u64 0)) (gt att (call resolver_max_attempts)))
+      (do (return (const bool false)))
+      (do))
+    (let tmo (bytes.load_u64_le h (const u64 24) (const u64 0)))
+    (if (gt tmo (cast wrap u64 (call resolver_max_timeout_ms)))
       (do (return (const bool false)))
       (do))
     (return (const bool true)))
+
+  (fn resolver_slot_base
+    (private)
+    (params (idx u64)) (ret u64) (effects)
+    (return (add (call resolver_hdr_size)
+                 (mul idx (call resolver_slot_size)))))
 
   (fn ipv4_is_text
     (private)
@@ -988,8 +1062,50 @@
       (set i (add i (const u64 1)))))
     (return (and ok (and (eq parts (const u64 4)) (gt digits (const u64 0))))))
 
+  (fn resolver_alloc_empty
+    (private)
+    (params) (ret i64) (effects alloc)
+    (let total (add (call resolver_hdr_size)
+                    (mul (call resolver_max_nameservers)
+                         (call resolver_slot_size))))
+    (let h (bytes.new total))
+    (if (le h (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (if (not (bytes.set_len h total))
+      (do
+        (bytes.free h)
+        (return (const i64 0)))
+      (do))
+    (let w1 (call store_u64 h (const u64 0) (call resolver_magic)))
+    (let w2 (call store_u64 h (const u64 8) (const u64 0)))
+    (let w3 (call store_u64 h (const u64 16) (call resolver_default_attempts)))
+    (let w4 (call store_u64 h (const u64 24) (const u64 0)))
+    (let w5 (call store_u64 h (const u64 32) (const u64 0)))
+    (let w6 (call store_u64 h (const u64 40) (const u64 0)))
+    (if (not (and (and w1 w2) (and (and w3 w4) (and w5 w6))))
+      (do
+        (bytes.free h)
+        (return (const i64 0)))
+      (do))
+    (return h))
+
+  (fn resolver_store_ns
+    (private)
+    (params (h i64) (idx u64) (ip string) (port u32)) (ret bool) (effects alloc)
+    (let n (str.len ip))
+    (if (or (eq n (const u64 0)) (gt n (const u64 15)))
+      (do (return (const bool false)))
+      (do))
+    (let base (call resolver_slot_base idx))
+    (let cp (bytes.copy_from_str h (add base (call resolver_ip_field))
+                               ip (const u64 0) n))
+    (let wp (call store_u64 h (add base (const u64 16)) (cast wrap u64 port)))
+    (let wl (call store_u64 h (add base (const u64 24)) n))
+    (return (and (and cp wp) wl)))
+
   (fn resolver_new
-    (doc "create a resolver config from an IPv4 address and port; 0 on invalid input")
+    (doc "create a resolver config with an IPv4 nameserver and port; 0 on invalid input")
     (params (ip string) (port u32)) (ret i64) (effects alloc)
     (if (not (call ipv4_is_text ip))
       (do (return (const i64 0)))
@@ -997,41 +1113,156 @@
     (if (gt port (const u32 65535))
       (do (return (const i64 0)))
       (do))
-    (let n (str.len ip))
-    (let h (bytes.new (add (const u64 24) n)))
+    (let h (call resolver_alloc_empty))
     (if (le h (const i64 0))
       (do (return (const i64 0)))
       (do))
-    (if (not (bytes.set_len h (add (const u64 24) n)))
+    (if (not (call resolver_store_ns h (const u64 0) ip port))
       (do
         (bytes.free h)
         (return (const i64 0)))
       (do))
-    (let w1 (call store_u64 h (const u64 0) (call resolver_magic)))
-    (let w2 (call store_u64 h (const u64 8) (cast wrap u64 port)))
-    (let w3 (call store_u64 h (const u64 16) n))
-    (let cp (bytes.copy_from_str h (const u64 24) ip (const u64 0) n))
-    (if (not (and (and w1 w2) (and w3 cp)))
+    (let wc (call store_u64 h (const u64 8) (const u64 1)))
+    (if (not wc)
       (do
         (bytes.free h)
         (return (const i64 0)))
       (do))
     (return h))
 
-  (fn resolver_ip
-    (params (h i64)) (ret string) (effects alloc)
+  (fn resolver_nameserver_count
+    (doc "number of configured nameservers; 0 for invalid resolver")
+    (params (h i64)) (ret u64) (effects alloc)
+    (if (not (call resolver_valid h))
+      (do (return (const u64 0)))
+      (do))
+    (return (bytes.load_u64_le h (const u64 8) (const u64 0))))
+
+  (fn resolver_nameserver_ip
+    (doc "IPv4 text of nameserver idx; empty on invalid resolver/index")
+    (params (h i64) (idx u64)) (ret string) (effects alloc)
     (if (not (call resolver_valid h))
       (do (return ""))
       (do))
-    (let len (bytes.load_u64_le h (const u64 16) (const u64 0)))
-    (return (bytes.slice_to_string h (const u64 24) len)))
+    (if (ge idx (bytes.load_u64_le h (const u64 8) (const u64 0)))
+      (do (return ""))
+      (do))
+    (let base (call resolver_slot_base idx))
+    (let len (bytes.load_u64_le h (add base (const u64 24)) (const u64 0)))
+    (if (or (eq len (const u64 0)) (gt len (const u64 15)))
+      (do (return ""))
+      (do))
+    (return (bytes.slice_to_string h (add base (call resolver_ip_field)) len)))
 
-  (fn resolver_port
-    (params (h i64)) (ret u32) (effects alloc)
+  (fn resolver_nameserver_port
+    (doc "UDP port of nameserver idx; 0 on invalid resolver/index")
+    (params (h i64) (idx u64)) (ret u32) (effects alloc)
     (if (not (call resolver_valid h))
       (do (return (const u32 0)))
       (do))
-    (return (cast wrap u32 (bytes.load_u64_le h (const u64 8) (const u64 0)))))
+    (if (ge idx (bytes.load_u64_le h (const u64 8) (const u64 0)))
+      (do (return (const u32 0)))
+      (do))
+    (let base (call resolver_slot_base idx))
+    (return (cast wrap u32 (bytes.load_u64_le h (add base (const u64 16))
+                                               (const u64 0)))))
+
+  (fn resolver_add_nameserver
+    (doc "append an IPv4 nameserver (max 8, duplicates rejected); false on invalid/full/duplicate")
+    (params (h i64) (ip string) (port u32)) (ret bool) (effects alloc)
+    (if (not (call resolver_valid h))
+      (do (return (const bool false)))
+      (do))
+    (if (or (not (call ipv4_is_text ip)) (gt port (const u32 65535)))
+      (do (return (const bool false)))
+      (do))
+    (let cnt (bytes.load_u64_le h (const u64 8) (const u64 0)))
+    (if (ge cnt (call resolver_max_nameservers))
+      (do (return (const bool false)))
+      (do))
+    (let i (const u64 0))
+    (let dup (const bool false))
+    (while (and (not dup) (lt i cnt)) (do
+      (if (and (eq (call resolver_nameserver_port h i) port)
+               (str.eq (call resolver_nameserver_ip h i) ip))
+        (do (set dup (const bool true)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (if dup
+      (do (return (const bool false)))
+      (do))
+    (if (not (call resolver_store_ns h cnt ip port))
+      (do (return (const bool false)))
+      (do))
+    (return (call store_u64 h (const u64 8) (add cnt (const u64 1)))))
+
+  (fn resolver_set_attempts
+    (doc "set attempt rounds (1..8) over the nameserver list; false on invalid input")
+    (params (h i64) (attempts u64)) (ret bool) (effects alloc)
+    (if (not (call resolver_valid h))
+      (do (return (const bool false)))
+      (do))
+    (if (or (eq attempts (const u64 0)) (gt attempts (call resolver_max_attempts)))
+      (do (return (const bool false)))
+      (do))
+    (return (call store_u64 h (const u64 16) attempts)))
+
+  (fn resolver_attempts
+    (doc "configured attempt rounds; 0 for invalid resolver")
+    (params (h i64)) (ret u64) (effects alloc)
+    (if (not (call resolver_valid h))
+      (do (return (const u64 0)))
+      (do))
+    (return (bytes.load_u64_le h (const u64 16) (const u64 0))))
+
+  (fn resolver_set_timeout_ms
+    (doc "set per-attempt timeout in milliseconds (0 = use caller timeout); false on negative/too large input")
+    (params (h i64) (timeout_ms i64)) (ret bool) (effects alloc)
+    (if (not (call resolver_valid h))
+      (do (return (const bool false)))
+      (do))
+    (if (or (lt timeout_ms (const i64 0))
+            (gt timeout_ms (call resolver_max_timeout_ms)))
+      (do (return (const bool false)))
+      (do))
+    (return (call store_u64 h (const u64 24) (cast wrap u64 timeout_ms))))
+
+  (fn resolver_timeout_ms
+    (doc "configured per-attempt timeout in milliseconds; 0 for no override or invalid resolver")
+    (params (h i64)) (ret i64) (effects alloc)
+    (if (not (call resolver_valid h))
+      (do (return (const i64 0)))
+      (do))
+    (return (cast wrap i64 (bytes.load_u64_le h (const u64 24) (const u64 0)))))
+
+  (fn resolver_set_rotate
+    (doc "enable/disable rotating the starting nameserver per resolve call")
+    (params (h i64) (enabled bool)) (ret bool) (effects alloc)
+    (if (not (call resolver_valid h))
+      (do (return (const bool false)))
+      (do))
+    (let old (bytes.load_u64_le h (const u64 32) (const u64 0)))
+    (let nxt (select enabled (bor old (const u64 1)) (band old (const u64 18446744073709551614))))
+    (return (call store_u64 h (const u64 32) nxt)))
+
+  (fn resolver_rotate
+    (doc "true when nameserver rotation is enabled")
+    (params (h i64)) (ret bool) (effects alloc)
+    (if (not (call resolver_valid h))
+      (do (return (const bool false)))
+      (do))
+    (let flags (bytes.load_u64_le h (const u64 32) (const u64 0)))
+    (return (ne (band flags (const u64 1)) (const u64 0))))
+
+  (fn resolver_ip
+    (doc "IPv4 of the first nameserver; empty for invalid resolver")
+    (params (h i64)) (ret string) (effects alloc)
+    (return (call resolver_nameserver_ip h (const u64 0))))
+
+  (fn resolver_port
+    (doc "port of the first nameserver; 0 for invalid resolver")
+    (params (h i64)) (ret u32) (effects alloc)
+    (return (call resolver_nameserver_port h (const u64 0))))
 
   (fn resolver_free
     (params (h i64)) (ret unit) (effects alloc)
@@ -1063,55 +1294,156 @@
     (return (or (or (eq b (const u64 32)) (eq b (const u64 9)))
                 (or (eq b (const u64 13)) (eq b (const u64 10))))))
 
+  (fn skip_space_at
+    (private)
+    (params (s string) (start u64) (end u64)) (ret u64) (effects)
+    (let i start)
+    (let go (const bool true))
+    (while (and go (lt i end)) (do
+      (if (call is_space_byte (cast wrap u64 (str.byte_at s i)))
+        (do (set i (add i (const u64 1))))
+        (do (set go (const bool false))))))
+    (return i))
+
+  (fn token_end_at
+    (private)
+    (params (s string) (start u64) (end u64)) (ret u64) (effects)
+    (let i start)
+    (let go (const bool true))
+    (while (and go (lt i end)) (do
+      (if (call is_space_byte (cast wrap u64 (str.byte_at s i)))
+        (do (set go (const bool false)))
+        (do (set i (add i (const u64 1)))))))
+    (return i))
+
+  (fn parse_prefix_u64
+    (private)
+    (params (tok string) (prefix string)) (ret i64) (effects)
+    (let plen (str.len prefix))
+    (let n (str.len tok))
+    (if (le n plen)
+      (do (return (const i64 -1)))
+      (do))
+    (if (not (str.eq (str.slice tok (const u64 0) plen) prefix))
+      (do (return (const i64 -1)))
+      (do))
+    (let i plen)
+    (let val (const u64 0))
+    (let ok (const bool true))
+    (while (and ok (lt i n)) (do
+      (let b (cast wrap u64 (str.byte_at tok i)))
+      (if (and (ge b (const u64 48)) (le b (const u64 57)))
+        (do
+          (if (gt val (const u64 1000000))
+            (do (set ok (const bool false)))
+            (do (set val (add (mul val (const u64 10))
+                              (sub b (const u64 48)))))))
+        (do (set ok (const bool false))))
+      (set i (add i (const u64 1)))))
+    (if ok
+      (do (return (cast wrap i64 val)))
+      (do))
+    (return (const i64 -1)))
+
+  (fn resolver_apply_option
+    (private)
+    (params (h i64) (tok string)) (ret unit) (effects alloc)
+    (if (str.eq tok "rotate")
+      (do (let wr (call resolver_set_rotate h (const bool true))))
+      (do
+        (let att (call parse_prefix_u64 tok "attempts:"))
+        (if (ge att (const i64 1))
+          (do
+            (let au (cast wrap u64 att))
+            (if (le au (call resolver_max_attempts))
+              (do (let wa (call resolver_set_attempts h au)))
+              (do)))
+          (do
+            (let tmo (call parse_prefix_u64 tok "timeout:"))
+            (if (ge tmo (const i64 1))
+              (do
+                (if (le tmo (const i64 600))
+                  (do
+                    (let wm (call resolver_set_timeout_ms h
+                                (mul tmo (const i64 1000)))))
+                  (do)))
+              (do))))))
+    (return (const unit)))
+
   (fn resolver_parse_text
-    (doc "parse resolv.conf text and return a resolver config for the first valid IPv4 nameserver; 0 when none")
+    (doc "parse resolv.conf text: all valid IPv4 nameservers plus options attempts/timeout/rotate; 0 when none")
     (params (text string)) (ret i64) (effects alloc)
+    (let h (call resolver_alloc_empty))
+    (if (le h (const i64 0))
+      (do (return (const i64 0)))
+      (do))
     (let n (str.len text))
     (let i (const u64 0))
     (let line_start (const u64 0))
-    (let found (const i64 0))
-    (while (and (eq found (const i64 0)) (lt i n)) (do
-      (let b (cast wrap u64 (str.byte_at text i)))
-      (if (or (eq b (const u64 10)) (eq i (sub n (const u64 1))))
+    (let ok (const bool true))
+    (let done (const bool false))
+    (while (and ok (not done)) (do
+      (let at_end (eq i n))
+      (let is_nl (and (not at_end)
+                      (eq (cast wrap u64 (str.byte_at text i)) (const u64 10))))
+      (if (or at_end is_nl)
         (do
-          (let line_end (select (eq b (const u64 10)) i (add i (const u64 1))))
-          ; skip leading whitespace
-          (let p line_start)
-          (let skipping (const bool true))
-          (while (and skipping (lt p line_end)) (do
-            (if (call is_space_byte (cast wrap u64 (str.byte_at text p)))
-              (do (set p (add p (const u64 1))))
-              (do (set skipping (const bool false))))))
-          ; comment start ends the useful line
+          (let line_end i)
+          ; comment start (# or ;) ends the useful line
+          (let q line_start)
           (let comment (const bool false))
-          (let q p)
           (while (and (not comment) (lt q line_end)) (do
             (let qb (cast wrap u64 (str.byte_at text q)))
             (if (or (eq qb (const u64 35)) (eq qb (const u64 59)))
               (do (set comment (const bool true)))
               (do (set q (add q (const u64 1)))))))
           (let eff_end (select comment q line_end))
+          (let p (call skip_space_at text line_start eff_end))
+          (let tend (call token_end_at text p eff_end))
           (let w1 (call token_at text p eff_end))
           (if (str.eq w1 "nameserver")
             (do
-              (let p2 (add p (str.len w1)))
-              (let skipping2 (const bool true))
-              (while (and skipping2 (lt p2 eff_end)) (do
-                (if (call is_space_byte (cast wrap u64 (str.byte_at text p2)))
-                  (do (set p2 (add p2 (const u64 1))))
-                  (do (set skipping2 (const bool false))))))
-              (let ipstr (call token_at text p2 eff_end))
-              (if (call ipv4_is_text ipstr)
-                (do (set found (call resolver_new ipstr (const u32 53))))
+              (let p2 (call skip_space_at text tend eff_end))
+              (let ip_tend (call token_end_at text p2 eff_end))
+              (let ipstr (str.slice text p2 (sub ip_tend p2)))
+              (if (and (gt (str.len ipstr) (const u64 0))
+                       (call ipv4_is_text ipstr))
+                (do (let added (call resolver_add_nameserver h ipstr (const u32 53))))
                 (do)))
-            (do))
-          (set line_start (add i (const u64 1))))
-        (do))
-      (set i (add i (const u64 1)))))
-    (return found))
+            (do
+              (if (str.eq w1 "options")
+                (do
+                  (let op (call skip_space_at text tend eff_end))
+                  (let tok_done (const bool false))
+                  (while (and (not tok_done) (lt op eff_end)) (do
+                    (let ot_end (call token_end_at text op eff_end))
+                    (let tok (str.slice text op (sub ot_end op)))
+                    (call resolver_apply_option h tok)
+                    (let nxt (call skip_space_at text ot_end eff_end))
+                    (if (eq nxt op)
+                      (do (set tok_done (const bool true)))
+                      (do (set op nxt))))))
+                (do))))
+          (if at_end
+            (do (set done (const bool true)))
+            (do
+              (set line_start (add i (const u64 1)))
+              (set i (add i (const u64 1))))))
+        (do (set i (add i (const u64 1)))))))
+    (if (eq (bytes.load_u64_le h (const u64 8) (const u64 0)) (const u64 0))
+      (do
+        (bytes.free h)
+        (return (const i64 0)))
+      (do))
+    (if (not ok)
+      (do
+        (bytes.free h)
+        (return (const i64 0)))
+      (do))
+    (return h))
 
   (fn resolver_load
-    (doc "read a resolv.conf file from path and return the first IPv4 nameserver config; 0 on failure")
+    (doc "read a resolv.conf file from path and return a resolver config with all nameservers/options; 0 on failure")
     (params (path string)) (ret i64) (effects io alloc)
     (let fd (call os_file_open_read path))
     (if (lt fd (const i64 0))
@@ -1150,7 +1482,7 @@
     (return (call resolver_parse_text text)))
 
   (fn resolver_load_default
-    (doc "load /etc/resolv.conf; 0 when missing or no IPv4 nameserver")
+    (doc "load /etc/resolv.conf; 0 when missing or no valid IPv4 nameserver")
     (params) (ret i64) (effects io alloc)
     (return (call resolver_load "/etc/resolv.conf")))
 
@@ -1170,6 +1502,21 @@
     (private)
     (params) (ret u64) (effects)
     (return (const u64 2048)))
+
+  (fn cache_max_negative_ttl
+    (doc "maximum configurable negative-cache TTL in seconds (86400)")
+    (params) (ret u64) (effects)
+    (return (const u64 86400)))
+
+  (fn cache_entry_positive
+    (doc "cache entry kind for a live positive response (1)")
+    (params) (ret u64) (effects)
+    (return (const u64 1)))
+
+  (fn cache_entry_negative
+    (doc "cache entry kind for a live negative response (2)")
+    (params) (ret u64) (effects)
+    (return (const u64 2)))
 
   (fn cache_slot_size
     (private)
@@ -1201,6 +1548,10 @@
       (do))
     (let cap (bytes.load_u64_le h (const u64 8) (const u64 0)))
     (if (or (eq cap (const u64 0)) (gt cap (call cache_max_capacity)))
+      (do (return (const bool false)))
+      (do))
+    (let neg (bytes.load_u64_le h (const u64 32) (const u64 0)))
+    (if (gt neg (call cache_max_negative_ttl))
       (do (return (const bool false)))
       (do))
     (let need (add (const u64 64) (mul cap (call cache_slot_size))))
@@ -1260,7 +1611,10 @@
       (do))
     (let w1 (call store_u64 h (const u64 0) (call cache_magic)))
     (let w2 (call store_u64 h (const u64 8) capacity))
-    (if (not (and w1 w2))
+    (let w3 (call store_u64 h (const u64 16) (const u64 0)))
+    (let w4 (call store_u64 h (const u64 24) (const u64 0)))
+    (let w5 (call store_u64 h (const u64 32) (const u64 0)))
+    (if (not (and (and w1 w2) (and (and w3 w4) w5)))
       (do
         (bytes.free h)
         (return (const i64 0)))
@@ -1287,6 +1641,25 @@
       (do (return (const u64 0)))
       (do))
     (return (bytes.load_u64_le h (const u64 8) (const u64 0))))
+
+  (fn cache_set_negative_ttl
+    (doc "configure negative-cache TTL in seconds (0 disables, max 86400); false on invalid handle/ttl")
+    (params (h i64) (ttl_s u64)) (ret bool) (effects alloc)
+    (if (not (call cache_valid h))
+      (do (return (const bool false)))
+      (do))
+    (if (gt ttl_s (call cache_max_negative_ttl))
+      (do (return (const bool false)))
+      (do))
+    (return (call store_u64 h (const u64 32) ttl_s)))
+
+  (fn cache_negative_ttl
+    (doc "configured negative-cache TTL seconds (0 when disabled or invalid handle)")
+    (params (h i64)) (ret u64) (effects alloc)
+    (if (not (call cache_valid h))
+      (do (return (const u64 0)))
+      (do))
+    (return (bytes.load_u64_le h (const u64 32) (const u64 0))))
 
   (fn cache_clear
     (params (h i64)) (ret unit) (effects alloc)
@@ -1338,11 +1711,14 @@
     (let w (bytes.store_u64_le h (const u64 24) nxt))
     (return nxt))
 
-  (fn cache_put
-    (doc "store a raw DNS response for host/qtype with ttl_s seconds from now_ns; LRU eviction when full")
-    (params (h i64) (host string) (qtype u16) (response string) (ttl_s u64) (now_ns u64))
-    (ret bool) (effects alloc)
+  (fn cache_store
+    (private)
+    (params (h i64) (host string) (qtype u16) (response string) (ttl_s u64)
+            (now_ns u64) (kind u64)) (ret bool) (effects alloc)
     (if (not (call cache_valid h))
+      (do (return (const bool false)))
+      (do))
+    (if (and (ne kind (const u64 1)) (ne kind (const u64 2)))
       (do (return (const bool false)))
       (do))
     (let key (call normalize_host host))
@@ -1376,9 +1752,10 @@
             (do))
           (let is_exp (le exp now_ns))
           (let seq (bytes.load_u64_le h (add base (const u64 24)) (const u64 0)))
-          (if (or (or (and is_exp (not victim_expired))
-                      (eq victim (const u64 18446744073709551615)))
-                  (and (eq is_exp victim_expired) (lt seq victim_seq)))
+          (if (or (eq victim (const u64 18446744073709551615))
+                  (or (and is_exp (not victim_expired))
+                      (and (eq is_exp victim_expired)
+                           (lt seq victim_seq))))
             (do
               (set victim i)
               (set victim_expired is_exp)
@@ -1394,14 +1771,17 @@
     (if (ne found (const u64 18446744073709551615))
       (do (set target found))
       (do
-        (if (ne free_slot (const u64 18446744073709551615))
+        (if victim_expired
+          (do (set target victim))
           (do
-            (set target free_slot)
-            (set is_new (const bool true)))
-          (do
-            (if (ne victim (const u64 18446744073709551615))
-              (do (set target victim))
-              (do))))))
+            (if (ne free_slot (const u64 18446744073709551615))
+              (do
+                (set target free_slot)
+                (set is_new (const bool true)))
+              (do
+                (if (ne victim (const u64 18446744073709551615))
+                  (do (set target victim))
+                  (do))))))))
     (if (eq target (const u64 18446744073709551615))
       (do (return (const bool false)))
       (do))
@@ -1421,13 +1801,38 @@
     (let w5 (call store_u64 h (add tbase (const u64 32)) klen))
     (let w6 (call store_u64 h (add tbase (const u64 40)) rlen))
     (let w7 (call store_u64 h (add tbase (const u64 48)) ttl_s))
+    (let w8 (call store_u64 h (add tbase (const u64 56)) kind))
     (if is_new
       (do
         (let cnt (bytes.load_u64_le h (const u64 16) (const u64 0)))
         (let wnew (call store_u64 h (const u64 16) (add cnt (const u64 1)))))
       (do))
     (return (and (and (and w1 w2) (and w3 w4))
-                 (and (and w5 w6) w7))))
+                 (and (and w5 w6) (and w7 w8)))))
+
+  (fn cache_put
+    (doc "store a raw positive DNS response for host/qtype with ttl_s seconds from now_ns; LRU eviction when full")
+    (params (h i64) (host string) (qtype u16) (response string) (ttl_s u64) (now_ns u64))
+    (ret bool) (effects alloc)
+    (return (call cache_store h host qtype response ttl_s now_ns
+              (call cache_entry_positive))))
+
+  (fn cache_put_negative
+    (doc "store a raw negative DNS response when negative caching is enabled (ttl capped by cache_negative_ttl; ttl_s 0 uses config)")
+    (params (h i64) (host string) (qtype u16) (response string) (ttl_s u64) (now_ns u64))
+    (ret bool) (effects alloc)
+    (if (not (call cache_valid h))
+      (do (return (const bool false)))
+      (do))
+    (let neg (call cache_negative_ttl h))
+    (if (eq neg (const u64 0))
+      (do (return (const bool false)))
+      (do))
+    (let eff (select (eq ttl_s (const u64 0))
+                     neg
+                     (select (lt ttl_s neg) ttl_s neg)))
+    (return (call cache_store h host qtype response eff now_ns
+              (call cache_entry_negative))))
 
   (fn cache_find_slot
     (private)
@@ -1442,11 +1847,19 @@
       (if (eq st (const u64 1))
         (do
           (let exp (bytes.load_u64_le h (add base (const u64 8)) (const u64 0)))
-          (let qtv (bytes.load_u64_le h (add base (const u64 16)) (const u64 0)))
-          (if (and (gt exp now_ns)
-                   (and (eq qtv qtu) (call cache_key_matches h base host)))
-            (do (set found i))
-            (do)))
+          (if (le exp now_ns)
+            (do
+              (let wclr (call store_u64 h base (const u64 0)))
+              (let cnt (bytes.load_u64_le h (const u64 16) (const u64 0)))
+              (if (gt cnt (const u64 0))
+                (do (let wdec (call store_u64 h (const u64 16)
+                                     (sub cnt (const u64 1)))))
+                (do)))
+            (do
+              (let qtv (bytes.load_u64_le h (add base (const u64 16)) (const u64 0)))
+              (if (and (eq qtv qtu) (call cache_key_matches h base host))
+                (do (set found i))
+                (do)))))
         (do))
       (set i (add i (const u64 1)))))
     (return found))
@@ -1473,6 +1886,79 @@
     (let seqn (call cache_touch h (const bool true)))
     (let w (call store_u64 h (add base (const u64 24)) seqn))
     (return (bytes.slice_to_string h (add base (call cache_resp_off)) rlen)))
+
+  (fn cache_entry_kind
+    (doc "live cache entry kind at now_ns: 0 miss/expired, 1 positive, 2 negative")
+    (params (h i64) (host string) (qtype u16) (now_ns u64)) (ret u64) (effects alloc)
+    (if (not (call cache_valid h))
+      (do (return (const u64 0)))
+      (do))
+    (let key (call normalize_host host))
+    (if (eq (str.len key) (const u64 0))
+      (do (return (const u64 0)))
+      (do))
+    (let idx (call cache_find_slot h key qtype now_ns))
+    (if (eq idx (const u64 18446744073709551615))
+      (do (return (const u64 0)))
+      (do))
+    (let base (call cache_slot_base h idx))
+    (let kind (bytes.load_u64_le h (add base (const u64 56)) (const u64 0)))
+    (if (eq kind (call cache_entry_negative))
+      (do (return (call cache_entry_negative)))
+      (do))
+    (return (call cache_entry_positive)))
+
+  (fn cache_purge_expired
+    (doc "drop all entries expired at now_ns and return how many were removed")
+    (params (h i64) (now_ns u64)) (ret u64) (effects alloc)
+    (if (not (call cache_valid h))
+      (do (return (const u64 0)))
+      (do))
+    (let cap (bytes.load_u64_le h (const u64 8) (const u64 0)))
+    (let i (const u64 0))
+    (let removed (const u64 0))
+    (while (lt i cap) (do
+      (let base (call cache_slot_base h i))
+      (let st (bytes.load_u64_le h base (const u64 0)))
+      (if (eq st (const u64 1))
+        (do
+          (let exp (bytes.load_u64_le h (add base (const u64 8)) (const u64 0)))
+          (if (le exp now_ns)
+            (do
+              (let wclr (call store_u64 h base (const u64 0)))
+              (set removed (add removed (const u64 1))))
+            (do)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (if (gt removed (const u64 0))
+      (do
+        (let cnt (bytes.load_u64_le h (const u64 16) (const u64 0)))
+        (let next (select (gt cnt removed) (sub cnt removed) (const u64 0)))
+        (let wc (call store_u64 h (const u64 16) next)))
+      (do))
+    (return removed))
+
+  (fn cache_live_count
+    (doc "number of entries live at now_ns (positive and negative)")
+    (params (h i64) (now_ns u64)) (ret u64) (effects alloc)
+    (if (not (call cache_valid h))
+      (do (return (const u64 0)))
+      (do))
+    (let cap (bytes.load_u64_le h (const u64 8) (const u64 0)))
+    (let i (const u64 0))
+    (let live (const u64 0))
+    (while (lt i cap) (do
+      (let base (call cache_slot_base h i))
+      (let st (bytes.load_u64_le h base (const u64 0)))
+      (if (eq st (const u64 1))
+        (do
+          (let exp (bytes.load_u64_le h (add base (const u64 8)) (const u64 0)))
+          (if (gt exp now_ns)
+            (do (set live (add live (const u64 1))))
+            (do)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return live))
 
   (fn cache_ttl
     (doc "remaining TTL seconds for a live cache entry, or -1 on miss/expiry")
@@ -1605,15 +2091,29 @@
     (return op))
 
   (fn submit_query_with
-    (doc "submit an async query using a resolver config handle; returns op id or -1")
+    (doc "submit an async query using the first nameserver of a resolver config; returns op id or -1")
     (params (loop i64) (resolver i64) (host string) (qtype u16) (token u64)
             (timeout_ms i64))
     (ret i64) (effects io alloc)
     (if (not (call resolver_valid resolver))
       (do (return (const i64 -1)))
       (do))
-    (let ip (call resolver_ip resolver))
-    (let port (call resolver_port resolver))
+    (return (call submit_query_with_index loop resolver (const u64 0) host qtype
+              token timeout_ms)))
+
+  (fn submit_query_with_index
+    (doc "submit an async query using nameserver idx of a resolver config; returns op id or -1")
+    (params (loop i64) (resolver i64) (idx u64) (host string) (qtype u16)
+            (token u64) (timeout_ms i64))
+    (ret i64) (effects io alloc)
+    (if (not (call resolver_valid resolver))
+      (do (return (const i64 -1)))
+      (do))
+    (if (ge idx (call resolver_nameserver_count resolver))
+      (do (return (const i64 -1)))
+      (do))
+    (let ip (call resolver_nameserver_ip resolver idx))
+    (let port (call resolver_nameserver_port resolver idx))
     (return (call submit_query loop ip port host qtype token timeout_ms)))
 
   (fn op_response
@@ -1676,15 +2176,13 @@
       (do))
     (return r))
 
-  (fn resolve
-    (doc "convenience blocking-over-loop query: submit, poll until deadline/response and return parsed handle (0 on error/timeout/bad reply); completion record is left queued")
-    (params (loop i64) (resolver_ip string) (resolver_port u32) (host string)
-            (qtype u16) (timeout_ms i64))
-    (ret i64) (effects io alloc)
-    (let op (call submit_query loop resolver_ip resolver_port host qtype
-              (const u64 0) timeout_ms))
+  (fn query_raw_once
+    (private)
+    (params (loop i64) (ip string) (port u32) (host string) (qtype u16)
+            (timeout_ms i64)) (ret string) (effects io alloc)
+    (let op (call submit_query loop ip port host qtype (const u64 0) timeout_ms))
     (if (lt op (const i64 0))
-      (do (return (const i64 0)))
+      (do (return ""))
       (do))
     (let tries (const u64 0))
     (let running (const bool true))
@@ -1700,23 +2198,228 @@
         (do (set running (const bool false))))
       (set tries (add tries (const u64 1)))))
     (if (ne (call op_state loop op) (const u32 2))
-      (do (return (const i64 0)))
+      (do (return ""))
       (do))
     (if (ne (call op_error loop op) (const i64 0))
+      (do (return ""))
+      (do))
+    (if (le (call op_result loop op) (const i64 0))
+      (do (return ""))
+      (do))
+    (let raw (call op_response loop op))
+    (if (eq (str.len raw) (const u64 0))
+      (do (return ""))
+      (do))
+    (let r (call parse_response raw))
+    (if (le r (const i64 0))
+      (do (return ""))
+      (do))
+    (let expected (band (call op_aux loop op (const u64 2)) (const u64 65535)))
+    (let id_ok (eq (call result_id r) expected))
+    (call result_free r)
+    (if id_ok
+      (do (return raw))
+      (do))
+    (return ""))
+
+  (fn query_with_fallback_raw
+    (private)
+    (params (loop i64) (resolver i64) (host string) (qtype u16)
+            (timeout_ms i64)) (ret string) (effects io alloc)
+    (if (not (call resolver_valid resolver))
+      (do (return ""))
+      (do))
+    (let n (call resolver_nameserver_count resolver))
+    (if (eq n (const u64 0))
+      (do (return ""))
+      (do))
+    (let attempts (call resolver_attempts resolver))
+    (if (eq attempts (const u64 0))
+      (do (return ""))
+      (do))
+    (let configured (call resolver_timeout_ms resolver))
+    (let per_to (select (gt configured (const i64 0)) configured timeout_ms))
+    (let start (const u64 0))
+    (if (call resolver_rotate resolver)
+      (do
+        (let ctr (bytes.load_u64_le resolver (const u64 40) (const u64 0)))
+        (set start (match (rem ctr n) (ok v) v (err) (const u64 0)))
+        (let wc (call store_u64 resolver (const u64 40) (add ctr (const u64 1)))))
+      (do))
+    (let found "")
+    (let last_raw "")
+    (let round (const u64 0))
+    (while (and (eq (str.len found) (const u64 0)) (lt round attempts)) (do
+      (let j (const u64 0))
+      (while (and (eq (str.len found) (const u64 0)) (lt j n)) (do
+        (let idx (match (rem (add start j) n)
+                   (ok v) v
+                   (err) (const u64 0)))
+        (let ip (call resolver_nameserver_ip resolver idx))
+        (let port (call resolver_nameserver_port resolver idx))
+        (let raw (call query_raw_once loop ip port host qtype per_to))
+        (if (gt (str.len raw) (const u64 0))
+          (do
+            (let r (call parse_response raw))
+            (if (gt r (const i64 0))
+              (do
+                (let rc (call result_rcode r))
+                (call result_free r)
+                (if (or (eq rc (cast wrap u64 (call rcode_noerror)))
+                        (eq rc (cast wrap u64 (call rcode_nxdomain))))
+                  (do (set found raw))
+                  (do (set last_raw raw))))
+              (do)))
+          (do))
+        (set j (add j (const u64 1)))))
+      (set round (add round (const u64 1)))))
+    (if (gt (str.len found) (const u64 0))
+      (do (return found))
+      (do))
+    (return last_raw))
+
+  (fn resolve
+    (doc "convenience blocking-over-loop query: submit, poll until deadline/response and return parsed handle (0 on error/timeout/bad reply); completion record is left queued")
+    (params (loop i64) (resolver_ip string) (resolver_port u32) (host string)
+            (qtype u16) (timeout_ms i64))
+    (ret i64) (effects io alloc)
+    (let raw (call query_raw_once loop resolver_ip resolver_port host qtype timeout_ms))
+    (if (eq (str.len raw) (const u64 0))
       (do (return (const i64 0)))
       (do))
-    (return (call take_result loop op)))
+    (return (call parse_response raw)))
 
   (fn resolve_with
-    (doc "convenience query using a resolver config handle; returns parsed result handle or 0")
+    (doc "query using a resolver config: tries nameservers in order for resolver.attempts rounds (per-attempt timeout from resolver or argument), retries on timeout/transport/malformed/SERVFAIL, returns parsed result handle or 0")
     (params (loop i64) (resolver i64) (host string) (qtype u16) (timeout_ms i64))
     (ret i64) (effects io alloc)
     (if (not (call resolver_valid resolver))
       (do (return (const i64 0)))
       (do))
-    (let ip (call resolver_ip resolver))
-    (let port (call resolver_port resolver))
-    (return (call resolve loop ip port host qtype timeout_ms)))
+    (let raw (call query_with_fallback_raw loop resolver host qtype timeout_ms))
+    (if (eq (str.len raw) (const u64 0))
+      (do (return (const i64 0)))
+      (do))
+    (return (call parse_response raw)))
+
+  (fn resolve_follow
+    (doc "resolve A/AAAA following CNAME answer chains up to max_hops (0 = default 8, max 16); returns the final result handle or 0 on loop/hop limit/error")
+    (params (loop i64) (resolver i64) (host string) (qtype u16)
+            (timeout_ms i64) (max_hops u64))
+    (ret i64) (effects io alloc)
+    (if (not (call resolver_valid resolver))
+      (do (return (const i64 0)))
+      (do))
+    (let limit max_hops)
+    (if (eq limit (const u64 0))
+      (do (set limit (const u64 8)))
+      (do))
+    (if (gt limit (const u64 16))
+      (do (return (const i64 0)))
+      (do))
+    (let cur host)
+    (let hops (const u64 0))
+    (let final (const i64 0))
+    (let done (const bool false))
+    (while (and (not done) (eq final (const i64 0))) (do
+      (let r (call resolve_with loop resolver cur qtype timeout_ms))
+      (if (le r (const i64 0))
+        (do (set done (const bool true)))
+        (do
+          (let rc (call result_rcode r))
+          (if (ne rc (cast wrap u64 (call rcode_noerror)))
+            (do
+              (set final r)
+              (set done (const bool true)))
+            (do
+              (let cnt (call result_answer_count r))
+              (let i (const u64 0))
+              (let have (const bool false))
+              (while (and (not have) (lt i cnt)) (do
+                (if (eq (call result_answer_type r i) (cast wrap u64 qtype))
+                  (do (set have (const bool true)))
+                  (do))
+                (set i (add i (const u64 1)))))
+              (if have
+                (do
+                  (set final r)
+                  (set done (const bool true)))
+                (do
+                  (let ci (const u64 0))
+                  (let target "")
+                  (while (and (eq (str.len target) (const u64 0)) (lt ci cnt)) (do
+                    (let cn (call result_answer_cname r ci))
+                    (if (gt (str.len cn) (const u64 0))
+                      (do (set target cn))
+                      (do))
+                    (set ci (add ci (const u64 1)))))
+                  (if (eq (str.len target) (const u64 0))
+                    (do
+                      (set final r)
+                      (set done (const bool true)))
+                    (do
+                      (call result_free r)
+                      (if (ge hops limit)
+                        (do (set done (const bool true)))
+                        (do
+                          (if (str.eq target cur)
+                            (do (set done (const bool true)))
+                            (do
+                              (set cur target)
+                              (set hops (add hops (const u64 1)))))))))))))))))
+    (return final))
+
+  (fn resolve_with_cache
+    (doc "resolve using nameserver fallback and a bounded cache: returns live cached result or performs a query; caches NOERROR answers using min answer TTL and NXDOMAIN/NODATA using cache_negative_ttl when enabled; now_ns drives expiry")
+    (params (loop i64) (resolver i64) (cache i64) (host string) (qtype u16)
+            (timeout_ms i64) (now_ns u64))
+    (ret i64) (effects io alloc)
+    (if (not (call resolver_valid resolver))
+      (do (return (const i64 0)))
+      (do))
+    (if (not (call cache_valid cache))
+      (do (return (const i64 0)))
+      (do))
+    (let cached (call cache_get cache host qtype now_ns))
+    (if (gt (str.len cached) (const u64 0))
+      (do
+        (let cr (call parse_response cached))
+        (if (gt cr (const i64 0))
+          (do (return cr))
+          (do))
+        (let dropped (call cache_remove cache host qtype)))
+      (do))
+    (let raw (call query_with_fallback_raw loop resolver host qtype timeout_ms))
+    (if (eq (str.len raw) (const u64 0))
+      (do (return (const i64 0)))
+      (do))
+    (let r (call parse_response raw))
+    (if (le r (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (let rc (call result_rcode r))
+    (let trunc (call result_truncated r))
+    (if (not trunc)
+      (do
+        (if (eq rc (cast wrap u64 (call rcode_noerror)))
+          (do
+            (if (gt (call result_answer_count r) (const u64 0))
+              (do
+                (let ttl (call result_min_ttl r))
+                (if (gt ttl (const u64 0))
+                  (do (let put (call cache_put cache host qtype raw ttl now_ns)))
+                  (do)))
+              (do
+                (let putn (call cache_put_negative cache host qtype raw
+                             (const u64 0) now_ns)))))
+          (do
+            (if (eq rc (cast wrap u64 (call rcode_nxdomain)))
+              (do
+                (let putn2 (call cache_put_negative cache host qtype raw
+                              (const u64 0) now_ns)))
+              (do)))))
+      (do))
+    (return r))
 
   (fn last_errno
     (doc "current thread errno value after a DNS socket helper call")

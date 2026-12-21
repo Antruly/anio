@@ -12,7 +12,9 @@ stable operation ids, per-operation states, deterministic cancellation,
 per-operation deadlines, a bounded completion queue and event-driven fd
 actions. TCP stream helpers built on this model are specified in
 [OP_TCP.md](OP_TCP.md); DNS wire/async query helpers live in `anio.dns`
-(`src/anio_dns.anl`, kind `4101`, action `aux3 = 5`), and asynchronous TLS
+(`src/anio_dns.anl`, kind `4101`, action `aux3 = 5`; multi-nameserver
+fallback/retry, CNAME following and cache integration issue repeated
+kind-4101 ops without adding action codes), and asynchronous TLS
 transport over AnLangCode `std.tls` stepwise handles lives in `anio.tls`
 (`src/anio_tls.anl`, kinds `4110..4112`, action `aux3 = 6`), documented in
 [API.md](API.md) and [STABLE_API.md](STABLE_API.md). POSIX signal-to-loop
@@ -499,7 +501,9 @@ a job finishes.
 - No general UDP or Unix-socket operation model; TCP connect/accept/recv/send
   live in `anio.op_tcp` (see [OP_TCP.md](OP_TCP.md)), and `anio.dns` adds one
   connected-UDP receive action (`aux3 = 5`, kind `4101`) for async DNS query
-  replies, including loop-owned fd close on completion/expiry/cancel.
+  replies, including loop-owned fd close on completion/expiry/cancel;
+  multi-nameserver fallback/retry and cache helpers compose that same action
+  over separate sequential ops.
   TLS transport ops use action `aux3 = 6` (kind `4110..4112`) on Linux epoll
   and are stepped by `anio.tls.step()` after `poll()`; one pending op per TLS
   connection, caller-owned fds, 1 MiB write ops, and no `close_notify` output
@@ -578,6 +582,7 @@ ANLANG_ROOT=/home/zwy/AnLangCode make test        # timer smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make tcp-test    # TCP smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make op-tcp-test # TCP op integration smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make dns-test    # DNS wire/cache/async UDP smoke
+ANLANG_ROOT=/home/zwy/AnLangCode make dns-cache-test # DNS cache/resolv.conf/fallback smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make net-advanced-test # workers/cross-thread post/shutdown smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make signal-wakeup-test # cross-thread wakeup + POSIX signal smoke
 ```
@@ -590,7 +595,14 @@ interpreter and native modes (with AddressSanitizer when available).
 `tests/anio_dns_smoke.py` covers `anio.dns` wire vectors/bad packets,
 resolver config, cache TTL/LRU and async connected-UDP queries against a local
 mock with deadline timeout, cancellation and owned-fd cleanup in interpreter
-and native modes. `tests/anio_bench_matrix_smoke.py` (`make bench-matrix-test`) runs the
+and native modes. `tests/anio_dns_cache_smoke.py` (`make dns-cache-test`)
+covers AAAA/CNAME wire and query paths, malformed packet bounds, multi-
+nameserver resolv.conf parsing (`attempts`/`timeout`/`rotate`),
+multi-nameserver timeout fallback/retry, CNAME chain following with loop
+protection, negative cache configuration/entry kinds/purge and
+`resolve_with_cache` positive/NXDOMAIN caching in interpreter and native modes
+on both epoll and io_uring (with the documented epoll fallback when io_uring
+is unavailable). `tests/anio_bench_matrix_smoke.py` (`make bench-matrix-test`) runs the
 benchmark drivers in quick interpreter+native mode and the full matrix
 (`bench/run.sh --matrix --reps 5`) and validates medians, Phase 1 gate ratios,
 Phase 2 target status and unverified workload markers in

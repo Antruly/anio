@@ -75,6 +75,31 @@ Entries are generated from conventional commit subjects.
   epoll on Linux or IOCP when `epoll_create` reports `ENOSYS` (Windows).
 
 ### Added
+- DNS cache and resolver expansion in `anio.dns` (`src/anio_dns.anl`, pure
+  AnLang): resolver configs now hold up to 8 IPv4 nameservers with per-attempt
+  timeout override (`resolver_set_timeout_ms`, max 600000 ms), attempt rounds
+  (`resolver_set_attempts`, default 2, max 8), starting-nameserver rotation
+  (`resolver_set_rotate`) and list accessors/mutators
+  (`resolver_nameserver_count/ip/port`, `resolver_add_nameserver`,
+  `resolver_attempts`, `resolver_timeout_ms`, `resolver_rotate`,
+  `resolver_max_nameservers/default_attempts/max_attempts/max_timeout_ms`);
+  `resolver_parse_text`/`resolver_load` parse all valid resolv.conf
+  `nameserver` lines plus `options attempts/timeout/rotate`; async queries add
+  `submit_query_with_index`, multi-nameserver timeout fallback/retry in
+  `resolve_with`, CNAME answer-chain following with loop/hop protection in
+  `resolve_follow`, and cache-integrated resolution in `resolve_with_cache`.
+  The bounded TTL/LRU cache adds configurable negative caching
+  (`cache_set_negative_ttl`/`cache_negative_ttl`, `cache_put_negative`,
+  `cache_max_negative_ttl`), entry kind queries (`cache_entry_kind`,
+  `cache_entry_positive/negative`), expiry purge and live counts
+  (`cache_purge_expired`, `cache_live_count`); wire parsing now rejects
+  packets >65535 bytes, >16 questions, >512 answer/authority/additional
+  entries, compression pointers below offset 12 or pointing at themselves, and
+  out-of-bounds sections/rdata. Adds `tests/anio_dns_cache_smoke.py` and
+  `make dns-cache-test` covering the new cache, resolv.conf, AAAA/CNAME,
+  fallback/retry, cancellation/timeout and malformed-packet behaviour in
+  interpreter and native modes on epoll and io_uring; updates
+  `docs/API.md`, `docs/OP_MODEL.md` and `docs/STABLE_API.md`.
 - Phase 2 performance regression smoke (`tests/anio_perf_smoke.py`,
   `make perf-test`): verifies timer batch/order/cancel/growth, ready accessors,
   op record reuse/deadline expiry in interpreter and native modes, and runs
