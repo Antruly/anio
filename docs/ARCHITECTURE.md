@@ -19,7 +19,7 @@ syscall-thin `std.os` wrappers in AnLangCode:
   always stays in `.anl`.
 
 The engine owns no C heap object for its state except the byte buffers managed
-by AnLang's `bytes` builtin and one `std.mem` arena per loop. The 288-byte state
+by AnLang's `bytes` builtin and one `std.mem` arena per loop. The 384-byte state
 block is the first `std.mem.arena_alloc` region in that arena and contains
 little-endian `u64` fields (the source accesses them at absolute arena offsets
 `32 + field`; fields are listed at their logical offsets):
@@ -46,24 +46,29 @@ little-endian `u64` fields (the source accesses them at absolute arena offsets
 | 136 | op table high-water used slot count |
 | 144 | completed/cancelled slot reuse-list head (slot + 1 encoded) |
 | 152 | backend tag (`1` epoll, `2` IOCP, `3` io_uring; `0` invalid) |
-| 160 | IOCP registration table arena offset (64 x 32-byte records) |
-| 168 | IOCP pending-submission table arena offset (64 x 96-byte records) |
+| 160 | IOCP/io_uring registration table arena offset |
+| 168 | IOCP pending-submission table arena offset |
 | 176 | IOCP receive-data `bytes` handle |
 | 184 | IOCP pending delivery order counter |
-| 192 | IOCP ready-entry metadata arena offset (128 x 40-byte records) |
+| 192 | ready-entry metadata arena offset (128 x 40-byte records; all backends) |
 | 200 | full tagged loop handle (self handle) |
 | 208 | loop magic (`4705779265580257104`) |
-| 216 | epoll post-queue pipe read fd (0 on IOCP) |
-| 224 | epoll post-queue pipe write fd (0 on IOCP) |
+| 216 | post-queue pipe read fd (epoll/io_uring; 0 on IOCP) |
+| 224 | post-queue pipe write fd (epoll/io_uring; 0 on IOCP) |
 | 232 | 4 KiB post-queue drain `bytes` handle |
 | 240..248 | reserved (zero) |
 | 256 | io_uring ctl arena offset (backend 3) |
 | 264 | recorded provider fallback errno |
 | 272 | requested provider id |
+| 280 | signal self-pipe read fd (`UINT64_MAX` uninitialized; 0 on IOCP) |
+| 288 | signal self-pipe write fd (`UINT64_MAX` uninitialized; 0 on IOCP) |
+| 296 | 1 KiB signal drain buffer `bytes` handle |
+| 304..376 | reserved (zero) |
 
-The ready, op, completion and IOCP registration/pending/metadata tables are
-allocated from the loop's `std.mem` arena, so `loop_free` releases the state
-block and all of those tables together with one `arena_free`. The timer heap is
+The ready, ready-metadata, op, completion and backend
+registration/pending tables are allocated from the loop's `std.mem` arena, so
+`loop_free` releases the state block and all of those tables together with one
+`arena_free`. The timer heap is
 a separate growable `bytes` buffer whose capacity is reused across timer
 cycles (doubling via `bytes.reserve`/`bytes.set_len`); the IOCP receive-data
 buffer is also a separate `bytes` handle.
@@ -77,7 +82,6 @@ field access. Freed or stale handles therefore fail validation without
 retaining a tombstone state header, and a reused arena address receives a new
 generation. `loop_new` rejects arena handles that are not 16-byte aligned or
 do not fit in 48 bits (satisfied by the supported 64-bit targets).
-
 Timer heap records are 24 bytes: `id`, `deadline_ns`, `repeat_ns`. The heap
 starts with 64 records (1536 bytes) and doubles capacity via `bytes.reserve` +
 `bytes.set_len` when full. Zero-delay timers are stored with an immediate
@@ -86,7 +90,8 @@ The ready buffer holds up to 128 entries of 16 bytes: `token`, `events`, and is
 written inline by `fire_due`/`collect_io` (no helper call or allocation per
 event). IOCP completion metadata is stored in a parallel 40-byte record per
 ready entry (`result`, `error`, `op_id`, `data_off`, `data_len`), cleared only
-when the metadata buffer exists; timers/epoll leave the metadata zero. IOCP
+when the metadata buffer exists; timers/epoll leave the metadata zero; signal ready entries populate
+`result`/`op_id`. IOCP
 registration records store `fd`, `token`, `events`, `active`;
 pending-submission records store `fd`, `op_id`, kind, token, state, result,
 error, data offset/length and delivery order. IOCP pending states are `1`
@@ -98,7 +103,6 @@ scanned only up to its high-water used count; terminal slots are recycled
 through a LIFO reuse list. The op table starts at 64 slots (6144 bytes) and
 doubles capacity up to 16384 slots. The completion buffer is a fixed 4096 x
 40-byte queue (`op_id`, `token`, `kind`, `result`, `error`).
-
 ## Loop model
 
 - Single-threaded loop ownership; timer APIs and loop mutation are loop-thread

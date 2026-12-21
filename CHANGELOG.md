@@ -75,7 +75,6 @@ Entries are generated from conventional commit subjects.
   epoll on Linux or IOCP when `epoll_create` reports `ENOSYS` (Windows).
 
 ### Added
-
 - Phase 2 performance regression smoke (`tests/anio_perf_smoke.py`,
   `make perf-test`): verifies timer batch/order/cancel/growth, ready accessors,
   op record reuse/deadline expiry in interpreter and native modes, and runs
@@ -101,6 +100,30 @@ Entries are generated from conventional commit subjects.
   runs are repeated under AddressSanitizer/LeakSanitizer when `libasan` is
   available. Updated `docs/API.md`, `docs/OP_MODEL.md`, `docs/STABLE_API.md`
   and `docs/ANLANG.md`.
+- Cross-thread wakeup and POSIX signal integration slice (pure AnLang, no C/C++
+  engine code): `anio` now supports thread-safe `loop_post`/
+  `loop_post_cancel`/`loop_post_stop`/`loop_wake` on both Linux epoll and
+  io_uring via a loop-owned nonblocking pipe (bursts beyond the 128-entry ready
+  cap stay queued for later polls, cross-thread timer wakeups preserve pending
+  timers, stop/cancel races and repeated `loop_free` are safe), and adds
+  `event_signal()` (16), `signal_kind()` (4120), `signal_start`, `signal_stop`
+  and `signal_count` backed by a lazily created loop-owned nonblocking
+  self-pipe and AnLangCode `std.process.signal_watch`/`signal_unwatch`
+  handlers. New module `anio.signal` (`src/anio_signal.anl`: `kind`,
+  `event_signal`, `sig_int`/`sig_term`/`sig_usr1`, `start`, `stop`/`cancel`,
+  `count`, `dispatch` fnref callbacks) exposes SIGINT/SIGTERM/SIGUSR1 and other
+  catchable signals as one-shot pending ops completed with a completion record
+  and a signal ready entry (`event_signal` = 16, `ready_result` = signal,
+  `ready_op`/`ready_token` = watch op id); cancellation before/after raise
+  suppresses delivery, `loop_shutdown` cancels pending watches and `loop_free`
+  unwatches remaining handlers and closes the self-pipe. Loop state block grew
+  from 288 to 384 bytes and epoll now allocates the ready-metadata region to
+  match IOCP/io_uring completion metadata. Added
+  `tests/anio_signal_wakeup_smoke.py` and `make signal-wakeup-test`
+  (interpreter + native parity and a native AddressSanitizer/LeakSanitizer
+  pass, with explicit `SKIP io_uring unavailable` when unsupported). Updated
+  `docs/API.md`, `docs/STABLE_API.md`, `docs/OP_MODEL.md` and
+  `docs/ANLANG.md`.
 - Phase 1/2 benchmark acceptance matrix expansion (pure AnLang engine; no
   C/C++ engine code): added `bench/anl/anio_timer_cancel_bench.anl`,
   `bench/anl/anio_udp_echo.anl` and `bench/anl/anio_dns_burst.anl` plus

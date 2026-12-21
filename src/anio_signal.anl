@@ -1,0 +1,86 @@
+(anl 1
+  (module anio.signal)
+
+  (import "anio.anl"
+    (only (signal_kind anio_signal_kind)
+          (signal_start anio_signal_start)
+          (signal_stop anio_signal_stop)
+          (signal_count anio_signal_count)
+          (event_signal anio_event_signal)
+          (ready_count anio_ready_count)
+          (ready_events anio_ready_events)
+          (ready_token anio_ready_token)
+          (ready_result anio_ready_result)
+          (op_aux anio_op_aux)))
+
+  ; POSIX signal-to-loop facade over module anio. Signal watches are one-shot
+  ; pending loop operations of kind 4120 backed by a loop-owned nonblocking
+  ; self-pipe. `dispatch` invokes a static callback function value on the loop
+  ; thread for signal ready entries produced by the most recent `poll`.
+
+  (fn kind
+    (doc "reserved operation kind for signal watches (4120)")
+    (params) (ret u32) (effects)
+    (return (call anio_signal_kind)))
+
+  (fn event_signal
+    (doc "signal ready event bit (16)")
+    (params) (ret u32) (effects)
+    (return (call anio_event_signal)))
+
+  (fn sig_int
+    (doc "SIGINT number (2 on Linux/POSIX)")
+    (params) (ret i64) (effects)
+    (return (const i64 2)))
+
+  (fn sig_term
+    (doc "SIGTERM number (15 on Linux/POSIX)")
+    (params) (ret i64) (effects)
+    (return (const i64 15)))
+
+  (fn sig_usr1
+    (doc "SIGUSR1 number (10 on Linux/POSIX)")
+    (params) (ret i64) (effects)
+    (return (const i64 10)))
+
+  (fn start
+    (doc "register a one-shot signal watch on the loop thread with token and user ctx; returns watch op id or 0 on failure/unsupported platform")
+    (params (loop i64) (sig i64) (token u64) (ctx u64)) (ret i64) (effects io alloc)
+    (return (call anio_signal_start loop sig token ctx)))
+
+  (fn stop
+    (doc "cancel a pending signal watch without a completion; false when unknown/terminal")
+    (params (loop i64) (watch i64)) (ret bool) (effects io alloc)
+    (return (call anio_signal_stop loop watch)))
+
+  (fn cancel
+    (doc "alias of stop: cancel a pending signal watch")
+    (params (loop i64) (watch i64)) (ret bool) (effects io alloc)
+    (return (call anio_signal_stop loop watch)))
+
+  (fn count
+    (doc "number of pending signal watches on the loop")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_signal_count loop)))
+
+  (fn dispatch
+    (doc "invoke cb(sig, ctx) for each signal ready entry from the last poll; returns the number of callbacks invoked (call on the loop thread immediately after poll)")
+    (params (loop i64)
+            (cb (fn (params i64 u64) (ret unit)
+                    (effects io alloc task abort))))
+    (ret u64) (effects io alloc task abort)
+    (let rc (call anio_ready_count loop))
+    (let n (const u64 0))
+    (let i (const u64 0))
+    (while (lt i (cast wrap u64 rc)) (do
+      (let ev (call anio_ready_events loop i))
+      (if (ne (band ev (call anio_event_signal)) (const u32 0))
+        (do
+          (let opid (cast wrap i64 (call anio_ready_token loop i)))
+          (let sig (call anio_ready_result loop i))
+          (let ctx (call anio_op_aux loop opid (const u64 1)))
+          (call.fn cb sig ctx)
+          (set n (add n (const u64 1))))
+        (do (const unit)))
+      (set i (add i (const u64 1)))))
+    (return n)))

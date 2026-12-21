@@ -50,8 +50,8 @@ Module `anio` (source `src/anio.anl`):
 | `loop_stopped(loop i64) -> bool` | Query stop flag. |
 | `loop_shutdown(loop i64) -> u64` | Loop-thread graceful shutdown: cancel pending ops (no completions), clear pending timers, set stop flag and wake; returns cancelled op count. |
 | `loop_post(loop i64, token u64, events u32) -> bool` | Thread-safe ready-event post (nonzero token/events) waking a blocked `poll`; false on invalid/freed/stopped loop or full queue. |
-| `loop_post_cancel(loop i64, op i64) -> bool` | Thread-safe request to cancel pending `op` on the loop thread (processed by next `poll` via `op_cancel`); epoll only in this slice. |
-| `loop_post_stop(loop i64) -> bool` | Thread-safe request to stop the loop (processed by next `poll`); epoll only in this slice. |
+| `loop_post_cancel(loop i64, op i64) -> bool` | Thread-safe request to cancel pending `op` on the loop thread (processed by next `poll` via `op_cancel`); epoll/io_uring. |
+| `loop_post_stop(loop i64) -> bool` | Thread-safe request to stop the loop (processed by next `poll`); epoll/io_uring. |
 | `loop_backend(loop i64) -> u32` | Backend id: 1 epoll, 2 IOCP, 0 invalid/freed. |
 | `timer_start(loop i64, delay_ms u64, repeat_ms u64) -> i64` | Schedule a timer. Returns positive timer id, 0 on failure. `repeat_ms == 0` is one-shot. |
 | `timer_stop(loop i64, id i64) -> bool` | Cancel a pending timer; false if unknown/already fired. |
@@ -59,12 +59,12 @@ Module `anio` (source `src/anio.anl`):
 | `poll(loop i64, timeout_ms i64) -> i64` | Run one iteration. `timeout_ms` < 0 waits for I/O or wakeup, 0 is non-blocking, >0 waits at most that long. Returns ready event count (>=0) or negative error. |
 | `ready_count(loop i64) -> i64` | Number of events available from the last `poll`. |
 | `ready_token(loop i64, index u64) -> u64` | Event token: timer id for timer events, user token for I/O. |
-| `ready_events(loop i64, index u64) -> u32` | Bitmask: 1 read, 2 write, 4 error/hangup, 8 timer. |
+| `ready_events(loop i64, index u64) -> u32` | Bitmask: 1 read, 2 write, 4 error/hangup, 8 timer, 16 signal. |
 | `ready_result/ready_error/ready_op/ready_data(loop, index)` | IOCP completion metadata: result, mapped error, op id and received bytes (0/empty for timers/epoll). |
 | `add_fd(loop i64, fd i64, events u32, token u64) -> bool` | Register a raw fd with mask 1 read / 2 write and a nonzero token (epoll readiness or IOCP association with completion key = fd). |
 | `remove_fd(loop i64, fd i64) -> bool` | Unregister a raw fd from the loop (on IOCP also cancels a pending submission on it). |
 | `submit_recv/send/accept/connect(...) -> i64` | IOCP overlapped submission helpers returning an op id (`recv/send/accept/connect` kinds 1..4); return -1 on epoll and roll back pending state on failure. |
-| `event_read/write/error/timer() -> u32` | Constants 1/2/4/8. |
+| `event_read/write/error/timer/signal() -> u32` | Constants 1/2/4/8/16. |
 | `op_begin(loop, kind u32, token u64, deadline_ms i64) -> i64` | Begin a pending operation with a stable monotonic id (per loop, never reused); `deadline_ms == 0` is no deadline. |
 | `op_finish(loop, op, result i64, err i64) -> bool` | pending -> completed, append one completion record. |
 | `op_cancel(loop, op) -> bool` | pending -> cancelled, no completion. |
@@ -77,12 +77,19 @@ Module `anio` (source `src/anio.anl`):
 | `completion_op/token/kind/result/error(loop, idx u64)` | Completion record accessors; 0 when `idx` is out of range. |
 | `clear_completions(loop) -> u64` | Drop queued completions and return the cleared count. |
 | `err_timeout() -> i64` | Stable deadline-expiry error code `110`. |
+| `event_signal() -> u32` | Signal ready-event bit 16. |
+| `signal_kind() -> u32` | Reserved signal-watch op kind 4120. |
+| `signal_start(loop, sig i64, token u64, ctx u64) -> i64` | One-shot POSIX signal watch via loop-owned self-pipe; returns op id or 0. |
+| `signal_stop(loop i64, watch i64) -> bool` | Cancel a pending signal watch without completion. |
+| `signal_count(loop i64) -> u64` | Pending signal-watch count. |
 
-Reserved token `0` is internal to the wakeup eventfd and the epoll post-pipe
-and is never reported; `add_fd` rejects it (the op layer allows token 0).
-Loops are single-threaded owners; cross-thread interaction is limited to
-`loop_post`, `loop_post_cancel`, `loop_post_stop`, `loop_wake` and `loop_stop`
-while the loop remains valid. Operation states, transitions, id/deadline rules,
+Reserved token `0` is internal to the wakeup eventfd, the epoll/io_uring
+post-pipe and the loop-owned signal self-pipe, and is never reported; `add_fd`
+rejects it (the op layer allows token 0). Loops are single-threaded owners;
+cross-thread interaction is limited to `loop_post`, `loop_post_cancel`,
+`loop_post_stop`, `loop_wake` and `loop_stop` while the loop remains valid.
+Signal handler callbacks only write the signal number to the loop-owned pipe;
+all watch completion/callback work happens on the loop thread. Operation states, transitions, id/deadline rules,
 bounds and error codes are specified in [OP_MODEL.md](OP_MODEL.md).
 
 Module `anio.tcp` (source `src/anio_tcp.anl`): raw non-blocking IPv4 TCP
@@ -120,10 +127,12 @@ Module `anio.worker` (source `src/anio_worker.anl`): helpers for one loop per
 entry points are static `(fnref NAME)` + `u64` context pairs passed to
 `std.thread.spawn_io_alloc`. Multiple listeners use distinct ports (including
 ephemeral `port 0`); same-port `SO_REUSEPORT` binding is a documented gap
-because AnLangCode `std.os` does not expose the socket option. OS signal
-handler/`signalfd` integration is likewise not exposed; cross-thread
-`loop_post_stop`/`loop_wake`/`loop_post_cancel` cover the signal-style wakeup
-and cancellation path.
+because AnLangCode `std.os` does not expose the socket option. POSIX signal
+integration lives in `anio.signal` (source `src/anio_signal.anl`, `kind`,
+`event_signal`, `sig_int`/`sig_term`/`sig_usr1`, `start`, `stop`/`cancel`,
+`count`, `dispatch`) over AnLangCode `std.process.signal_watch`/
+`signal_unwatch` self-pipe handlers; `signalfd` is still not exposed and IOCP
+has no signal self-pipe. See [API.md](API.md).
 
 Module `anio.dns` (source `src/anio_dns.anl`): DNS wire query building and
 response parsing (A/AAAA/CNAME, compressed names, TTL, truncation and error

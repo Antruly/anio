@@ -15,16 +15,19 @@ actions. TCP stream helpers built on this model are specified in
 (`src/anio_dns.anl`, kind `4101`, action `aux3 = 5`), and asynchronous TLS
 transport over AnLangCode `std.tls` stepwise handles lives in `anio.tls`
 (`src/anio_tls.anl`, kinds `4110..4112`, action `aux3 = 6`), documented in
-[API.md](API.md) and [STABLE_API.md](STABLE_API.md). Async file helpers on this
-model are implemented in `src/anio_file.anl` (module `anio.file`, kinds
-`8193..8199`) and described in §8. Existing loop, timer, ready-event,
-fd-registration and `anio.tcp` APIs are unchanged. The network-advanced slice
-adds graceful bulk cancellation (`loop_shutdown`), cross-thread ready-event
-posts (`loop_post`) and cross-thread cancel/stop requests
-(`loop_post_cancel`/`loop_post_stop`) processed by the loop thread on its next
-`poll`, plus `anio.worker` helpers for one loop per `std.thread` worker;
-operations themselves remain loop-thread owned.
-
+[API.md](API.md) and [STABLE_API.md](STABLE_API.md). POSIX signal-to-loop
+integration lives in `anio.signal` (`src/anio_signal.anl`): one-shot pending
+ops of kind `4120` backed by a loop-owned nonblocking self-pipe fed by the
+AnLangCode `std.process.signal_watch` handler, completed as signal ready events
+(`event_signal()` = `16`) with optional `dispatch` callbacks. Async file
+helpers on this model are implemented in `src/anio_file.anl` (module
+`anio.file`, kinds `8193..8199`) and described in §8. Existing loop, timer,
+ready-event, fd-registration and `anio.tcp` APIs are unchanged. The
+network-advanced slice adds graceful bulk cancellation (`loop_shutdown`),
+cross-thread ready-event posts (`loop_post`) and cross-thread cancel/stop
+requests (`loop_post_cancel`/`loop_post_stop`) processed by the loop thread on
+its next `poll` (epoll and io_uring), plus `anio.worker` helpers for one loop
+per `std.thread` worker; operations themselves remain loop-thread owned.
 ## 1. Public API
 
 All functions below are in module `anio` (`src/anio.anl`) and have effects
@@ -52,6 +55,11 @@ queue; its functions are listed in §8 and [STABLE_API.md](STABLE_API.md).
 | `completion_result(loop i64, idx u64) -> i64` | Result of completion `idx`, or `0` out of range. |
 | `completion_error(loop i64, idx u64) -> i64` | Error of completion `idx`, or `0` out of range. |
 | `clear_completions(loop i64) -> u64` | Drop all queued completion records and return the number cleared. |
+| `event_signal() -> u32` | Signal ready-event bit `16`. |
+| `signal_kind() -> u32` | Reserved signal-watch operation kind `4120`. |
+| `signal_start(loop i64, sig i64, token u64, ctx u64) -> i64` | Register a one-shot POSIX signal watch (kind `4120`, `aux0 = sig`, `aux1 = ctx`); returns watch op id or `0`. |
+| `signal_stop(loop i64, watch i64) -> bool` | Cancel a pending signal watch without completion (alias in `anio.signal` is `cancel`). |
+| `signal_count(loop i64) -> u64` | Pending signal-watch operation count. |
 | `err_timeout() -> i64` | Stable deadline-expiry completion error code `110` (`ANIO_ERR_TIMEOUT`). |
 
 Cross-thread control APIs interacting with this model (module `anio`):
@@ -59,10 +67,40 @@ Cross-thread control APIs interacting with this model (module `anio`):
 the loop thread processes it during the next `poll` by calling `op_cancel`
 (same pending -> cancelled transition, no completion, action fd/buffer
 cleanup). `loop_shutdown(loop)` runs on the loop thread, calls `op_cancel` for
-every pending op, clears pending timers, sets the stop flag and wakes a blocked
-`poll`, returning the number of cancelled ops. `loop_post`/`loop_post_stop`
-carry ready-event and stop requests over the same cross-thread queue; no
-operation is created or completed off the loop thread.
+every pending op, clears pending timers, clears pending signal watches (which
+unwatches handlers when their last pending op is removed), sets the stop flag
+and wakes a blocked `poll`, returning the number of cancelled ops.
+`loop_post`/`loop_post_stop` carry ready-event and stop requests over the same
+cross-thread queue (loop-owned nonblocking pipe on epoll/io_uring; IOCP supports
+only `loop_post` via `iocp_post`); no operation is created or completed off the
+loop thread.
+
+Signal watches (`anio.signal`, module `anio`): `signal_start` lazily creates a
+loop-owned nonblocking self-pipe (fields `280`/`288`/`296`), registers its read
+end for readiness with internal token `0`, begins a pending op of kind `4120`
+with `aux0 = signal number`, `aux1 = user ctx`, `aux2 = aux3 = 0`, and installs
+the `std.process.signal_watch` handler on the loop's write fd. The POSIX signal
+handler only writes one byte (the signal number) to the pipe. On the next
+`poll`, the loop drains the pipe on the loop thread: for each delivered signal,
+every pending operation of kind `4120` with `aux0 == sig` transitions pending ->
+completed with `result = sig`, `error = 0` (one completion record appended) and
+a ready entry is appended with `events = event_signal()` (`16`),
+`token = op id`, `ready_result = sig`, `ready_op = op id`. Up to the 128-entry
+ready cap applies; completions remain in the completion queue. When the last
+pending watch for a signal is completed or cancelled, the loop calls
+`std.process.signal_unwatch` for that signal, which restores the previous
+disposition. `signal_stop` cancels pending watches via `op_cancel` (no
+completion); cancellation suppresses ready entries even if the signal byte was
+already written to the pipe. `signal_start` rejects invalid/uncatchable signals
+(`1..64`, excluding `SIGKILL` `9`, `SIGSTOP` `19`), stopped/freed loops and
+IOCP/non-POSIX backends (`0`); if `signal_watch` fails, the op is cancelled and
+`0` returned. Signal ops are loop-thread owned like all other operations;
+`anio.signal.dispatch(loop, cb)` is the thin callback walk over the last
+`poll`'s signal ready entries (`cb(sig, op_aux(loop, op, 1))`), invoked on the
+loop thread immediately after `poll`. `loop_free` unwatches remaining
+pending signal watches before closing the self-pipe and freeing its drain
+buffer. If the self-pipe write fails with `EAGAIN` the signal byte is dropped
+(the handler ignores write errors and never allocates).
 
 io_uring-specific submission helpers (`submit_read`, `submit_write`,
 `submit_poll`, `submit_close`, `submit_timeout`) and loop provider selectors
@@ -76,7 +114,9 @@ token `0` for the loop's wakeup eventfd (and epoll post-queue pipe). Kinds
 may be any `u32`; `anio.op_tcp` reserves kinds `4097..4100` for
 connect/accept/recv/send, `anio.dns` reserves kind `4101` for async query
 (`anio.dns.submit_query`), and `anio.tls` reserves kinds `4110..4112` for TLS
-handshake/read/write (`src/anio_tls.anl`). `aux3` values `1..4` are
+handshake/read/write (`src/anio_tls.anl`), and `anio.signal` reserves kind
+`4120` for one-shot POSIX signal watches (`aux0 = sig`, `aux1 = user ctx`,
+`aux2 = aux3 = 0`). `aux3` values `1..4` are
 `anio.op_tcp` action codes, `5` is the loop-built-in DNS query receive action
 (`aux0` socket fd owned by the loop, `aux1` owned receive buffer, `aux2` query
 transaction id), and `6` is the externally stepped TLS transport action
@@ -260,26 +300,31 @@ see §8.
 
 - **Loop state and arena**: `loop_new` allocates one `std.mem` arena (initial
   payload 262144 bytes, growing up to the `std.mem` 16 MiB cap) containing the
-  288-byte state block at arena offset 32, followed by the ready table, op
-  table, completion queue and IOCP registration/pending/metadata tables. The
-  state block fields are: `0` backend handle, `8` wakeup handle, `16` timer
-  heap `bytes` handle, `24` heap count, `32` next timer id, `40` stopped, `48`
-  ready count, `56` timer-ready count, `64` ready arena offset, `72` heap
-  capacity, `80` op-table arena offset, `88` op-slot capacity, `96` next op
-  sequence, `104` pending count, `112` completion arena offset, `120`
-  completion count, `128` loop tag, `136` op-slot high-water count, `144`
-  reuse-list head (slot + 1 encoded, `0` empty), `152` backend tag (`1` epoll,
-  `2` IOCP, `3` io_uring), `160` IOCP/io_uring registration-table arena offset,
-  `168` IOCP pending-submission table arena offset, `176` IOCP receive-data
-  `bytes` handle, `184` IOCP delivery-order counter, `192` ready-metadata
-  arena offset, `200` full tagged loop handle, `208` loop magic, `216` post-pipe
-  read fd (epoll; `0` on IOCP/io_uring), `224` post-pipe write fd, `232` 4 KiB
-  post drain buffer `bytes` handle, `240..248` reserved, `256` io_uring ctl
-  arena offset, `264` recorded provider fallback errno, `272` requested
-  provider id. The state block is 288 bytes. Ready entries remain 16 bytes
-  (token, events); IOCP/io_uring completion metadata (result, error, op_id,
-  data_off, data_len) lives in a parallel 40-byte record per entry in the
-  ready-metadata region.
+  384-byte state block at arena offset 32, followed by the ready table, op
+  table, completion queue, ready-metadata table and backend registration /
+  pending tables. Field offsets below are relative to the state block start
+  (absolute arena offsets are `field + 32`): `0` backend handle, `8` wakeup
+  handle, `16` timer heap `bytes` handle, `24` heap count, `32` next timer id,
+  `40` stopped, `48` ready count, `56` timer-ready count, `64` ready arena
+  offset, `72` heap capacity, `80` op-table arena offset, `88` op-slot
+  capacity, `96` next op sequence, `104` pending count, `112` completion arena
+  offset, `120` completion count, `128` loop tag, `136` op-slot high-water
+  count, `144` reuse-list head (slot + 1 encoded, `0` empty), `152` backend tag
+  (`1` epoll, `2` IOCP, `3` io_uring), `160` IOCP/io_uring registration-table
+  arena offset, `168` IOCP pending-submission table arena offset, `176` IOCP
+  receive-data `bytes` handle, `184` IOCP delivery-order counter, `192`
+  ready-metadata arena offset, `200` full tagged loop handle, `208` loop magic,
+  `216` post-pipe read fd (epoll/io_uring; `0` on IOCP), `224` post-pipe write
+  fd (epoll/io_uring; `0` on IOCP), `232` 4 KiB post drain buffer `bytes`
+  handle, `240..248` reserved, `256` io_uring ctl arena offset, `264` recorded
+  provider fallback errno, `272` requested provider id, `280` signal self-pipe
+  read fd (`UINT64_MAX` when uninitialized; `0` on IOCP), `288` signal
+  self-pipe write fd (`UINT64_MAX` when uninitialized; `0` on IOCP), `296`
+  1 KiB signal drain buffer `bytes` handle (`0` when uninitialized), `304..376`
+  reserved. The state block is 384 bytes. Ready entries remain 16 bytes
+  (token, events); completion metadata (result, error, op_id, data_off,
+  data_len) lives in a parallel 40-byte record per entry in the ready-metadata
+  region (allocated for epoll, IOCP and io_uring).
 - **Loop handle**: a positive generation-tagged arena `bytes` handle. Bits
   `0..3` and `48..62` hold a nonzero 19-bit generation, bits `4..47` hold the
   16-byte-aligned arena handle, and bit `63` is zero. `valid_loop` decodes the
@@ -312,11 +357,14 @@ see §8.
   loop-owned backend handles, frees owned action-op `aux1` buffers while
   scanning the op table (closing any still-registered DNS query action
   `aux3 = 5` loop-owned socket during the same scan), frees the timer heap
-  `bytes` buffer and IOCP receive-data buffer, and calls `std.mem.arena_free`
-  on the loop arena so the state block and all arena-backed tables are
-  released together. No state header is retained; stale handles are rejected
-  by generation/self-handle validation and `bytes.is_live`. Repeated
-  `loop_free` is a no-op.
+  `bytes` buffer, closes the loop-owned post-queue pipe (write end first so
+  racing posters get `EBADF`) and, when a signal watch was ever created,
+  unwatches remaining pending signal handlers and closes the signal self-pipe
+  read/write fds and frees its drain buffer, then calls
+  `std.mem.arena_free` on the loop arena so the state block and all
+  arena-backed tables are released together. No state header is retained;
+  stale handles are rejected by generation/self-handle validation and
+  `bytes.is_live`. Repeated `loop_free` is a no-op.
 - **Hot path**: epoll `poll` performs no heap allocation; deadline checks scan
   at most `op_used` records twice (wait computation + expiry selection), both
   scans are skipped when `op_pending_count == 0`, and completion appends write
@@ -338,30 +386,39 @@ see §8.
   `0..127`; Phase 2 opt-in feature mask, batch size and counters, raw ring
   state handle, registered-file/buffer/provided-buffer-ring metadata,
   `/dev/zero` host-fd/scratch-mapping addresses and raw CQE output buffer at
-  `512..871`), a 64 x 64-byte fd registration table in the arena, and a
+  `512..871`), a 64 x 64-byte fd registration table in the arena (shared by
+  user `add_fd` registrations plus the loop-owned post-queue pipe read end and
+  lazily created signal self-pipe read end, all polled with token `0`), and a
   separate fixed 128 x 192-byte request table `bytes` buffer (kept outside the
   arena so kernel-owned buffer/pointer lifetimes cannot be invalidated by
-  arena growth). The loop state block is 320 bytes in all backends; absolute
+  arena growth). The loop state block is 384 bytes in all backends; absolute
   offsets `312/320/328` hold the recorded fallback reason, active opt-in
-  feature mask and batch size. The request table tracks `state` (`0` free, `1`
+  feature mask and batch size, and `336/344/352` hold the signal self-pipe
+  read fd, write fd and drain buffer (read/write fds initialized to all-ones
+  when no pipe exists). The request table tracks `state` (`0` free, `1`
   active, `3` deferred delivery, `4` cancelled/dead), kind, bound op id,
   token, runtime `user_data`, fd, buffer handle, length, offset, events,
   ready data offsets, result/error, deferred order, owned buffer flag and the
   Phase 2 raw fields (host staging address/length, file index, buffer index,
   raw flags). `loop_free` destroys the high-level io_uring ring, stops the raw
   opt ring (unregistering provided-buffer/files/buffers tables), frees any
-  remaining owned/staging request buffers, unmaps the raw ring/scratch/pool
-  host mappings, closes the wake eventfd and host fd, frees the request table,
-  rbuf, raw CQE buffer and timer heap, then releases the arena.
+  remaining owned/staging request buffers, closes/unmaps any signal self-pipe
+  fds and drain buffer, unmaps the raw ring/scratch/pool host mappings, closes
+  the wake eventfd and host fd, frees the request table, rbuf, raw CQE buffer
+  and timer heap, then releases the arena.
 - **Memory boundedness**: a loop that repeatedly begins/finishes/cancels
   operations reuses slots and keeps its tables at the peak-concurrency size;
   clearing completions resets the queue count without allocation. Repeated
-  loop create/free cycles release their arena and timer heap on every
-  `loop_free` with no tombstone retention. `tests/anio_op_smoke.py` exercises
-  1000 begin/cancel/finish cycles under AddressSanitizer when available;
-  `tests/anio_mem_smoke.py` (`make mem-test`) covers repeated loop/op/timer
-  cycles, forged/stale handle rejection, slot/heap reuse and a native
-  AddressSanitizer/LeakSanitizer pass.
+  loop create/free cycles release their arena, timer heap, post pipe and
+  signal self-pipe on every `loop_free` with no tombstone retention;
+  `tests/anio_op_smoke.py` exercises 1000 begin/cancel/finish cycles under
+  AddressSanitizer when available; `tests/anio_mem_smoke.py` (`make mem-test`)
+  covers repeated loop/op/timer cycles, forged/stale handle rejection,
+  slot/heap reuse and a native AddressSanitizer/LeakSanitizer pass;
+  `tests/anio_signal_wakeup_smoke.py` (`make signal-wakeup-test`) covers
+  cross-thread post/wakeup parity (epoll + io_uring), worker post stress,
+  cross-thread timer preservation, stop/cancel races, signal watches and
+  `loop_shutdown`/`loop_free` cleanup in interpreter and native modes.
 
 ## 8. Async file operations (`anio.file`)
 
@@ -434,8 +491,8 @@ a job finishes.
 - No thread-safe or cross-thread operation submission/completion or direct
   loop mutation; loops stay single-threaded. Cross-thread interaction is
   limited to ready-event posts (`loop_post`), cancel/stop requests
-  (`loop_post_cancel`/`loop_post_stop`, epoll only in this slice) and
-  `loop_wake`/`loop_stop`. `loop_shutdown` is loop-thread only. `anio.file`
+  (`loop_post_cancel`/`loop_post_stop`, epoll/io_uring; IOCP ready-post only)
+  and `loop_wake`/`loop_stop`. `loop_shutdown` is loop-thread only. `anio.file`
   pools run workers on other threads but only harvest results on the loop
   thread and signal via `loop_wake`.
 - No process-wide monotonic id counter (no hidden global mutable state).
@@ -455,8 +512,12 @@ a job finishes.
   dispatch and member operations in `anio.tcp` are separate surfaces. UDP,
   datagram operations and native overlapped file I/O are not integrated with
   IOCP; `anio.file` uses the portable worker-pool path on both backends.
-- No callback layer built on the op model in this change (AnLang function
-  values/`fnref` callbacks are a follow-up).
+- No general callback layer built on the op model beyond `anio.signal.dispatch`
+  for signal ready entries (`fnref` callbacks; callback runs on the loop thread
+  after `poll`). Signal watches are one-shot, loop-thread owned and use the
+  self-pipe wrapped by `std.process.signal_watch`/`signal_unwatch`; there is
+  no `signalfd`, signal mask, repeating signal watch or IOCP/Windows signal
+  support, and bytes may be dropped if the self-pipe fills.
 - No injectable/fake clock or deterministic time-advance hook; tests use real
   monotonic time.
 - IOCP deadline expiry/cancel marks the pending submission stale and calls
@@ -518,6 +579,7 @@ ANLANG_ROOT=/home/zwy/AnLangCode make tcp-test    # TCP smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make op-tcp-test # TCP op integration smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make dns-test    # DNS wire/cache/async UDP smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make net-advanced-test # workers/cross-thread post/shutdown smoke
+ANLANG_ROOT=/home/zwy/AnLangCode make signal-wakeup-test # cross-thread wakeup + POSIX signal smoke
 ```
 
 `tests/anio_op_tcp_smoke.py` covers `anio.op_tcp` loopback

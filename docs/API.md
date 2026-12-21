@@ -13,6 +13,9 @@ lives in module `anio.uring` (`src/anio_uring.anl`, see the section below); the
 additive Phase 2 opt-in io_uring surface (capability probing, batched
 submit/harvest, registered files/buffers, optional SQPOLL and multishot
 accept/recv with explicit epoll fallback) is exported by module `anio`.
+POSIX signal-to-loop integration lives in module `anio.signal`
+(`src/anio_signal.anl`, see the section below); it uses the thin AnLangCode
+`std.process.signal_watch`/`signal_unwatch` self-pipe primitive.
 
 Authoritative AnLang module: `src/anio.anl` (module `anio`). It imports the
 syscall wrappers from `std.os` (AnLangCode). API is polling/event-iteration
@@ -80,15 +83,19 @@ io_uring.
 - Completion index: `u64` in `[0, completion_count(loop))`; out-of-range
   indexes return 0.
 - Deadline timeout error code: `err_timeout()` = `110`.
-- Event mask: `u32` bits — 1 read, 2 write, 4 error/hangup, 8 timer.
+- Event mask: `u32` bits — 1 read, 2 write, 4 error/hangup, 8 timer, 16 signal.
 - Reserved token 0 is used internally by the wakeup path (eventfd on epoll,
   an internal wake-eventfd poll SQE on io_uring, `PostQueuedCompletionStatus`
-  key 0 on IOCP) and by the epoll post-queue pipe, and is never returned in
-  ready events; `add_fd` rejects it. The op layer allows token 0.
+  key 0 on IOCP), by the epoll/io_uring post-queue pipe and by the loop-owned
+  signal self-pipe, and is never returned in ready events; `add_fd` rejects it.
+  The op layer allows token 0.
 - Threading: loops are single-threaded owners; loop-mutating functions
-  (`poll`, `op_*`, `timer_*`, `add_fd`, `loop_shutdown`, `loop_free`, ...) are
-  loop-thread only. Other threads may call `loop_post`, `loop_post_cancel`,
-  `loop_post_stop`, `loop_wake` and `loop_stop` while the loop remains valid.
+  (`poll`, `op_*`, `timer_*`, `add_fd`, `signal_start`, `signal_stop`,
+  `loop_shutdown`, `loop_free`, ...) are loop-thread only. Other threads may
+  call `loop_post`, `loop_post_cancel`, `loop_post_stop`, `loop_wake` and
+  `loop_stop` while the loop remains valid. POSIX signal handlers installed by
+  `std.process.signal_watch` only write one byte to the loop-owned nonblocking
+  self-pipe; all watch completion/callback dispatch happens on the loop thread.
   Multiple workers use one independent loop per `std.thread` thread.
 - Multi-listener / `SO_REUSEPORT`: multiple listeners are supported on
   distinct ports (bind `port 0` to allocate ephemeral ports). Same-port
@@ -116,9 +123,9 @@ io_uring.
 | `loop_stop(loop i64) -> unit` | Set stop flag and wake a blocked `poll` via `loop_wake`. |
 | `loop_stopped(loop i64) -> bool` | Query stop flag. |
 | `loop_shutdown(loop i64) -> u64` | Gracefully shut down on the loop thread: cancel all pending operations without completions, clear pending timers, set the stop flag and wake a blocked `poll`. Returns the number of cancelled operations; `0` on invalid/freed/already-stopped loops. |
-| `loop_post(loop i64, token u64, events u32) -> bool` | Thread-safe: enqueue a ready event (nonzero token and events) and wake a blocked `poll`; delivered by the next `poll` as ready entries (bounded post queue). `false` on invalid/freed/stopped loop, zero token/events or full queue. Epoll writes a 32-byte record to a loop-owned nonblocking pipe; IOCP uses `iocp_post`. |
-| `loop_post_cancel(loop i64, op i64) -> bool` | Thread-safe request to cancel pending `op` on the loop thread; processed by the next `poll` via `op_cancel` (unregistering action fds/freeing owned buffers). `false` on invalid/freed/stopped loop, non-positive op, full queue or IOCP in this slice. |
-| `loop_post_stop(loop i64) -> bool` | Thread-safe request to stop the loop; processed by the next `poll` (sets stop flag, clears ready state, returns `0`). `false` on invalid/freed/already-stopped loop, full queue or IOCP in this slice. |
+| `loop_post(loop i64, token u64, events u32) -> bool` | Thread-safe: enqueue a ready event (nonzero token and events) and wake a blocked `poll`; delivered by the next `poll` as ready entries (bounded post queue, events beyond the 128-entry ready cap are retained for later polls). `false` on invalid/freed/stopped loop, zero token/events or full queue. Epoll/io_uring write a 32-byte record to a loop-owned nonblocking pipe; IOCP uses `iocp_post`. |
+| `loop_post_cancel(loop i64, op i64) -> bool` | Thread-safe request to cancel pending `op` on the loop thread; processed by the next `poll` via `op_cancel` (unregistering action fds/freeing owned buffers). `false` on invalid/freed/stopped loop, non-positive op, full queue or IOCP in this slice (epoll/io_uring supported). |
+| `loop_post_stop(loop i64) -> bool` | Thread-safe request to stop the loop; processed by the next `poll` (sets stop flag, clears ready state, returns `0`). `false` on invalid/freed/already-stopped loop, full queue or IOCP in this slice (epoll/io_uring supported). |
 | `loop_backend(loop i64) -> u32` | Backend id: 1 epoll (Linux), 2 IOCP (Windows), 3 io_uring (Linux), 0 invalid/freed. |
 | `timer_start(loop i64, delay_ms u64, repeat_ms u64) -> i64` | Schedule timer; `repeat_ms == 0` is one-shot. Returns id, 0 on failure/stopped. |
 | `timer_stop(loop i64, id i64) -> bool` | Cancel a pending timer. |
@@ -136,7 +143,40 @@ io_uring.
 | `event_write() -> u32` | 2 |
 | `event_error() -> u32` | 4 |
 | `event_timer() -> u32` | 8 |
+| `event_signal() -> u32` | 16 |
+| `signal_kind() -> u32` | Reserved signal-watch op kind `4120`. |
+| `signal_start(loop i64, sig i64, token u64, ctx u64) -> i64` | Register a one-shot POSIX signal watch (SIGINT/SIGTERM/SIGUSR1/etc.; `1..64`, excluding SIGKILL/SIGSTOP) with token and user `ctx`. Returns positive watch op id or `0` on invalid/freed/stopped loop, invalid signal, unsupported backend or failure. |
+| `signal_stop(loop i64, watch i64) -> bool` | Cancel a pending signal watch without a completion; `false` when unknown, not kind `4120`, or already terminal. |
+| `signal_count(loop i64) -> u64` | Pending signal-watch op count; `0` for invalid/freed loops. |
 | `remove_fd(loop i64, fd i64) -> bool` | Unregister `fd` from the loop. On IOCP also cancels a pending submission on that fd; on io_uring drops the registration and marks any in-flight poll_add completion dead-letter. False on invalid loop/fd, unknown registration or backend error. |
+
+## POSIX signal integration (`anio.signal`, `src/anio_signal.anl`)
+
+Thin facade over module `anio` signal watches. Each watch is a one-shot pending
+operation of kind `4120` backed by a lazily created loop-owned nonblocking
+self-pipe. `signal_start` installs the AnLangCode `std.process.signal_watch`
+self-pipe handler for the loop's write fd (up to 8 watcher fds per signal;
+duplicate watch idempotent). When a watched signal is delivered, the handler
+writes one byte (the signal number) to the pipe; the next `poll` drains it on
+the loop thread, completes every pending watch for that signal with
+`result = sig`, `error = 0`, appends a completion record and a ready entry with
+`events = event_signal()` (`16`), `token = watch op id`, `ready_result = sig`,
+and `ready_op = watch op id`. The last pending watch for a signal removes its
+watcher and restores the previous disposition. Cancelling a watch before or
+after the signal was raised (but before delivery is drained) suppresses its
+completion/callback; `loop_shutdown` cancels pending signal watches and
+`loop_free` unwatches them and closes the self-pipe. IOCP/non-POSIX hosts have
+no signal self-pipe (`signal_start` returns `0`).
+
+| Function | Description |
+| --- | --- |
+| `kind() -> u32` | Reserved signal-watch op kind `4120`. |
+| `event_signal() -> u32` | Signal ready-event bit `16`. |
+| `sig_int() / sig_term() / sig_usr1() -> i64` | Signal numbers `2` / `15` / `10` (Linux/POSIX). |
+| `start(loop i64, sig i64, token u64, ctx u64) -> i64` | Register one-shot watch; returns watch op id or `0`. `ctx` is stored in op `aux1`. |
+| `stop(loop i64, watch i64) -> bool` | Cancel a pending watch without completion; alias `cancel`. |
+| `count(loop i64) -> u64` | Pending watch count. |
+| `dispatch(loop i64, cb (fn (params i64 u64) ...)) -> u64` | Call `cb(sig, ctx)` on the loop thread for each signal ready entry from the last `poll`; returns callback count. Call immediately after `poll` on the loop thread. |
 
 ## io_uring operations (Linux)
 
@@ -707,8 +747,11 @@ changed by this test slice.
 `epoll_create`, `epoll_add`, `epoll_mod`, `epoll_del`, `epoll_wait`,
 `epoll_event_token`, `epoll_event_events`, `eventfd_create`, `eventfd_signal`,
 `eventfd_drain`, `fd_close`, `fd_set_nonblock`, `errno`, plus constants
-`read_event`/`write_event`/`error_event`. The epoll cross-thread post queue
-uses `pipe`, `pipe_write`, `read_into` and `write_from`. TCP helpers also use
+`read_event`/`write_event`/`error_event`. The epoll/io_uring cross-thread post
+queue and signal self-pipe use `pipe`, `pipe_write`, `read_into` and
+`write_from`. Signal watches additionally use AnLangCode
+`std.process.signal_watch`/`signal_unwatch` (thin self-pipe handler wrappers
+around `process.signal_set`). TCP helpers also use
 `socket_stream`, `set_reuseaddr`, `bind_v4`, `listen`, `accept`,
 `local_port`, `connect_v4`, `socket_error`, `send`, `recv`, `send_from`,
 `recv_into`, `shutdown`. `recv_into`/`send_from`/`accept`/`socket_error` are
@@ -788,9 +831,11 @@ perf-test` runs the optimized-path regression smoke.
   graceful `loop_shutdown`. Multiple listeners bind distinct ports (including
   ephemeral `port 0`) and each listener can be served by its own loop+thread
   worker. `SO_REUSEPORT` remains a documented gap (AnLangCode `std.os` does not
-  expose the socket option) and OS signal handler/`signalfd` integration is not
-  exposed by `std.os`; a signal-free wakeup/cancel path is provided by
-  cross-thread `loop_post_stop` / `loop_wake` / `loop_post_cancel`.
+  expose the socket option). POSIX signal integration is provided by
+  `anio.signal` over the AnLangCode `std.process.signal_watch`/`signal_unwatch`
+  self-pipe handlers (SIGINT/SIGTERM/SIGUSR1 and other catchable signals;
+  `make signal-wakeup-test`); `signalfd` remains unexposed and IOCP has no
+  signal self-pipe.
 - TCP shutdown/close and higher-level handles on top of the `anio.op_tcp`
   helpers (connect/accept/recv/send with op ids and deadlines are implemented).
 - UDP unconnected `sendto`/`recvfrom` with source addresses (connected UDP is
