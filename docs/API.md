@@ -3,7 +3,8 @@
 Normative stable surface and versioning rules: [STABLE_API.md](STABLE_API.md).
 Operation-model design (states, ids, deadlines, completions, bounds):
 [OP_MODEL.md](OP_MODEL.md). TCP operation helpers on the op model:
-[OP_TCP.md](OP_TCP.md).
+[OP_TCP.md](OP_TCP.md). Async DNS wire/query helpers live in module `anio.dns`
+(`src/anio_dns.anl`, see the section below).
 
 Authoritative AnLang module: `src/anio.anl` (module `anio`). It imports the
 syscall wrappers from `std.os` (AnLangCode). API is polling/event-iteration
@@ -164,6 +165,69 @@ loop). Unconnected `sendto`/`recvfrom` with per-datagram destination and source
 address reporting remains a Phase 1 follow-up and requires new `std.os`
 primitives.
 
+## Module `anio.dns` (source `src/anio_dns.anl`)
+
+DNS wire codec, resolver configuration, bounded TTL cache and connected-UDP
+async queries driven by the anio op model. Wire/cache/resolver/result
+functions have effects `io alloc` or `alloc` (constants are pure); socket and
+loop functions declare `io alloc`. Malformed packets parse to `0`; result
+handles are opaque `i64` `bytes` handles freed with `result_free`.
+
+Wire constants (pure `(effects)`): `qtype_a() = 1`, `qtype_aaaa() = 28`,
+`qtype_cname() = 5`, `qclass_in() = 1`; `rcode_noerror/formerr/servfail/
+nxdomain/notimp/refused() = 0..5`; `kind_query() = 4101`;
+`max_udp_packet() = 65535`.
+
+| Function | Description |
+| --- | --- |
+| `build_query(id u16, host string, qtype u16) -> string` | Build a recursive DNS query (header RD=1, encoded name, qtype, IN class). Returns `""` for invalid host/label (>63, empty label, over-length) or unsupported qtype (only A/AAAA/CNAME). |
+| `parse_response(packet string) -> i64` | Parse a response into a result handle, or `0` on malformed input (short header, QR=0, truncated question/answer, invalid label/compression pointer/loop, A/AAAA length mismatch, CNAME rdata mismatch, >512 answers). Supports compression pointers in owner names and CNAME rdata, TTLs, TC flag and rcode. |
+| `result_valid/result_free(h i64)` | Check/free a result handle. |
+| `result_id/result_flags/result_rcode(h i64) -> u64` | Transaction id, raw flags and rcode (`0` for invalid handle). |
+| `result_truncated(h i64) -> bool` | TC flag. |
+| `result_question_count/result_question_type/result_question_class(h) -> u64` | Question section metadata. |
+| `result_question_name(h) -> string` | Decoded first question name (empty when none/invalid). |
+| `result_answer_count(h) -> u64` | Parsed answer records. |
+| `result_answer_owner/type/class/ttl(h, idx) -> string/u64` | Answer record fields; out-of-range returns `""`/`0`. |
+| `result_answer_rdata(h, idx) -> string` | Raw 4/16 bytes for A/AAAA, decoded target name for CNAME, raw rdata bytes otherwise. |
+| `result_answer_ipv4/ipv6(h, idx) -> string` | Formatted dotted-decimal / RFC 5952 IPv6 for matching A/AAAA records; empty otherwise. |
+| `result_answer_cname(h, idx) -> string` | Decoded CNAME target or empty. |
+| `result_min_ttl(h) -> u64` | Minimum TTL across answers; `0` when none. |
+| `resolver_new(ip string, port u32) -> i64` | Create a resolver config for a dotted-quad IPv4 address and port; `0` on invalid input. Also `resolver_ip`, `resolver_port`, `resolver_free`. |
+| `resolver_parse_text(text string) -> i64` | Parse resolv.conf text, returning the first valid IPv4 `nameserver` (port 53) or `0`. |
+| `resolver_load(path string) -> i64` | Read a resolv.conf file and parse it; `0` when unreadable or no valid nameserver. |
+| `resolver_load_default() -> i64` | Load `/etc/resolv.conf`; optional convenience. |
+| `cache_new(capacity u64) -> i64` | Create a bounded TTL cache (capacity 1..64 entries); `0` on failure. |
+| `cache_put(cache, host, qtype u16, response string, ttl_s u64, now_ns u64) -> bool` | Store a raw response with expiry `now_ns + ttl_s*1e9`; normalizes host (ASCII lowercase, trailing-dot stripped), updates existing entry or evicts expired/LRU entry. Rejects empty/long host or response. |
+| `cache_get(cache, host, qtype u16, now_ns u64) -> string` | Return a cached response if live at `now_ns` (touches LRU), else `""`. |
+| `cache_ttl(cache, host, qtype u16, now_ns u64) -> i64` | Remaining whole seconds, or `-1` on miss/expiry. |
+| `cache_remove(cache, host, qtype u16) -> bool` | Remove one entry. |
+| `cache_count/cache_capacity(cache) -> u64`, `cache_clear(cache)`, `cache_free(cache)` | Bounds/introspection/management. |
+| `submit_query(loop, resolver_ip, resolver_port, host, qtype u16, token u64, timeout_ms i64) -> i64` | Submit an async query: `op_begin(kind_query, token, timeout_ms)`, build packet with transaction id = low 16 bits of op id, create/connect a non-blocking UDP socket, send the query, register read readiness with token = op id and action code 5 (`aux0=fd`, `aux1` owned 65535-byte receive buffer, `aux2=query id`, `aux3=5`). Returns positive op id, or `-1` on invalid loop/deadline/host/exhaustion. Loop completion closes the owned socket and frees the buffer on completion, deadline expiry or cancellation. |
+| `submit_query_with(loop, resolver i64, host, qtype u16, token u64, timeout_ms i64) -> i64` | Same using a resolver config handle; `-1` for invalid resolver. |
+| `op_response(loop, op i64) -> string` | Raw DNS response bytes for a completed successful query op; `""` otherwise. |
+| `take_result(loop, op i64) -> i64` | Parse and validate the completed response (transaction id must equal the query id) and return a result handle; `0` on pending/timeout/cancel/socket error/malformed packet/id mismatch. |
+| `resolve(loop, resolver_ip, resolver_port, host, qtype u16, timeout_ms i64) -> i64` | Convenience helper: submit with token 0, poll until terminal state, return `take_result`; completion record remains queued. |
+| `resolve_with(loop, resolver, host, qtype u16, timeout_ms i64) -> i64` | Same using a resolver config handle. |
+| `last_errno() -> i64` | Last socket helper errno. |
+
+Async query semantics: deadlines use the anio op deadline (`timeout_ms == 0`
+means no deadline); expiry produces completion `result 0, error err_timeout()`
+(110) and frees the owned socket/buffer. `op_cancel(loop, op)` transitions
+pending to cancelled (state 3), closes the owned socket, frees the buffer and
+appends no completion. `op_aux(loop, op, 0)` reports the owned fd while pending
+and `0` after completion/expiry/cancellation. Parsed responses with nonzero
+rcode or TC set still return a result handle so callers can inspect
+`result_rcode`/`result_truncated`; malformed packets and mismatched ids return
+`0` from `take_result`.
+
+Limitations: the connected-UDP transport is IPv4 and requires the Linux epoll
+backend readiness dispatch (the IOCP slice has no UDP overlapped operation);
+there is no TCP fallback for truncated replies, EDNS(0)/OPT handling, search
+domains, `/etc/hosts`, or IPv6 resolver/AAAA addresses in resolver configs.
+Cache eviction is a simple bounded LRU with fixed per-entry storage (key 256
+bytes, response 2048 bytes); callers may layer another policy above it.
+
 ## Module `anio.pipe` (source `src/anio_pipe.anl`)
 
 Non-blocking pipe helpers driven by the anio loop. `create()` returns one
@@ -216,7 +280,9 @@ by `create()`); calling `read`/`write` on a blocking fd will block.
 `recv_into`, `shutdown`. `recv_into`/`send_from`/`accept`/`socket_error` are
 used by `anio`'s event-driven op dispatch for `anio.op_tcp`.
 UDP helpers use `socket_dgram`, `set_reuseaddr`, `bind_v4`, `local_port`,
-`connect_v4`, `send`, `recv`, `errno`, and `fd_close`. Pipe helpers use
+`connect_v4`, `send`, `recv`, `errno`, and `fd_close`. DNS helpers reuse the
+connected UDP/socket primitives (with `recv_into` in the loop action dispatch)
+and `file_open_read`/`read`/`fd_close` for optional resolv.conf loading. Pipe helpers use
 `pipe`, `pipe_write`, `read`, `write`, `errno`, `fd_close`,
 `fd_set_nonblock`, and `fd_set_cloexec` (the last two wrap `fcntl`).
 Windows IOCP uses `iocp_create`, `iocp_associate`, `iocp_wait`,
@@ -231,6 +297,8 @@ thread-local in the runtime. See [IOCP.md](IOCP.md).
 - TCP shutdown/close and higher-level handles on top of the `anio.op_tcp`
   helpers (connect/accept/recv/send with op ids and deadlines are implemented).
 - UDP unconnected `sendto`/`recvfrom` with source addresses (connected UDP is
-  in `anio.udp`), Unix sockets, async filesystem operations, DNS.
+  in `anio.udp`), Unix sockets, async filesystem operations. Async DNS is
+  implemented in `anio.dns` (above) with an IPv4 connected-UDP transport and
+  optional resolv.conf loading.
 - Higher-level callback API once AnLang has first-class function values; the
   standard library coroutine scheduler wraps the polling API in the meantime.

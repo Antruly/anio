@@ -43,7 +43,8 @@
   ; deadline_ns, reuse link, aux0..aux3 (u64 each), four reserved words.
   ; Aux fields are used by event-driven op helpers: for action ops (aux3 != 0)
   ; aux0 is the fd, aux1 an owned bytes buffer handle, aux2 an argument/offset
-  ; and aux3 the built-in action code (1 connect, 2 accept, 3 recv, 4 send).
+  ; and aux3 the built-in action code (1 connect, 2 accept, 3 recv, 4 send,
+  ; 5 dns query recv with loop-owned socket fd).
   ; The op table starts with 64 slots and grows by 64 slots at a time up to
   ; 16384 slots; completed/cancelled slots are pushed on a LIFO reuse list
   ; (reuse_head, slot+1 encoded) and reused by op_begin.
@@ -787,6 +788,14 @@
           (let act (bytes.load_u64_le optab (add base (const u64 88)) (const u64 0)))
           (if (ne act (const u64 0))
             (do
+              (if (eq act (const u64 5))
+                (do
+                  (let fdu (bytes.load_u64_le optab (add base (const u64 64)) (const u64 0)))
+                  (let fd (cast wrap i64 fdu))
+                  (if (ge fd (const i64 0))
+                    (do (let closed_fd (call fd_close fd)))
+                    (do)))
+                (do))
               (let b (bytes.load_u64_le optab (add base (const u64 72)) (const u64 0)))
               (if (gt b (const u64 0))
                 (do (bytes.free (cast wrap i64 b)))
@@ -1013,6 +1022,11 @@
               (do
                 (let epfd (cast wrap i64 (call load_field loop (const u64 0))))
                 (let removed (call epoll_del epfd fd)))
+              (do))
+            (if (eq act (const u64 5))
+              (do
+                (let closed (call fd_close fd))
+                (let w (bytes.store_u64_le op_h (add base (const u64 64)) (const u64 0))))
               (do))
             (return (const unit)))
           (do)))
@@ -1675,6 +1689,37 @@
     (let done3 (call op_finish_slot loop slot (cast wrap i64 arg) err1 (const bool false)))
     (return (const unit)))
 
+  (fn op_action_dns
+    (private)
+    (params (loop i64) (slot u64) (fd i64) (buf i64) (arg u64)) (ret unit)
+    (effects io alloc)
+    (if (le buf (const i64 0))
+      (do
+        (let err0 (call os_errno))
+        (let done0 (call op_finish_slot loop slot (const i64 -1) err0 (const bool false)))
+        (return (const unit)))
+      (do))
+    (let max_len (bytes.len buf))
+    (let n (call os_recv_into fd buf (const u64 0) max_len))
+    (if (gt n (const i64 0))
+      (do
+        (let shrunk (bytes.set_len buf (cast wrap u64 n)))
+        (let done1 (call op_finish_slot loop slot n (const i64 0) (const bool true)))
+        (return (const unit)))
+      (do))
+    (if (eq n (const i64 0))
+      (do
+        (let shrunk0 (bytes.set_len buf (const u64 0)))
+        (let done2 (call op_finish_slot loop slot (const i64 0) (const i64 0) (const bool true)))
+        (return (const unit)))
+      (do))
+    (let err1 (call os_errno))
+    (if (or (eq err1 (call eagain)) (or (eq err1 (call ewouldblock)) (eq err1 (call eintr))))
+      (do (return (const unit)))
+      (do))
+    (let done3 (call op_finish_slot loop slot (const i64 -1) err1 (const bool false)))
+    (return (const unit)))
+
   (fn op_dispatch_one
     (private)
     (params (loop i64) (slot u64)) (ret unit) (effects io alloc)
@@ -1716,6 +1761,11 @@
     (if (eq act (const u64 4))
       (do
         (call op_action_send loop slot fd buf arg)
+        (return (const unit)))
+      (do))
+    (if (eq act (const u64 5))
+      (do
+        (call op_action_dns loop slot fd buf arg)
         (return (const unit)))
       (do))
     (return (const unit)))

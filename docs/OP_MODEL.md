@@ -8,8 +8,10 @@ This document describes the low-level polling/op model exported by the loop:
 stable operation ids, per-operation states, deterministic cancellation,
 per-operation deadlines, a bounded completion queue and event-driven fd
 actions. TCP stream helpers built on this model are specified in
-[OP_TCP.md](OP_TCP.md). Existing loop, timer, ready-event, fd-registration and
-`anio.tcp` APIs are unchanged.
+[OP_TCP.md](OP_TCP.md); DNS wire/async query helpers live in `anio.dns`
+(`src/anio_dns.anl`, kind `4101`, action `aux3 = 5`), documented in
+[API.md](API.md) and [STABLE_API.md](STABLE_API.md). Existing loop, timer,
+ready-event, fd-registration and `anio.tcp` APIs are unchanged.
 
 ## 1. Public API
 
@@ -40,13 +42,17 @@ All functions below are in module `anio` (`src/anio.anl`) and have effects
 
 Tokens may be any `u64` at the op layer, including `0`; only `add_fd` reserves
 token `0` for the loop's wakeup eventfd. Kinds may be any `u32`; `anio.op_tcp`
-reserves kinds `4097..4100` for connect/accept/recv/send and uses `aux3`
-values `1..4` as built-in action codes. A plain op has `aux3 == 0` and its
-aux fields are opaque caller data (never freed or interpreted by the loop).
-For action ops (`aux3 != 0`), `aux0` is the fd, `aux1` an owned `bytes` buffer
-handle, `aux2` a recv max length / send progress offset; the loop unregisters
-the fd and frees `aux1` on cancel/expiry/error/send completion/slot reuse as
-documented in [OP_TCP.md](OP_TCP.md).
+reserves kinds `4097..4100` for connect/accept/recv/send and `anio.dns`
+reserves kind `4101` for async query (`anio.dns.submit_query`). `aux3` values
+`1..4` are `anio.op_tcp` action codes and `5` is the loop-built-in DNS query
+receive action (`aux0` socket fd owned by the loop, `aux1` owned receive
+buffer, `aux2` query transaction id). A plain op has `aux3 == 0` and its aux
+fields are opaque caller data (never freed or interpreted by the loop). For
+action ops (`aux3 != 0`), `aux0` is the fd, `aux1` an owned `bytes` buffer
+handle, `aux2` a recv max length / send progress offset / DNS query id; the
+loop unregisters the fd and frees `aux1` on cancel/expiry/error/send
+completion/slot reuse as documented in [OP_TCP.md](OP_TCP.md), and for action
+`5` also closes the loop-owned socket fd and clears `aux0`.
 
 ## 2. Operation states and transitions
 
@@ -148,7 +154,8 @@ finished work).
   record, and decrements `op_pending_count`. It is no longer pending and cannot
   be finished/cancelled afterwards. For action ops (`aux3 != 0`) expiry also
   unregisters the fd from epoll and frees the owned buffer before the slot is
-  pushed on the reuse list.
+  pushed on the reuse list; for DNS query action `aux3 = 5` it closes the
+  loop-owned socket fd and clears `aux0` as part of unregistration.
 - **Stopped/freed loops**: `op_begin` returns `-1` on a stopped loop; a stopped
   loop's `poll` returns `0` immediately without firing timers or expiring
   operations (unchanged stop semantics). A freed loop rejects all operation
@@ -229,7 +236,9 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
   backend handles, frees the timer heap, ready buffer, op table, completion
   buffer and any IOCP buffers. The 256-byte header remains allocated so stale
   handles are rejected without use-after-free. Owned action-op `aux1`
-  buffers are freed while scanning the op table before it is freed.
+  buffers are freed while scanning the op table before it is freed, and any
+  still-registered DNS query action (`aux3 = 5`) has its loop-owned socket
+  closed during the same scan.
 - **Hot path**: epoll `poll` performs no heap allocation; deadline checks scan
   at most `op_used` records twice (wait computation + expiry selection) and
   completion appends write into the preallocated buffer. IOCP `poll` uses
@@ -252,10 +261,12 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
 - No thread-safe or cross-thread operation submission/completion; loops stay
   single-threaded and cross-thread wakeup is limited to `loop_wake`/`loop_stop`.
 - No process-wide monotonic id counter (no hidden global mutable state).
-- No integration of UDP or Unix-socket operations with op ids; TCP
-  connect/accept/recv/send live in `anio.op_tcp` (see [OP_TCP.md](OP_TCP.md)).
-  The raw fd registration (`add_fd`/`remove_fd`) and raw `anio.tcp` helpers
-  remain unchanged and are usable independently.
+- No general UDP or Unix-socket operation model; TCP connect/accept/recv/send
+  live in `anio.op_tcp` (see [OP_TCP.md](OP_TCP.md)), and `anio.dns` adds one
+  connected-UDP receive action (`aux3 = 5`, kind `4101`) for async DNS query
+  replies, including loop-owned fd close on completion/expiry/cancel.
+  The raw fd registration (`add_fd`/`remove_fd`) and raw `anio.tcp`/`anio.udp`
+  helpers remain unchanged and are usable independently.
 - IOCP integration binds TCP/fd submission helpers (`submit_recv/send/accept/
   connect`) to op ids, cancellation and deadlines; epoll `add_fd`/fd readiness
   dispatch and member operations in `anio.tcp` are separate surfaces, and UDP,
@@ -302,6 +313,7 @@ Existing coverage remains:
 ANLANG_ROOT=/home/zwy/AnLangCode make test        # timer smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make tcp-test    # TCP smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make op-tcp-test # TCP op integration smoke
+ANLANG_ROOT=/home/zwy/AnLangCode make dns-test    # DNS wire/cache/async UDP smoke
 ```
 
 `tests/anio_op_tcp_smoke.py` covers `anio.op_tcp` loopback
@@ -309,3 +321,7 @@ connect/accept/recv/send through the completion queue, `op_data`, readiness
 observation, deadline timeout (`err_timeout()`), deterministic cancel, stale/
 forged/cross-loop/duplicate rejects and completion queue bounds/clear in
 interpreter and native modes (with AddressSanitizer when available).
+`tests/anio_dns_smoke.py` covers `anio.dns` wire vectors/bad packets,
+resolver config, cache TTL/LRU and async connected-UDP queries against a local
+mock with deadline timeout, cancellation and owned-fd cleanup in interpreter
+and native modes.

@@ -21,6 +21,19 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- Async DNS module `anio.dns` (`src/anio_dns.anl`, pure AnLang): DNS wire
+  builder/parser for A/AAAA/CNAME with compressed names, TTLs, TC/rcode
+  reporting and malformed-packet rejection; resolver config handles with
+  explicit IPv4 address/port and optional `/etc/resolv.conf` text/file loading;
+  a bounded TTL/LRU response cache interface; and async queries over loop-owned
+  connected UDP sockets using op kind `4101`, action `aux3 = 5` (receive
+  dispatch in `src/anio.anl` with loop-owned fd close and buffer cleanup on
+  completion/deadline/cancel), `submit_query`/`submit_query_with`,
+  `op_response`/`take_result`, and `resolve`/`resolve_with` convenience
+  helpers. Adds `tests/anio_dns_smoke.py` and `make dns-test` covering wire
+  vectors, bad packets, resolver config, cache TTL/LRU, local UDP mock
+  A/AAAA/CNAME/NXDOMAIN/TC/malformed/id-mismatch queries, deadline timeout and
+  deterministic cancellation in interpreter and native modes.
 - Windows IOCP backend slice in `src/anio.anl`: completion port lifecycle,
   per-fd association/registration (`add_fd`/`remove_fd` completion key = fd),
   `PostQueuedCompletionStatus` wakeup (`loop_wake`/`loop_stop` key 0),

@@ -96,6 +96,14 @@ helpers (`submit_connect`, `submit_accept`, `submit_recv`, `submit_send`,
 through the loop completion queue; `poll` dispatches ready I/O entries to
 pending action ops. See [OP_TCP.md](OP_TCP.md).
 
+Module `anio.dns` (source `src/anio_dns.anl`): DNS wire query building and
+response parsing (A/AAAA/CNAME, compressed names, TTL, truncation and error
+rcodes, malformed packets rejected), resolver config (explicit address or
+optional resolv.conf text/file loading), a bounded TTL cache and async queries
+over a loop-owned connected UDP socket using op kind `4101`, action `aux3 = 5`,
+per-op deadlines and deterministic cancellation. See [API.md](API.md) and
+[STABLE_API.md](STABLE_API.md).
+
 Timers are stored in a binary min-heap in an AnLang `bytes` buffer; the loop
 state, ready-event buffer, 128-byte op-record table (starting at 64 slots,
 growing in 64-slot steps up to 16384 slots with free/terminal slot reuse) and
@@ -111,11 +119,13 @@ event), so a single `poll` never needs to allocate.
    one-shot, repeating self-cancel, stop-before-fire, ordering, timeout, and
    the TCP loopback path through `add_fd`/`remove_fd`, connect/accept, and
    send/recv on raw `anio.tcp` fds, the non-blocking pipe loopback path on
-   `anio.pipe` handles, and the operation-submitting TCP path in `anio.op_tcp`
+   `anio.pipe` handles, the operation-submitting TCP path in `anio.op_tcp`, and
+   DNS wire/cache/resolver plus async UDP query paths in `anio.dns`
    (`make test`, `make tcp-test`, `make op-test`, `make op-tcp-test`,
-   `make pipe-test`). The IOCP slice is covered by `make iocp-test` on Linux
-   (epoll compatibility + helper fallbacks) and by `tests/anio_iocp_smoke.py
-   --vm` on the Windows 10 guest; see [IOCP.md](IOCP.md).
+   `make pipe-test`, `make dns-test`). The IOCP slice is covered by
+   `make iocp-test` on Linux (epoll compatibility + helper fallbacks) and by
+   `tests/anio_iocp_smoke.py --vm` on the Windows 10 guest; see
+   [IOCP.md](IOCP.md).
 2. Standard library integration: provider/conformance tests replacing the
    current `std.async` runtime path; keep the existing fallback semantics green.
 3. Ports: add `std.os` wrappers for io_uring, kqueue and IOCP and implement the

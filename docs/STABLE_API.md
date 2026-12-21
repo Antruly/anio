@@ -1,8 +1,8 @@
 # anio stable API
 
 Status: **stable, pre-1.0** — API version **0.1** plus the additive,
-unreleased operation-model, TCP-operation and Windows IOCP surface — baseline
-snapshot `ecb4328` — 2026-12-21.
+unreleased operation-model, TCP-operation, Windows IOCP and DNS surfaces —
+baseline snapshot `ecb4328` — 2026-12-21; DNS surface added 2026-12-22.
 
 This document is the normative statement of the public surface `std.anio` and
 other AnLang callers may depend on. "Stable" means the module ids, exported
@@ -15,14 +15,15 @@ part of this contract.
 The current latest released changelog entry is `0.1.0` (2026-12-20, initial
 repository scaffold); the AnLang engine rewrite, the polling API, the
 operation model (ids, completions, cancellation, deadlines), the TCP operation
-helpers and the Windows IOCP backend slice are tracked under `Unreleased` in
+helpers, the Windows IOCP backend slice and the DNS wire/async surface are
+tracked under `Unreleased` in
 [CHANGELOG.md](../CHANGELOG.md). The snapshot vendored into
 AnLangCode is `ecb4328` (`; vendored from Antruly/anio @ ecb4328` in
 `anlang/lib/vendor/anio/anio.anl`); the operation-model and `anio.op_tcp`
 exports below are additive on top of that snapshot and should be included in
 the next vendored snapshot. This document describes the exported surface
-currently in `src/anio.anl`, `src/anio_tcp.anl` and `src/anio_op_tcp.anl`, not
-planned additions.
+currently in `src/anio.anl`, `src/anio_tcp.anl`, `src/anio_op_tcp.anl` and
+`src/anio_dns.anl`, not planned additions.
 
 ## 1. Scope and boundary
 
@@ -50,6 +51,8 @@ Module ids:
   `std/errno.anl`.
 - `anio.op_tcp` — source `src/anio_op_tcp.anl`; imports `anio.anl`,
   `anio_tcp.anl` and `std/errno.anl`.
+- `anio.dns` — source `src/anio_dns.anl`; imports `anio.anl`,
+  `anio_udp.anl`, `std/os.anl`, `std/errno.anl` and `std/time.anl`.
 
 Handle and value conventions:
 
@@ -72,6 +75,11 @@ Handle and value conventions:
   (`aux0..aux3`) readable/writable via `op_aux`/`op_set_aux`; `anio.op_tcp`
   reserves kinds `4097..4100` and uses `aux3 = 1..4` as built-in fd action
   codes with `aux0` fd, `aux1` owned buffer, `aux2` max_len/offset.
+  `anio.dns` reserves kind `4101` (`kind_query`) and uses `aux3 = 5` as the
+  DNS query receive action with `aux0` loop-owned socket fd (closed by the
+  loop), `aux1` owned receive buffer, `aux2` query transaction id. DNS parsed
+  results, resolver configs and caches are opaque positive `i64` handles over
+  internal `bytes` buffers; `0` is always invalid.
 - **Completion index**: `u64` in `[0, completion_count(loop))`; out-of-range
   indexes and invalid/freed loops return `0`. The completion queue is bounded
   at 4096 records of (`op_id`, `token`, `kind`, `result`, `error`).
@@ -103,10 +111,19 @@ Handle and value conventions:
 ## 3. Stable function surface
 
 Exported count in the current source (baseline snapshot `ecb4328` plus the
-unreleased op model, TCP-op helpers and IOCP slice): **46** functions in module
-`anio` (plus **60** private helpers), **10** functions in module `anio.tcp` and
-**9** functions in module `anio.op_tcp` (plus **6** private helpers). Every
-row below is `stable`.
+unreleased op model, TCP-op helpers, IOCP slice and DNS surface): **46**
+functions in module `anio` (plus **61** private helpers), **10** functions in
+module `anio.tcp`, **9** functions in module `anio.op_tcp` (plus **6** private
+helpers) and **57** functions in module `anio.dns` (plus **42** private
+helpers). Every row below is `stable`.
+
+Effects note for `anio.dns`: pure constants (`qtype_*`, `qclass_in`,
+`rcode_*`, `kind_query`, `max_udp_packet`) are `(effects)`. Wire codec, result
+accessors, resolver config (except file loading), cache and
+`resolve`/`take_result`/`op_response`/`last_errno` are `(effects alloc)` unless
+they drive the loop, in which case `(effects io alloc)`. `resolver_load`,
+`resolver_load_default`, `submit_query`, `submit_query_with` and
+`resolve_with` are `(effects io alloc)`.
 
 ### Module `anio` (`src/anio.anl`)
 
@@ -193,6 +210,56 @@ See [OP_TCP.md](OP_TCP.md) for full semantics and limits.
 | `submit_send(loop i64, fd i64, data string, token u64, deadline_ms i64) -> i64` | `io alloc` | Copy `data` and submit send op. Completion `result = bytes sent, error 0`; partial sends advance progress and stay pending; error `result = bytes sent so far, error errno`. Empty `data` completes immediately `(0,0)`. | stable |
 | `op_data(loop i64, op i64) -> string` | `io alloc` | Owned copy of received bytes for a completed recv op; `""` when unknown/stale/pending/cancelled/timed out/error. | stable |
 
+### Module `anio.dns` (`src/anio_dns.anl`)
+
+DNS wire builder/parser, resolver configuration, bounded TTL cache and async
+connected-UDP query helpers. All result/response values are immutable strings
+or opaque handles; malformed wire packets return `0`. See
+[API.md](API.md) for the full description
+and limits.
+
+| Signature | Effects | Semantics and failure rules | Stability |
+| --- | --- | --- | --- |
+| `qtype_a() -> u16` / `qtype_aaaa() -> u16` / `qtype_cname() -> u16` / `qclass_in() -> u16` | `(effects)` | Constants `1`/`28`/`5`/`1`. | stable (additive) |
+| `rcode_noerror/formerr/servfail/nxdomain/notimp/refused() -> u16` | `(effects)` | Constants `0..5`. | stable (additive) |
+| `kind_query() -> u32` | `(effects)` | Operation kind `4101` used by `submit_query`. | stable (additive) |
+| `max_udp_packet() -> u64` | `(effects)` | Maximum receive payload `65535`. | stable (additive) |
+| `build_query(id u16, host string, qtype u16) -> string` | `alloc` | Build recursive query for A/AAAA/CNAME, class IN; returns `""` for invalid host/label or other qtype. | stable (additive) |
+| `parse_response(packet string) -> i64` | `alloc` | Parse response into result handle or `0` on malformed input (short header, QR=0, bad/looping compression, length/record mismatch, >512 answers); exposes header, rcode, TC, question and A/AAAA/CNAME answers with TTLs. | stable (additive) |
+| `result_valid(h i64) -> bool` / `result_free(h i64) -> unit` | `alloc` | Validate/check and release a result handle; invalid/freed-safe no-op/false; double use after free is unsupported. | stable (additive) |
+| `result_id/result_flags/result_rcode(h i64) -> u64` | `alloc` | Header fields; `0` for invalid handle. | stable (additive) |
+| `result_truncated(h i64) -> bool` | `alloc` | TC flag; `false` for invalid. | stable (additive) |
+| `result_question_count/result_question_type/result_question_class(h i64) -> u64` | `alloc` | Question section metadata; `0` for invalid. | stable (additive) |
+| `result_question_name(h i64) -> string` | `alloc` | Decoded first question name or `""`. | stable (additive) |
+| `result_answer_count(h i64) -> u64` | `alloc` | Number of parsed answers. | stable (additive) |
+| `result_answer_owner(h i64, idx u64) -> string` | `alloc` | Decoded owner name or `""` out of range/invalid. | stable (additive) |
+| `result_answer_type/result_answer_class/result_answer_ttl(h i64, idx u64) -> u64` | `alloc` | Answer type/class/TTL or `0`. | stable (additive) |
+| `result_answer_rdata(h i64, idx u64) -> string` | `alloc` | Raw rdata (A 4 bytes, AAAA 16 bytes), decoded CNAME name, or raw bytes; `""` when empty/invalid. | stable (additive) |
+| `result_answer_ipv4(h i64, idx u64) -> string` | `alloc` | Dotted-decimal IPv4 for A records, else `""`. | stable (additive) |
+| `result_answer_ipv6(h i64, idx u64) -> string` | `alloc` | RFC 5952 IPv6 text for AAAA records, else `""`. | stable (additive) |
+| `result_answer_cname(h i64, idx u64) -> string` | `alloc` | Decoded CNAME target, else `""`. | stable (additive) |
+| `result_min_ttl(h i64) -> u64` | `alloc` | Minimum answer TTL, `0` when no answers/invalid. | stable (additive) |
+| `resolver_new(ip string, port u32) -> i64` | `alloc` | Create resolver config for valid dotted-quad IPv4 and port `0..65535`; `0` otherwise. | stable (additive) |
+| `resolver_ip(h i64) -> string` / `resolver_port(h i64) -> u32` / `resolver_free(h i64) -> unit` | `alloc` | Config accessors (`""`/`0` invalid) and release. | stable (additive) |
+| `resolver_parse_text(text string) -> i64` | `alloc` | Parse resolv.conf text and return first valid IPv4 `nameserver` at port 53, or `0`. | stable (additive) |
+| `resolver_load(path string) -> i64` | `io alloc` | Read file (max 64 KiB) and parse as resolv.conf; `0` on failure/no nameserver. | stable (additive) |
+| `resolver_load_default() -> i64` | `io alloc` | `resolver_load("/etc/resolv.conf")`. | stable (additive) |
+| `cache_new(capacity u64) -> i64` | `alloc` | Create cache capacity `1..64`; `0` otherwise. | stable (additive) |
+| `cache_free(h i64) -> unit` | `alloc` | Release cache handle. | stable (additive) |
+| `cache_count(h i64) -> u64` / `cache_capacity(h i64) -> u64` | `alloc` | Live entry count/capacity; `0` invalid. | stable (additive) |
+| `cache_clear(h i64) -> unit` | `alloc` | Drop all entries. | stable (additive) |
+| `cache_put(h i64, host string, qtype u16, response string, ttl_s u64, now_ns u64) -> bool` | `alloc` | Insert/update normalised host key with expiry `now_ns+ttl_s*1e9`; evicts expired/LRU on full; rejects invalid handles, empty/long host (>256) or response (>2048). | stable (additive) |
+| `cache_get(h i64, host string, qtype u16, now_ns u64) -> string` | `alloc` | Cached response if live at `now_ns` (touches LRU), else `""`. | stable (additive) |
+| `cache_ttl(h i64, host string, qtype u16, now_ns u64) -> i64` | `alloc` | Remaining whole seconds or `-1`. | stable (additive) |
+| `cache_remove(h i64, host string, qtype u16) -> bool` | `alloc` | Remove matching entry; `true` when removed. | stable (additive) |
+| `submit_query(loop i64, resolver_ip string, resolver_port u32, host string, qtype u16, token u64, timeout_ms i64) -> i64` | `io alloc` | Begin kind-4101 op with op deadline, build query (transaction id = op id low 16 bits), create/connect UDP socket, send query, register read readiness with token = op id and action `aux3=5`; return positive op id or `-1` on validation/setup failure. Completion/expiry/cancel closes the owned fd and frees the receive buffer. | stable (additive) |
+| `submit_query_with(loop i64, resolver i64, host string, qtype u16, token u64, timeout_ms i64) -> i64` | `io alloc` | `submit_query` using a resolver config handle; `-1` invalid resolver. | stable (additive) |
+| `op_response(loop i64, op i64) -> string` | `io alloc` | Raw response bytes for completed successful query op; `""` otherwise. | stable (additive) |
+| `take_result(loop i64, op i64) -> i64` | `io alloc` | Parse completed response, verify id == query id, return result handle; `0` on pending/error/timeout/cancel/malformed/id mismatch. | stable (additive) |
+| `resolve(loop i64, resolver_ip string, resolver_port u32, host string, qtype u16, timeout_ms i64) -> i64` | `io alloc` | Submit, poll until terminal, return `take_result`; `0` on failure; leaves completion record queued. | stable (additive) |
+| `resolve_with(loop i64, resolver i64, host string, qtype u16, timeout_ms i64) -> i64` | `io alloc` | `resolve` using a resolver config handle. | stable (additive) |
+| `last_errno() -> i64` | `io alloc` | Last socket helper errno. | stable (additive) |
+
 ## 4. Error model
 
 - **Return-code sentinels are the primary error channel.** Constructors
@@ -213,7 +280,12 @@ See [OP_TCP.md](OP_TCP.md) for full semantics and limits.
   values. `op_finish` stores arbitrary caller `result`/`err` values unchanged.
   These codes are not platform errno pass-throughs. `anio.op_tcp` uses these
   stable values for deadlines and reports socket failures as `result -1` (send:
-  bytes sent so far) with `error == errno`; `error == 0` on success.
+  bytes sent so far) with `error == errno`; `error == 0` on success. `anio.dns`
+  uses the same deadline error `err_timeout()` (`110`) with `result 0`; query
+  socket failures complete with `result -1, error errno`. DNS wire errors are
+  not completion errors: `parse_response` returns `0` on malformed packets,
+  `take_result` returns `0` on malformed/mismatched replies, and response rcodes
+  / TC are exposed in parsed result handles (`result_rcode`, `result_truncated`).
 - **Socket errors use `last_errno()`.** `anio.tcp` returns raw values from the
   `std.os` wrappers, which preserve errno per call. Callers may observe, among
   others: `EAGAIN`/`EWOULDBLOCK` from `accept` or `recv` when nothing is ready,
@@ -307,6 +379,21 @@ See [OP_TCP.md](OP_TCP.md) for full semantics and limits.
   full, expiry pauses and the op remains pending until completions are cleared
   and `poll` runs again. Operation deadlines do not emit ready events and do
   not change the `poll` return value.
+- **DNS query action semantics.** `anio.dns.submit_query` begins a kind-4101
+  op with the caller deadline, stores `aux0=fd`, `aux1=owned bytes receive
+  buffer`, `aux2=query transaction id`, `aux3=5`, and registers the connected
+  UDP socket with `add_fd` read readiness using the op id as token. On
+  readiness `poll` receives one datagram into `aux1` (shrinking its logical
+  length), completes the op with `result = byte count`, `error 0` and retains
+  `aux1` for `op_response`; zero-length datagrams complete with result/error
+  `0`. `op_unregister_fd` closes the loop-owned socket and clears `aux0` on
+  completion, deadline expiry and cancellation; `op_free_buf` frees `aux1` on
+  cancellation/expiry/error/slot reuse and `loop_free` closes any still-owned
+  DNS socket and frees its buffer. Because the action owns the fd, callers must
+  not close `op_aux(loop, op, 0)` themselves, and the fd field is `0` after any
+  terminal transition. `take_result` verifies the transaction id against
+  `aux2` (low 16 bits of op id) before returning a parsed result handle, so
+  late or misrouted replies are rejected without affecting the loop state.
 - **TCP operation semantics.** `submit_*` registers the caller-owned fd with
   `add_fd` using the op id as epoll token (user token stays in the op record)
   and attaches action metadata through `op_aux`/`op_set_aux`. One pending op
@@ -391,8 +478,17 @@ See [OP_TCP.md](OP_TCP.md) for full semantics and limits.
 
 Guarantees the thin adapter may depend on:
 
-- Module ids `anio`, `anio.tcp` and `anio.op_tcp`, and for every exported
-  function the exact name, parameter types, return type and effect set in §3.
+- Module ids `anio`, `anio.tcp`, `anio.op_tcp` and `anio.dns`, and for every
+  exported function the exact name, parameter types, return type and effect
+  set in §3.
+- DNS helpers: `build_query`/`parse_response` wire semantics (A/AAAA/CNAME,
+  compression pointers with loop/bounds rejection, TTL/TC/rcode, malformed
+  input returns `0`), opaque result/resolver/cache handles, optional
+  resolv.conf text/file loading, `submit_query`/`submit_query_with` returning
+  op ids with loop-owned socket cleanup on completion/expiry/cancel,
+  `op_response`/`take_result` (transaction-id checked), and `resolve`/
+  `resolve_with` convenience poll wrappers. Limits: IPv4 connected-UDP
+  transport only (epoll readiness backend), no TCP fallback/EDNS/search/hosts.
 - TCP operation helpers: `anio.op_tcp` submit/kind/data functions with stable
   op ids, completion result/error conventions, `op_data` snapshot copy,
   cancellation/deadline cleanup of epoll registration and owned buffers, and
@@ -452,9 +548,14 @@ Explicitly **not** guaranteed at the current surface (baseline snapshot
   no retention of arbitrarily old recycled op slots.
 - No thread-safe op submission or cross-thread completion; loop mutation stays
   single-threaded.
-- No UDP, pipes, Unix sockets, async filesystem, DNS, TLS hooks; only the
-  Linux epoll and Windows IOCP (socket overlapped subset, interpreter-verified)
-  backends exist today.
+- No unified UDP operation API or thread-pool fallback yet; `anio.udp`
+  provides connected-datagram helpers driven by `add_fd`, and `anio.dns` adds
+  one loop-owned connected-UDP receive action (`aux3 = 5`, kind 4101) for async
+  DNS queries on the epoll readiness path. There is no TCP fallback for
+  truncated DNS replies, no EDNS(0), search domains, `/etc/hosts`, or IPv6
+  resolver transport. Unix sockets, async filesystem, DNS-over-TLS and TLS
+  hooks remain future work; the Linux epoll and Windows IOCP (socket
+  overlapped subset, interpreter-verified) backends are the only backends.
 - IOCP limits in this slice: one in-flight submission per fd, 64
   registrations/64 pending slots, 256 runtime requests, copied string
   recv/send buffers, no overlapped file/UDP wrappers, no per-request cancel,
@@ -482,6 +583,7 @@ ANLANG_ROOT=/home/zwy/AnLangCode make op-test       # tests/anio_op_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make op-tcp-test   # tests/anio_op_tcp_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make udp-test      # tests/anio_udp_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make pipe-test     # tests/anio_pipe_smoke.py
+ANLANG_ROOT=/home/zwy/AnLangCode make dns-test      # tests/anio_dns_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make iocp-test     # tests/anio_iocp_smoke.py
 ```
 
@@ -499,7 +601,16 @@ submissions, readiness/`ready_events` observation, payload/token/result
 verification, `op_data`, deadline timeout with `err_timeout()`, deterministic
 cancel with fd reuse, stale/forged/negative/cross-loop/duplicate rejects and
 completion queue bounds/clear in interpreter and native modes (with an
-AddressSanitizer native pass when `libasan` is available). `make iocp-test`
+AddressSanitizer native pass when `libasan` is available). `make dns-test` covers DNS wire query vectors and invalid host/qtype rejects,
+A/AAAA/CNAME/compressed-name/TTL/multi-answer/NXDOMAIN/TC response parsing,
+malformed packets (short header, QR=0, bad label type, out-of-range and looping
+compression pointers, truncated rdata, answer-count bound), resolver
+config/resolv.conf text and file loading, bounded TTL cache put/get/TTL/LRU
+eviction/remove/clear, and async queries against a local Python UDP mock
+(A/AAAA/CNAME/NXDOMAIN/TC/malformed/id-mismatch), deadline timeout
+(`err_timeout()` with owned-fd cleanup), deterministic cancellation with no
+completion, resolver-handle integration and `resolve_with` in interpreter and
+native modes. `make iocp-test`
 exercises the backend/API surface on Linux (epoll compatibility, `loop_wake`,
 ready metadata, submit-helper fallbacks) in interpreter and native modes; the
 same generated program is run on the Windows 10 VM through
@@ -532,13 +643,14 @@ Pre-vendor checklist for any standard-library vendor PR:
 4. Vendored snapshot sha recorded; `anlang/scripts/vendor_anio.sh <sha>` run
    in AnLangCode, headers updated to `; vendored from Antruly/anio @ <sha>`,
    and the diff verified idempotent.
-5. `make test`, `make tcp-test`, `make op-test` and `make op-tcp-test` green
-   here, and the AnLangCode adapter conformance test green after vendoring; both
-   changelogs updated.
+5. `make test`, `make tcp-test`, `make op-test`, `make op-tcp-test` and
+   `make dns-test` green here, and the AnLangCode adapter conformance test
+   green after vendoring; both changelogs updated.
 
 ## 9. References
 
-- [API.md](API.md) — concise function tables for `anio` and `anio.tcp`.
+- [API.md](API.md) — concise function tables for `anio`, `anio.tcp`,
+  `anio.op_tcp`, `anio.udp`, `anio.pipe` and `anio.dns`.
 - [OP_MODEL.md](OP_MODEL.md) — operation states/transitions, id/token
   lifetime rules, deadline semantics, completion queue bounds, error codes and
   memory strategy.

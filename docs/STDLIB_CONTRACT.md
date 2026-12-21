@@ -8,8 +8,10 @@ Status note: the §2 low-level operation model (stable op ids/tokens, bounded
 completion queue, deterministic cancellation, per-operation deadlines with
 `err_timeout()`) is implemented in `src/anio.anl`; see
 [OP_MODEL.md](OP_MODEL.md) for states, transitions, bounds, error codes and
-memory strategy. Coroutine integration, callback layers and non-epoll
-backends remain follow-up work.
+memory strategy. Async DNS (wire codec, resolver config, TTL cache and
+connected-UDP op-deadline queries) is implemented in `src/anio_dns.anl`
+(`anio.dns`). Coroutine integration, callback layers and non-epoll backends
+remain follow-up work.
 
 ## 1. Position
 
