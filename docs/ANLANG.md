@@ -104,6 +104,17 @@ helpers (`submit_connect`, `submit_accept`, `submit_recv`, `submit_send`,
 through the loop completion queue; `poll` dispatches ready I/O entries to
 pending action ops. See [OP_TCP.md](OP_TCP.md).
 
+Module `anio.file` (source `src/anio_file.anl`): asynchronous file open, read,
+write, append and close plus whole-file read/write/append helpers on the op
+model (`pool_new`/`pool_shutdown`/`pool_free`, `submit_open`/`submit_read`/
+`submit_write`/`submit_close`, `submit_read_file`/`submit_write_file`/
+`submit_append_file`/`submit_append`, `cancel`, `harvest`, `poll`, `op_data`,
+`kind_*`, `max_bytes`). A bounded `std.thread`/`std.sync` worker pool bound to
+one loop runs blocking `std.os` file calls off the loop thread and wakes the
+loop on completion; `harvest`/`poll` finish the stable op ids with
+result/error, deadlines and cancellation, and whole-file operations are capped
+at 64 MiB. See [OP_MODEL.md](OP_MODEL.md) §8 and `docs/API.md`.
+
 Module `anio.worker` (source `src/anio_worker.anl`): helpers for one loop per
 `std.thread` worker (`run_until_stopped`, `poll_bounded`, `shutdown`). Worker
 entry points are static `(fnref NAME)` + `u64` context pairs passed to
@@ -161,14 +172,15 @@ computation and op deadline/readiness scans.
    one-shot, repeating self-cancel, stop-before-fire, ordering, timeout, and
    the TCP loopback path through `add_fd`/`remove_fd`, connect/accept, and
    send/recv on raw `anio.tcp` fds, the non-blocking pipe loopback path on
-   `anio.pipe` handles, the operation-submitting TCP path in `anio.op_tcp`, and
-   DNS wire/cache/resolver plus async UDP query paths in `anio.dns`
+   `anio.pipe` handles, the operation-submitting TCP path in `anio.op_tcp`,
+   DNS wire/cache/resolver plus async UDP query paths in `anio.dns`, and the
+   async file path in `anio.file`
    (`make test`, `make tcp-test`, `make op-test`, `make op-tcp-test`,
    `make pipe-test`, `make dns-test`, `make mem-test`,
    `make net-advanced-test`, `make tls-transport-test`, `make uring-test`,
-   `make uring-stress-test`). The io_uring slice is covered by
-   `tests/anio_uring_smoke.py` on real Linux epoll+io_uring dual backends and
-   explicit unavailable fallback, and by `tests/anio_uring_stress_smoke.py`
+   `make uring-stress-test`, `make file-test`). The io_uring slice is covered
+   by `tests/anio_uring_smoke.py` on real Linux epoll+io_uring dual backends
+   and explicit unavailable fallback, and by `tests/anio_uring_stress_smoke.py`
    (dual-backend stress, counter/fd-leak invariants, EAGAIN recovery and
    `ANIO_IO_URING_DISABLE=1` fallback/skip); the IOCP slice is
    covered by `make iocp-test` on Linux (epoll compatibility + helper
