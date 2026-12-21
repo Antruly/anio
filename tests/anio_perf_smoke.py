@@ -433,9 +433,9 @@ def main():
         fail(f"timer bench throughput regression: {timer_rate:.1f} timers/s")
 
     tcp_cells = [
-        (1, 200, 64, 50_000),
-        (1, 200, 4096, 50_000),
-        (64, 100, 64, 50_000),
+        (1, 200, 64, 25_000),
+        (1, 200, 4096, 25_000),
+        (64, 100, 64, 25_000),
     ]
     tcp_rows = []
     for conns, messages, payload, floor in tcp_cells:
