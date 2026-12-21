@@ -137,17 +137,22 @@ constructors with `provider_last_error()` (`std.tls` codes). The stepwise
 is a teardown (peer `close_notify` is still recognized on read). See
 [API.md](API.md) and [STABLE_API.md](STABLE_API.md).
 
-Timers are stored in a binary min-heap in a growable AnLang `bytes` buffer
-whose capacity is reused across start/stop/fire cycles. Loop state, the
-ready-event buffer, the 128-byte op-record table (starting at 64 slots,
-doubling up to 16384 slots with free/terminal slot reuse), the fixed
-4096-record completion queue and the IOCP tables live in a per-loop
-`std.mem` arena; `loop_free` releases the arena plus the timer/receive
-buffers. Loop handles are generation-tagged with a stored self handle and
-magic, so freed/stale/forged handles are rejected without retaining tombstones.
+Timers are stored in a binary min-heap of 24-byte records (`id`, `deadline_ns`,
+`repeat_ns`) in a growable AnLang `bytes` buffer starting at 64 records and
+doubling capacity with `bytes.reserve` + `bytes.set_len`; capacity is reused
+across start/stop/fire cycles and zero-delay timers use an immediate deadline
+fast path. Loop state, the ready-event buffer, the 96-byte op-record table
+(starting at 64 slots, doubling up to 16384 slots with free/terminal slot
+reuse), the fixed 4096-record completion queue and the IOCP/io_uring tables
+live in a per-loop `std.mem` arena; `loop_free` releases the arena plus the
+timer/receive buffers. Loop handles are generation-tagged with a stored self
+handle and magic, so freed/stale/forged handles are rejected without retaining
+tombstones. Ready entries are written inline in the timer/IO collection paths.
 One `poll` call fires at most 64 due timers, expires at most 64 due operations
 in deterministic order, and copies at most 64 I/O events (excluding the wakeup
-event), so a single `poll` never needs to allocate.
+event), so a single `poll` never needs to allocate; when there are no timers
+or pending operations epoll `poll` skips the monotonic clock read, wait
+computation and op deadline/readiness scans.
 
 ## Verification path
 
@@ -191,7 +196,11 @@ event), so a single `poll` never needs to allocate.
 ## Performance notes for the AnLang implementation
 
 The hot path avoids allocation after loop creation: timers live in a
-preallocated `bytes` heap, ready events in a fixed buffer, and `poll` only
-calls the syscall layer once. Phase 2 optimization (multishot, provided
-buffers, IOCP batching, SIMD scans) will be implemented in AnLang modules with
-the syscall surface extended only where the kernel interface requires it.
+geometrically grown `bytes` heap, ready events in a fixed buffer written
+inline, and `poll` only calls the syscall layer once. The Phase 2 engine
+hot-path slice (compact 24-byte timer and 96-byte op records, reserve/set_len
+heap growth, inline ready writes, idle-poll early-outs) is measured in
+[BENCHMARKS.md](BENCHMARKS.md). Remaining Phase 2 work (io_uring multishot and
+provided buffers, IOCP batching, SIMD scans) will be implemented in AnLang
+modules with the syscall surface extended only where the kernel interface
+requires it.

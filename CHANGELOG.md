@@ -20,6 +20,16 @@ Entries are generated from conventional commit subjects.
   deterministically (including when allocations reuse an arena address). The
   epoll `poll`/timer hot path keeps zero allocation and uses bounds-checked
   indices with unchecked table loads/stores after validation.
+- Phase 2 engine hot-path slice merged onto the arena/io_uring/DNS/TLS engine:
+  timer heap records are 24 bytes with geometric `bytes.reserve`/`bytes.set_len`
+  growth and zero-delay timers use an immediate deadline fast path; ready
+  entries are written inline and IOCP metadata is cleared only when present;
+  op records are 96 bytes and the op table grows geometrically up to 16384
+  slots; idle epoll `poll` skips clock reads, wait computation and op scans
+  when no timers or pending ops exist. The slice's same-host 9-repetition full
+  benchmark at commits `9fd8312` -> `ca230be` measured timer storm 4.94M ->
+  16.74M timers/s (3.39x) and TCP echo +6-9% across all cells; see
+  `docs/BENCHMARKS.md` for the provenance and merged-tree verification.
 - Rewrote the engine in AnLang: Linux epoll loop, binary-heap timers, ready
   event buffer, wakeup handling and stop/free behavior now live in
   `src/anio.anl`; the C++20 prototype is archived at `cpp-prototype`.
@@ -32,6 +42,11 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- Phase 2 performance regression smoke (`tests/anio_perf_smoke.py`,
+  `make perf-test`): verifies timer batch/order/cancel/growth, ready accessors,
+  op record reuse/deadline expiry in interpreter and native modes, and runs
+  native timer-storm and TCP-echo benchmarks against conservative throughput
+  floors.
 - io_uring stress and robustness verification slice (pure AnLang tests and
   Makefile; no C/C++ engine code): added `tests/anio_uring_stress_smoke.py` and
   `make uring-stress-test` covering both Linux epoll and io_uring loop

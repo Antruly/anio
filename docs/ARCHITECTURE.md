@@ -78,21 +78,26 @@ retaining a tombstone state header, and a reused arena address receives a new
 generation. `loop_new` rejects arena handles that are not 16-byte aligned or
 do not fit in 48 bits (satisfied by the supported 64-bit targets).
 
-Timer heap records are 32 bytes: `id`, `deadline_ns`, `repeat_ns`, reserved.
-The ready buffer holds up to 128 entries of 16 bytes: `token`, `events`.
-IOCP completion metadata is stored in a parallel 40-byte record per ready entry
-(`result`, `error`, `op_id`, `data_off`, `data_len`); timers/epoll leave the
-metadata zero. IOCP registration records store `fd`, `token`, `events`,
-`active`; pending-submission records store `fd`, `op_id`, kind, token, state,
-result, error, data offset/length and delivery order. IOCP pending states are
-`1` in-flight, `2` stale/cancelled awaiting kernel drain and `3` harvested
-awaiting completion-queue space.
-Op records are 128 bytes: `state`, `kind`, `token`, `op_id`, `result`, `error`,
-`deadline_ns`, reuse link, `aux0..aux3` extension fields and reserved words, in
-a `bytes` table scanned only up to its high-water used count; terminal slots
-are recycled through a LIFO reuse list. The completion buffer is a fixed
-4096 x 40-byte queue (`op_id`,
-`token`, `kind`, `result`, `error`).
+Timer heap records are 24 bytes: `id`, `deadline_ns`, `repeat_ns`. The heap
+starts with 64 records (1536 bytes) and doubles capacity via `bytes.reserve` +
+`bytes.set_len` when full. Zero-delay timers are stored with an immediate
+deadline (`0`) instead of reading the clock per `timer_start`.
+The ready buffer holds up to 128 entries of 16 bytes: `token`, `events`, and is
+written inline by `fire_due`/`collect_io` (no helper call or allocation per
+event). IOCP completion metadata is stored in a parallel 40-byte record per
+ready entry (`result`, `error`, `op_id`, `data_off`, `data_len`), cleared only
+when the metadata buffer exists; timers/epoll leave the metadata zero. IOCP
+registration records store `fd`, `token`, `events`, `active`;
+pending-submission records store `fd`, `op_id`, kind, token, state, result,
+error, data offset/length and delivery order. IOCP pending states are `1`
+in-flight, `2` stale/cancelled awaiting kernel drain and `3` harvested awaiting
+completion-queue space.
+Op records are 96 bytes: `state`, `kind`, `token`, `op_id`, `result`, `error`,
+`deadline_ns`, reuse link and `aux0..aux3` extension fields, in a `bytes` table
+scanned only up to its high-water used count; terminal slots are recycled
+through a LIFO reuse list. The op table starts at 64 slots (6144 bytes) and
+doubles capacity up to 16384 slots. The completion buffer is a fixed 4096 x
+40-byte queue (`op_id`, `token`, `kind`, `result`, `error`).
 
 ## Loop model
 
@@ -152,15 +157,18 @@ are recycled through a LIFO reuse list. The completion buffer is a fixed
 `loop_new` allocates one `std.mem` arena (initial capacity 262144 bytes,
 growing on demand up to the `std.mem` 16 MiB payload cap) holding the state
 block, the 128-entry ready buffer and its IOCP metadata table, the 64-slot op
-table (128-byte records, doubling up to 16384 slots), the 4096-record
+table (96-byte records, doubling up to 16384 slots), the 4096-record
 completion queue and, for IOCP, the 64 registration, 64 pending-submission and
-metadata tables. The timer heap starts at 64 records in its own `bytes` buffer
-and doubles capacity in place on growth; growth allocates no separate loop
+metadata tables. The timer heap starts at 64 24-byte records in its own `bytes`
+buffer and doubles capacity in place on growth; growth allocates no separate loop
 state. IOCP loops also allocate a 4 KiB receive-data buffer and the shared
 completion port.
 
 Epoll `poll` does no heap allocation; it performs byte-buffer loads/stores
-plus one syscall. IOCP `poll` performs no allocation except growing the
+plus one syscall. Ready entries are written inline in the timer/IO collection
+paths (IOCP metadata cleared only when its buffer exists), and when the loop
+has no timers and no pending operations epoll `poll` skips the monotonic clock
+read, wait computation, timer/op scans and ready dispatch. IOCP `poll` performs no allocation except growing the
 receive-data `bytes` buffer when a completed recv payload is appended. The
 op table grows only in `op_begin` after validation when there is no reusable
 slot, and free/terminal slots are reused so repeated operations stay bounded.

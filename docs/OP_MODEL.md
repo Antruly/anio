@@ -278,15 +278,16 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
   arena handle, checks `bytes.is_live`, and compares the stored self handle
   and magic before any dereference, so freed/stale/forged handles are rejected
   without a tombstone allocation.
-- **Timer heap**: a growable `bytes` buffer of 32-byte records (`id`,
-  `deadline_ns`, `repeat_ns`, reserved) starting at 64 records. Growth doubles
+- **Timer heap**: a growable `bytes` buffer of 24-byte records (`id`,
+  `deadline_ns`, `repeat_ns`) starting at 64 records. Growth doubles
   capacity in place via `bytes.reserve` + `bytes.set_len` (up to 524288
   records) and `timer_stop` compacts the heap, so capacity is reused across
-  cycles.
-- **Op table**: one arena region of 128-byte records:
+  cycles. Zero-delay timers use an immediate deadline fast path without a
+  clock read, and heap/ready hot paths use inline 24-byte record loads/stores.
+- **Op table**: one arena region of 96-byte records:
   `0 state`, `8 kind`, `16 token`, `24 op_id`, `32 result`, `40 error`,
   `48 deadline_ns`, `56 reuse link`, `64 aux0`, `72 aux1`, `80 aux2`,
-  `88 aux3`, `96..127` reserved. It starts at 64 slots (8192 bytes) and
+  `88 aux3`. It starts at 64 slots (6144 bytes) and
   doubles capacity up to 16384 slots (allocating a new arena region and
   copying the used records) only when the reuse list is empty and the
   high-water count reached capacity. A completed or cancelled slot is pushed
@@ -309,12 +310,17 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
   by generation/self-handle validation and `bytes.is_live`. Repeated
   `loop_free` is a no-op.
 - **Hot path**: epoll `poll` performs no heap allocation; deadline checks scan
-  at most `op_used` records twice (wait computation + expiry selection) and
-  completion appends write into the preallocated buffer. IOCP `poll` uses
+  at most `op_used` records twice (wait computation + expiry selection), both
+  scans are skipped when `op_pending_count == 0`, and completion appends write
+  into the preallocated buffer. Ready entries are written inline in `poll`'s
+  timer/IO collection paths (with IOCP metadata cleared only when the metadata
+  buffer exists); when the loop has no timers and no pending operations epoll
+  `poll` skips the clock read, wait computation, timer/op scans and ready
+  dispatch. IOCP `poll` uses
   preallocated registration/pending tables; only the receive-data buffer may
   grow when recv payloads are appended. Operation-table growth happens only in
-  `op_begin` when concurrency exceeds the current slot capacity.
-  Ready I/O entries are dispatched to pending action ops by scanning the
+  `op_begin` when concurrency exceeds the current slot capacity (capacity
+  doubles per growth). Ready I/O entries are dispatched to pending action ops by scanning the
   bounded ready list and looking up each token's pending record; no allocation
   occurs, and an action op is skipped (left pending) when the completion queue
   is full.

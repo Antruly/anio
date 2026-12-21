@@ -165,7 +165,8 @@ Handle and value conventions:
 
 Exported count in the current source (baseline snapshot `ecb4328` plus the
 unreleased op model, TCP-op helpers, IOCP slice, DNS surface,
-network-advanced/worker surface, TLS-transport surface and io_uring surface):
+network-advanced/worker surface, TLS-transport surface, io_uring surface and
+Phase 2 hot-path slice):
 **69** functions in module `anio` (plus **113** private helpers), **10**
 functions in module `anio.tcp`, **9** functions in module `anio.op_tcp` (plus
 **6** private helpers), **3** functions in module `anio.worker`, **57**
@@ -180,6 +181,9 @@ accessors, resolver config (except file loading), cache and
 they drive the loop, in which case `(effects io alloc)`. `resolver_load`,
 `resolver_load_default`, `submit_query`, `submit_query_with` and
 `resolve_with` are `(effects io alloc)`.
+Internal buffer layouts are not part of this contract; the current snapshot
+uses 24-byte timer records, 96-byte op records and geometric heap/op-table
+growth.
 
 ### Module `anio` (`src/anio.anl`)
 
@@ -812,9 +816,10 @@ Guarantees the thin adapter may depend on:
   fd ownership transferred to the kernel on successful submission).
 - No hidden allocation on the epoll `poll` hot path once timers fit the
   existing heap capacity; allocation happens in `loop_new`, when `timer_start`
-  grows the timer heap, and when `op_begin` grows the op table. IOCP `poll`
-  only grows the loop receive-data buffer when a completed recv payload is
-  appended; deferral/ready buffers are preallocated.
+  grows the timer heap (geometric capacity doubling via `bytes.reserve` +
+  `bytes.set_len`), and when `op_begin` grows the op table (geometric doubling
+  up to 16384 slots). IOCP `poll` only grows the loop receive-data buffer when a
+  completed recv payload is appended; deferral/ready buffers are preallocated.
 - Single-threaded loop ownership: loop-mutating functions are loop-thread only;
   errno via `last_errno()` is thread-local. Cross-thread interaction is limited
   to `loop_post`, `loop_post_cancel`, `loop_post_stop`, `loop_wake` and

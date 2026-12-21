@@ -622,6 +622,22 @@ The full tables, per-cell ratios and unverified markers are in
 [BENCHMARKS.md](BENCHMARKS.md); the result is recorded as measured, not
 cherry-picked. `anio.udp` and `anio.dns` have no new API in this change.
 
+## Performance notes (Phase 2 engine slice)
+
+Public functions, signatures and semantics are unchanged. Internally the engine
+uses a binary min-heap of 24-byte timer records grown geometrically with
+`bytes.reserve`/`bytes.set_len`, with an immediate-deadline fast path for
+zero-delay timers; preallocated ready entries written inline in `poll` (IOCP
+metadata cleared only when present); 96-byte op records with geometric op-table
+growth; and an idle `poll` fast path that skips clock reads, wait computation
+and op scans when no timers or pending operations exist. Loop validity keeps the
+generation-tagged arena handle self-handle/magic checks (`bytes.is_live` plus
+stored self handle/magic). The tables remain arena-backed and `io_uring`
+request/registration state is unchanged. Same-machine before/after
+measurements from the Phase 2 slice branch (`9fd8312` -> `ca230be`) and
+reproducibility commands are in [BENCHMARKS.md](BENCHMARKS.md); `make
+perf-test` runs the optimized-path regression smoke.
+
 ## Planned Phase 1 surface
 
 - Implemented network-advanced slice: multiple independent loops with
