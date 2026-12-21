@@ -1,8 +1,8 @@
 # anio stable API
 
 Status: **stable, pre-1.0** — API version **0.1** plus the additive,
-unreleased operation-model surface — baseline snapshot `ecb4328` —
-2026-12-21.
+unreleased operation-model and TCP-operation surface — baseline snapshot
+`ecb4328` — 2026-12-21.
 
 This document is the normative statement of the public surface `std.anio` and
 other AnLang callers may depend on. "Stable" means the module ids, exported
@@ -13,21 +13,24 @@ in minor releases; internal helpers, buffer layouts and unexported state are not
 part of this contract.
 
 The current latest released changelog entry is `0.1.0` (2026-12-20, initial
-repository scaffold); the AnLang engine rewrite, the polling API and the
-operation model (ids, completions, cancellation, deadlines) are tracked under
-`Unreleased` in [CHANGELOG.md](../CHANGELOG.md). The snapshot vendored into
+repository scaffold); the AnLang engine rewrite, the polling API, the
+operation model (ids, completions, cancellation, deadlines) and the TCP
+operation helpers are tracked under `Unreleased` in
+[CHANGELOG.md](../CHANGELOG.md). The snapshot vendored into
 AnLangCode is `ecb4328` (`; vendored from Antruly/anio @ ecb4328` in
-`anlang/lib/vendor/anio/anio.anl`); the operation-model exports below are
-additive on top of that snapshot and should be included in the next vendored
-snapshot. This document describes the exported surface currently in
-`src/anio.anl` and `src/anio_tcp.anl`, not planned additions.
+`anlang/lib/vendor/anio/anio.anl`); the operation-model and `anio.op_tcp`
+exports below are additive on top of that snapshot and should be included in
+the next vendored snapshot. This document describes the exported surface
+currently in `src/anio.anl`, `src/anio_tcp.anl` and `src/anio_op_tcp.anl`, not
+planned additions.
 
 ## 1. Scope and boundary
 
 `anio` owns the asynchronous transport and event engine: loop lifecycle,
 timers, the operation model (stable ids/tokens, states, completion queue,
-cancellation and deadlines), ready-event polling, fd registration and raw
-non-blocking IPv4 TCP stream helpers. Coroutine scheduling, synchronous I/O (`std.net`, `std.fs`,
+cancellation and deadlines), ready-event polling, fd registration, raw
+non-blocking IPv4 TCP stream helpers and operation-submitting TCP helpers on
+top of that model. Coroutine scheduling, synchronous I/O (`std.net`, `std.fs`,
 terminal I/O), protocol layers and thread-pool policy stay in the AnLang
 standard library, and `std.anio` is a thin vendored adapter over this public
 surface. The dependency direction is acyclic: `std.os` (syscall wrappers in
@@ -41,9 +44,12 @@ boundary is required for AnLang callers. See
 
 Module ids:
 
-- `anio` — source `src/anio.anl`; imports `std/os.anl` and `std/time.anl`.
+- `anio` — source `src/anio.anl`; imports `std/os.anl`, `std/errno.anl` and
+  `std/time.anl`.
 - `anio.tcp` — source `src/anio_tcp.anl`; imports `std/os.anl` and
   `std/errno.anl`.
+- `anio.op_tcp` — source `src/anio_op_tcp.anl`; imports `anio.anl`,
+  `anio_tcp.anl` and `std/errno.anl`.
 
 Handle and value conventions:
 
@@ -61,7 +67,10 @@ Handle and value conventions:
   between loops; there is no process-wide monotonic counter in pure AnLang.
   Operation states are `0` free/unknown, `1` pending, `2` completed,
   `3` cancelled. Operation `token` is any `u64` (including `0`) and `kind` is
-  any `u32`.
+  any `u32`. Each op record has four opaque `u64` extension fields
+  (`aux0..aux3`) readable/writable via `op_aux`/`op_set_aux`; `anio.op_tcp`
+  reserves kinds `4097..4100` and uses `aux3 = 1..4` as built-in fd action
+  codes with `aux0` fd, `aux1` owned buffer, `aux2` max_len/offset.
 - **Completion index**: `u64` in `[0, completion_count(loop))`; out-of-range
   indexes and invalid/freed loops return `0`. The completion queue is bounded
   at 4096 records of (`op_id`, `token`, `kind`, `result`, `error`).
@@ -81,16 +90,19 @@ Handle and value conventions:
   owns each fd, registers it with `add_fd`/`remove_fd`, and closes it with
   `close(fd)`. `loop_free` closes only the loop's own epoll fd and wakeup fd.
 - **Effects**: every loop/timer/op/completion/poll/ready/event-registration
-  function and every `anio.tcp` function is declared `(effects io alloc)`,
-  except the five pure constant accessors `event_read`, `event_write`,
-  `event_error`, `event_timer` and `err_timeout`, which are `(effects)`.
+  function, every `anio.tcp` function and every `anio.op_tcp` submit/data
+  function is declared `(effects io alloc)`, except the pure constant
+  accessors `event_read`, `event_write`, `event_error`, `event_timer`,
+  `err_timeout` and `kind_connect`/`kind_accept`/`kind_recv`/`kind_send`,
+  which are `(effects)`.
 
 ## 3. Stable function surface
 
 Exported count in the current source (baseline snapshot `ecb4328` plus the
-unreleased op model): **34** functions in module `anio` (plus **26** private
-helpers) and **10** functions in module `anio.tcp`. Every row below is
-`stable`.
+unreleased op model and TCP-op helpers): **36** functions in module `anio`
+(plus **36** private helpers), **10** functions in module `anio.tcp` and
+**9** functions in module `anio.op_tcp` (plus **6** private helpers). Every
+row below is `stable`.
 
 ### Module `anio` (`src/anio.anl`)
 
@@ -103,7 +115,7 @@ helpers) and **10** functions in module `anio.tcp`. Every row below is
 | `timer_start(loop i64, delay_ms u64, repeat_ms u64) -> i64` | `io alloc` | Schedule a timer due after `delay_ms` monotonic milliseconds; `repeat_ms == 0` is one-shot, `> 0` repeats every `repeat_ms` after each firing. Returns positive timer id, or `0` on invalid/freed loop, stopped loop, or heap growth failure. | stable |
 | `timer_stop(loop i64, id i64) -> bool` | `io alloc` | Remove a pending timer from the heap. `true` when removed; `false` for invalid/freed loop, non-positive id, unknown id, or a timer already fired/removed. | stable |
 | `timer_count(loop i64) -> i64` | `io alloc` | Number of timers currently pending in the heap; `0` for invalid/freed loops. | stable |
-| `poll(loop i64, timeout_ms i64) -> i64` | `io alloc` | Run one loop iteration: wait up to `timeout_ms` (bounded by the earliest timer or pending operation deadline), fire due timers, expire up to 64 due operations in deterministic `(deadline_ns, op_id)` order, collect I/O readiness, drain the wakeup eventfd. Returns ready-event count (`>= 0`), `-1` on `epoll_wait` error, and `0` on invalid/freed or stopped loops (clearing ready state). | stable |
+| `poll(loop i64, timeout_ms i64) -> i64` | `io alloc` | Run one loop iteration: wait up to `timeout_ms` (bounded by the earliest timer or pending operation deadline), fire due timers, expire up to 64 due operations in deterministic `(deadline_ns, op_id)` order, collect I/O readiness, drain the wakeup eventfd, then dispatch ready I/O entries to pending event-driven action ops (op token = epoll token) including `anio.op_tcp` connect/accept/recv/send, leaving the ready entries visible. Returns ready-event count (`>= 0`), `-1` on `epoll_wait` error, and `0` on invalid/freed or stopped loops (clearing ready state). | stable |
 | `ready_count(loop i64) -> i64` | `io alloc` | Number of ready entries stored by the last `poll`; `0` for invalid/freed loops. | stable |
 | `ready_token(loop i64, index u64) -> u64` | `io alloc` | Token for ready entry `index` (timer id for timer events, user token for I/O); `0` for invalid/freed loop or out-of-range index. | stable |
 | `ready_events(loop i64, index u64) -> u32` | `io alloc` | Event mask for ready entry `index` (1/2/4/8 bits); `0` for invalid/freed loop or out-of-range index. | stable |
@@ -117,6 +129,8 @@ helpers) and **10** functions in module `anio.tcp`. Every row below is
 | `op_kind(loop i64, op i64) -> u32` | `io alloc` | Stored operation kind, or `0` when unknown/invalid. | stable |
 | `op_result(loop i64, op i64) -> i64` | `io alloc` | Stored result, or `0` when unknown/invalid. | stable |
 | `op_error(loop i64, op i64) -> i64` | `io alloc` | Stored error, or `0` when unknown/invalid. | stable |
+| `op_set_aux(loop i64, op i64, a0 u64, a1 u64, a2 u64, a3 u64) -> bool` | `io alloc` | Store four `u64` extension fields on a pending operation; `false` if unknown or not pending. | stable |
+| `op_aux(loop i64, op i64, idx u64) -> u64` | `io alloc` | Read extension field `idx` (`0..3`); `0` when unknown or `idx > 3`. | stable |
 | `op_pending_count(loop i64) -> u64` | `io alloc` | Number of pending operations; `0` for invalid/freed loops. | stable |
 | `completion_count(loop i64) -> u64` | `io alloc` | Number of queued completion records (`0..4096`); `0` for invalid/freed loops. | stable |
 | `completion_op(loop i64, idx u64) -> i64` | `io alloc` | Completion record operation id at `idx`; `0` for out-of-range index or invalid/freed loop. | stable |
@@ -146,6 +160,25 @@ helpers) and **10** functions in module `anio.tcp`. Every row below is
 | `close(fd i64) -> unit` | `io alloc` | Close the socket fd; return value is ignored (`unit`). | stable |
 | `last_errno() -> i64` | `io alloc` | Current thread errno value after a socket helper call. | stable |
 
+### Module `anio.op_tcp` (`src/anio_op_tcp.anl`)
+
+Operation-submitting IPv4 TCP helpers built on the `anio` op model. Caller
+owns fds; each pending op holds one fd registration with the op id as epoll
+token; completion/cancel/expiry unregisters the fd and frees owned buffers.
+See [OP_TCP.md](OP_TCP.md) for full semantics and limits.
+
+| Signature | Effects | Semantics and failure rules | Stability |
+| --- | --- | --- | --- |
+| `kind_connect() -> u32` | `(effects)` | Kind `4097`. | stable |
+| `kind_accept() -> u32` | `(effects)` | Kind `4098`. | stable |
+| `kind_recv() -> u32` | `(effects)` | Kind `4099`. | stable |
+| `kind_send() -> u32` | `(effects)` | Kind `4100`. | stable |
+| `submit_connect(loop i64, fd i64, ip string, port u32, token u64, deadline_ms i64) -> i64` | `io alloc` | Begin non-blocking IPv4 connect op. Returns positive op id or `-1` on invalid/freed/stopped loop, bad deadline or exhaustion. Completion `result 0, error 0` on success; `result -1, error errno` on failure. | stable |
+| `submit_accept(loop i64, listener_fd i64, token u64, deadline_ms i64) -> i64` | `io alloc` | Submit accept op. Completion `result == accepted fd (>0), error 0` or `result -1, error errno`. | stable |
+| `submit_recv(loop i64, fd i64, max_len u64, token u64, deadline_ms i64) -> i64` | `io alloc` | Submit single receive up to `min(max_len, 16 MiB)`. Completion `result = bytes received, error 0`; EOF `result 0, error 0`; error `result -1, error errno`; bytes fetched with `op_data`. `max_len 0` completes immediately `(0,0)`. | stable |
+| `submit_send(loop i64, fd i64, data string, token u64, deadline_ms i64) -> i64` | `io alloc` | Copy `data` and submit send op. Completion `result = bytes sent, error 0`; partial sends advance progress and stay pending; error `result = bytes sent so far, error errno`. Empty `data` completes immediately `(0,0)`. | stable |
+| `op_data(loop i64, op i64) -> string` | `io alloc` | Owned copy of received bytes for a completed recv op; `""` when unknown/stale/pending/cancelled/timed out/error. | stable |
+
 ## 4. Error model
 
 - **Return-code sentinels are the primary error channel.** Constructors
@@ -164,7 +197,9 @@ helpers) and **10** functions in module `anio.tcp`. Every row below is
   `110` (`ANIO_ERR_TIMEOUT`); `poll` deadline expiry appends a completion with
   `result == 0`, `error == 110`, and marks the op completed with the same
   values. `op_finish` stores arbitrary caller `result`/`err` values unchanged.
-  These codes are not platform errno pass-throughs.
+  These codes are not platform errno pass-throughs. `anio.op_tcp` uses these
+  stable values for deadlines and reports socket failures as `result -1` (send:
+  bytes sent so far) with `error == errno`; `error == 0` on success.
 - **Socket errors use `last_errno()`.** `anio.tcp` returns raw values from the
   `std.os` wrappers, which preserve errno per call. Callers may observe, among
   others: `EAGAIN`/`EWOULDBLOCK` from `accept` or `recv` when nothing is ready,
@@ -254,6 +289,20 @@ helpers) and **10** functions in module `anio.tcp`. Every row below is
   full, expiry pauses and the op remains pending until completions are cleared
   and `poll` runs again. Operation deadlines do not emit ready events and do
   not change the `poll` return value.
+- **TCP operation semantics.** `submit_*` registers the caller-owned fd with
+  `add_fd` using the op id as epoll token (user token stays in the op record)
+  and attaches action metadata through `op_aux`/`op_set_aux`. One pending op
+  per fd. `poll` expires due deadlines before dispatching ready I/O; ready
+  entries remain visible in ready list with `ready_token == op_id`. Completion
+  or cancel unregisters the fd (never closes it); accept result is an
+  unregistered caller-owned fd. Cancel appends no completion; deadline expiry
+  reports `result 0, error err_timeout()`. Second finish and cancel after
+  terminal state fail deterministically. If the completion queue is full when
+  a ready op could complete, poll leaves it pending with its fd registered; an
+  inline-completing submit that cannot enqueue cancels the op and returns `-1`.
+  Send buffers are copied at submission; partial writes stay pending; recv
+  buffers are capped at 16 MiB and freed on timeout/cancel/error/slot
+  reuse/`loop_free`.
 - **Bounded completion queue.** Completions are stored in a fixed 4096-record
   FIFO buffer allocated in `loop_new`; `poll` and `op_finish` never grow it.
   Retrieval is index-bounded by `completion_count`; out-of-range indexes return
@@ -308,8 +357,13 @@ helpers) and **10** functions in module `anio.tcp`. Every row below is
 
 Guarantees the thin adapter may depend on:
 
-- Module ids `anio` and `anio.tcp`, and for every exported function the exact
-  name, parameter types, return type and effect set in §3.
+- Module ids `anio`, `anio.tcp` and `anio.op_tcp`, and for every exported
+  function the exact name, parameter types, return type and effect set in §3.
+- TCP operation helpers: `anio.op_tcp` submit/kind/data functions with stable
+  op ids, completion result/error conventions, `op_data` snapshot copy,
+  cancellation/deadline cleanup of epoll registration and owned buffers, and
+  `poll` dispatching ready events to pending action ops without changing the
+  ready-event count.
 - Stable loop-handle validity rules (`0` and tombstones rejected), positive
   non-zero timer ids, reserved token `0` filtering, and event-mask bit values
   `1/2/4/8` via the constant accessors.
@@ -350,9 +404,10 @@ Explicitly **not** guaranteed at the current surface (baseline snapshot
 
 - No closure-based callback API and no `(fnref ...)` completion callbacks yet;
   only the polling/ready-event model exists.
-- No operation ids or cancellation for in-flight TCP read/write/connect/accept
-  yet; raw TCP helpers remain non-blocking only and are not mapped onto
-  `op_begin`/`op_finish`. Op cancellation covers explicit operations, not fds.
+- No multiple in-flight operations on one fd or per-fd operation queues; TCP
+  operation support is limited to connect/accept/single recv/send (no
+  shutdown/close op, no streaming/gather send, no UDP op integration, no
+  cross-thread submission). Op cancellation covers operations, not fds.
 - No process-wide monotonic op-id counter across loops (ids are monotonic per
   loop and isolated by loop tag); no per-op deadline refresh/extend; no
   individual completion pop; no completion queue growth beyond 4096 records and
@@ -380,7 +435,8 @@ The stable surface is checked by the repository tests:
 cd /home/zwy/dev/anio
 ANLANG_ROOT=/home/zwy/AnLangCode make test      # tests/anio_timer_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make tcp-test  # tests/anio_tcp_smoke.py
-ANLANG_ROOT=/home/zwy/AnLangCode make op-test   # tests/anio_op_smoke.py
+ANLANG_ROOT=/home/zwy/AnLangCode make op-test       # tests/anio_op_smoke.py
+ANLANG_ROOT=/home/zwy/AnLangCode make op-tcp-test   # tests/anio_op_tcp_smoke.py
 ```
 
 `make test` builds and runs an interpreter and native AnLang program covering
@@ -392,7 +448,13 @@ states and accessors, cancel and illegal transitions, unknown/forged/cross-loop
 /freed-loop rejection, deadline expiry and ordering, non-blocking poll,
 monotonic never-reused ids, timer/fd integration, bounded 1000-cycle reuse
 with completion clearing, and an AddressSanitizer native pass when `libasan` is
-available. All targets default `ANLANG_ROOT` to `$(HOME)/AnLangCode`.
+available. `make op-tcp-test` covers loopback TCP connect/accept/recv/send op
+submissions, readiness/`ready_events` observation, payload/token/result
+verification, `op_data`, deadline timeout with `err_timeout()`, deterministic
+cancel with fd reuse, stale/forged/negative/cross-loop/duplicate rejects and
+completion queue bounds/clear in interpreter and native modes (with an
+AddressSanitizer native pass when `libasan` is available). All targets default
+`ANLANG_ROOT` to `$(HOME)/AnLangCode`.
 
 A future AnLangCode consumer test, `tests/anio_adapter_smoke.py` invoked by
 `make anio-adapter-test`, should exercise the vendored thin adapter
@@ -412,9 +474,9 @@ Pre-vendor checklist for any standard-library vendor PR:
 4. Vendored snapshot sha recorded; `anlang/scripts/vendor_anio.sh <sha>` run
    in AnLangCode, headers updated to `; vendored from Antruly/anio @ <sha>`,
    and the diff verified idempotent.
-5. `make test`, `make tcp-test` and `make op-test` green here, and the
-   AnLangCode adapter conformance test green after vendoring; both changelogs
-   updated.
+5. `make test`, `make tcp-test`, `make op-test` and `make op-tcp-test` green
+   here, and the AnLangCode adapter conformance test green after vendoring; both
+   changelogs updated.
 
 ## 9. References
 
@@ -422,6 +484,8 @@ Pre-vendor checklist for any standard-library vendor PR:
 - [OP_MODEL.md](OP_MODEL.md) — operation states/transitions, id/token
   lifetime rules, deadline semantics, completion queue bounds, error codes and
   memory strategy.
+- [OP_TCP.md](OP_TCP.md) — operation-submitting TCP helpers, fd/token/action
+  integration, result/error conventions and limits.
 - [STDLIB_CONTRACT.md](STDLIB_CONTRACT.md) — normative anio ↔ AnLang standard
   library boundary contract (§3 adapters/vendoring, §4 vendor flow, §7
   stability/versioning).

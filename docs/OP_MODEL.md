@@ -6,8 +6,10 @@ Status: implemented in `src/anio.anl` (module `anio`), pure AnLang with
 
 This document describes the low-level polling/op model exported by the loop:
 stable operation ids, per-operation states, deterministic cancellation,
-per-operation deadlines, and a bounded completion queue. Existing loop, timer,
-ready-event, fd-registration and `anio.tcp` APIs are unchanged.
+per-operation deadlines, a bounded completion queue and event-driven fd
+actions. TCP stream helpers built on this model are specified in
+[OP_TCP.md](OP_TCP.md). Existing loop, timer, ready-event, fd-registration and
+`anio.tcp` APIs are unchanged.
 
 ## 1. Public API
 
@@ -24,6 +26,8 @@ All functions below are in module `anio` (`src/anio.anl`) and have effects
 | `op_kind(loop i64, op i64) -> u32` | Operation kind, `0` when unknown/evicted/free loop. |
 | `op_result(loop i64, op i64) -> i64` | Stored result, `0` when unknown/evicted/free loop. |
 | `op_error(loop i64, op i64) -> i64` | Stored error, `0` when unknown/evicted/free loop. |
+| `op_set_aux(loop i64, op i64, a0 u64, a1 u64, a2 u64, a3 u64) -> bool` | Store four `u64` extension fields on a pending op. `false` if not pending/known. |
+| `op_aux(loop i64, op i64, idx u64) -> u64` | Read extension field `idx` (`0..3`); `0` when unknown or `idx > 3`. Readable on terminal records until slot recycling. |
 | `op_pending_count(loop i64) -> u64` | Number of operations currently in state pending. |
 | `completion_count(loop i64) -> u64` | Number of completion records currently queued (`0..4096`). |
 | `completion_op(loop i64, idx u64) -> i64` | Operation id of completion `idx`, or `0` out of range. |
@@ -35,7 +39,14 @@ All functions below are in module `anio` (`src/anio.anl`) and have effects
 | `err_timeout() -> i64` | Stable deadline-expiry completion error code `110` (`ANIO_ERR_TIMEOUT`). |
 
 Tokens may be any `u64` at the op layer, including `0`; only `add_fd` reserves
-token `0` for the loop's wakeup eventfd. Kinds may be any `u32`.
+token `0` for the loop's wakeup eventfd. Kinds may be any `u32`; `anio.op_tcp`
+reserves kinds `4097..4100` for connect/accept/recv/send and uses `aux3`
+values `1..4` as built-in action codes. A plain op has `aux3 == 0` and its
+aux fields are opaque caller data (never freed or interpreted by the loop).
+For action ops (`aux3 != 0`), `aux0` is the fd, `aux1` an owned `bytes` buffer
+handle, `aux2` a recv max length / send progress offset; the loop unregisters
+the fd and frees `aux1` on cancel/expiry/error/send completion/slot reuse as
+documented in [OP_TCP.md](OP_TCP.md).
 
 ## 2. Operation states and transitions
 
@@ -135,7 +146,9 @@ finished work).
 - **Expiry completion**: an expired operation transitions to completed with
   `result == 0` and `error == err_timeout()` (`110`), copied to a completion
   record, and decrements `op_pending_count`. It is no longer pending and cannot
-  be finished/cancelled afterwards.
+  be finished/cancelled afterwards. For action ops (`aux3 != 0`) expiry also
+  unregisters the fd from epoll and frees the owned buffer before the slot is
+  pushed on the reuse list.
 - **Stopped/freed loops**: `op_begin` returns `-1` on a stopped loop; a stopped
   loop's `poll` returns `0` immediately without firing timers or expiring
   operations (unchanged stop semantics). A freed loop rejects all operation
@@ -188,10 +201,11 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
   `112` completion-buffer handle, `120` completion count, `128` loop tag,
   `136` op-slot high-water count (`op_used`), `144` reuse-list head
   (slot + 1 encoded, `0` empty), `152` reserved.
-- **Op table**: one `bytes` buffer of 64-byte records:
+- **Op table**: one `bytes` buffer of 128-byte records:
   `0 state`, `8 kind`, `16 token`, `24 op_id`, `32 result`, `40 error`,
-  `48 deadline_ns`, `56 reuse link`. It starts at 64 slots (4096 bytes),
-  allocated in `loop_new`, and grows by 64 slots (4096 bytes via
+  `48 deadline_ns`, `56 reuse link`, `64 aux0`, `72 aux1`, `80 aux2`,
+  `88 aux3`, `96..127` reserved. It starts at 64 slots (8192 bytes),
+  allocated in `loop_new`, and grows by 64 slots (8192 bytes via
   `bytes.reserve` + `bytes.set_len`) up to 16384 slots only when the reuse list
   is empty and the high-water count reached capacity. A completed or cancelled
   slot is pushed onto a LIFO reuse list (stored in recorded offset 56 and loop
@@ -199,18 +213,24 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
   next unused slot below `op_used`/capacity, growing only if needed. Lookup and
   deadline scans are bounded by `op_used`, the high-water number of slots ever
   touched, not the full capacity; after reuse the table stays at the peak
-  concurrency size instead of growing with operation count.
+  concurrency size instead of growing with operation count. Action-op buffers
+  retained for a completed recv are freed when the slot is reused.
 - **Completion buffer**: one fixed 163840-byte `bytes` buffer (4096 x 40 bytes)
   allocated in `loop_new`.
 - **`loop_free`**: writes the tombstone into all header fields (epoll/wakeup
   fds `UINT64_MAX`, handles/counts `0`, stopped `1`), closes the loop's own
   fds, frees the timer heap, ready buffer, op table and completion buffer. The
   160-byte header remains allocated so stale handles are rejected without
-  use-after-free (same existing tombstone policy).
+  use-after-free (same existing tombstone policy). Owned action-op `aux1`
+  buffers are freed while scanning the op table before it is freed.
 - **Hot path**: `poll` performs no heap allocation; deadline checks scan at
   most `op_used` records twice (wait computation + expiry selection) and
   completion appends write into the preallocated buffer. Operation-table growth
   happens only in `op_begin` when concurrency exceeds the current slot capacity.
+  Ready I/O entries are dispatched to pending action ops by scanning the
+  bounded ready list and looking up each token's pending record; no allocation
+  occurs, and an action op is skipped (left pending) when the completion queue
+  is full.
 - **Memory boundedness**: a loop that repeatedly begins/finishes/cancels
   operations reuses slots and keeps its buffers at the peak-concurrency size;
   clearing completions resets the queue count without allocation. The test
@@ -223,8 +243,10 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
 - No thread-safe or cross-thread operation submission/completion; loops stay
   single-threaded and cross-thread wakeup remains `loop_stop` only.
 - No process-wide monotonic id counter (no hidden global mutable state).
-- No integration of TCP/fd operations with op ids or cancellation yet; fd
-  registration (`add_fd`/`remove_fd`) and raw `anio.tcp` helpers are unchanged.
+- No integration of UDP or Unix-socket operations with op ids; TCP
+  connect/accept/recv/send live in `anio.op_tcp` (see [OP_TCP.md](OP_TCP.md)).
+  The raw fd registration (`add_fd`/`remove_fd`) and raw `anio.tcp` helpers
+  remain unchanged and are usable independently.
 - No callback layer built on the op model in this change (AnLang function
   values/`fnref` callbacks are a follow-up).
 - No injectable/fake clock or deterministic time-advance hook; tests use real
@@ -259,6 +281,13 @@ completion counts returning to zero.
 Existing coverage remains:
 
 ```sh
-ANLANG_ROOT=/home/zwy/AnLangCode make test      # timer smoke
-ANLANG_ROOT=/home/zwy/AnLangCode make tcp-test  # TCP smoke
+ANLANG_ROOT=/home/zwy/AnLangCode make test        # timer smoke
+ANLANG_ROOT=/home/zwy/AnLangCode make tcp-test    # TCP smoke
+ANLANG_ROOT=/home/zwy/AnLangCode make op-tcp-test # TCP op integration smoke
 ```
+
+`tests/anio_op_tcp_smoke.py` covers `anio.op_tcp` loopback
+connect/accept/recv/send through the completion queue, `op_data`, readiness
+observation, deadline timeout (`err_timeout()`), deterministic cancel, stale/
+forged/cross-loop/duplicate rejects and completion queue bounds/clear in
+interpreter and native modes (with AddressSanitizer when available).

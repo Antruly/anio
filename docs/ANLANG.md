@@ -55,6 +55,8 @@ Module `anio` (source `src/anio.anl`):
 | `op_cancel(loop, op) -> bool` | pending -> cancelled, no completion. |
 | `op_state(loop, op) -> u32` | 0 free/unknown, 1 pending, 2 completed, 3 cancelled. |
 | `op_token/op_kind/op_result/op_error(loop, op)` | Per-op accessors (`u64`/`u32`/`i64`/`i64`), 0 when unknown. |
+| `op_set_aux(loop, op, a0..a3 u64) -> bool` | Store four generic extension fields on a pending op. |
+| `op_aux(loop, op, idx u64) -> u64` | Read extension field `idx` (0..3). |
 | `op_pending_count(loop) -> u64` | Pending operation count. |
 | `completion_count(loop) -> u64` | Queued completion count (bounded queue, capacity 4096). |
 | `completion_op/token/kind/result/error(loop, idx u64)` | Completion record accessors; 0 when `idx` is out of range. |
@@ -79,8 +81,14 @@ driven by the loop (`create`, `read_fd`, `write_fd`, `read`, `write`,
 encoded positive pair handle and sets close-on-exec plus `O_NONBLOCK` on both
 ends. See `docs/API.md` for the full table and backpressure rules.
 
+Module `anio.op_tcp` (source `src/anio_op_tcp.anl`): operation-submitting TCP
+helpers (`submit_connect`, `submit_accept`, `submit_recv`, `submit_send`,
+`op_data`, `kind_*`) that register caller fds with the op model and complete
+through the loop completion queue; `poll` dispatches ready I/O entries to
+pending action ops. See [OP_TCP.md](OP_TCP.md).
+
 Timers are stored in a binary min-heap in an AnLang `bytes` buffer; the loop
-state, ready-event buffer, 64-byte op-record table (starting at 64 slots,
+state, ready-event buffer, 128-byte op-record table (starting at 64 slots,
 growing in 64-slot steps up to 16384 slots with free/terminal slot reuse) and
 fixed 4096-record completion queue are also AnLang `bytes` buffers. One `poll`
 call fires at most 64 due timers, expires at most 64 due operations in

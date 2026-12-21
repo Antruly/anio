@@ -2,7 +2,8 @@
 
 Normative stable surface and versioning rules: [STABLE_API.md](STABLE_API.md).
 Operation-model design (states, ids, deadlines, completions, bounds):
-[OP_MODEL.md](OP_MODEL.md).
+[OP_MODEL.md](OP_MODEL.md). TCP operation helpers on the op model:
+[OP_TCP.md](OP_TCP.md).
 
 Authoritative AnLang module: `src/anio.anl` (module `anio`). It imports the
 syscall wrappers from `std.os` (AnLangCode). API is polling/event-iteration
@@ -34,7 +35,7 @@ based until AnLang gains first-class closures.
 | `timer_start(loop i64, delay_ms u64, repeat_ms u64) -> i64` | Schedule timer; `repeat_ms == 0` is one-shot. Returns id, 0 on failure/stopped. |
 | `timer_stop(loop i64, id i64) -> bool` | Cancel a pending timer. |
 | `timer_count(loop i64) -> i64` | Pending timer count. |
-| `poll(loop i64, timeout_ms i64) -> i64` | One loop iteration. `timeout_ms` < 0 waits for I/O/wakeup, 0 non-blocking, > 0 max wait; the wait is shortened to the earliest timer or pending operation deadline. Fires due timers, expires due operations (up to 64 per poll, deterministic order), collects I/O readiness. Returns ready-event count or -1 on syscall error. |
+| `poll(loop i64, timeout_ms i64) -> i64` | One loop iteration. `timeout_ms` < 0 waits for I/O/wakeup, 0 non-blocking, > 0 max wait; the wait is shortened to the earliest timer or pending operation deadline. Fires due timers, expires due operations (up to 64 per poll, deterministic order), collects I/O readiness, and dispatches ready entries to pending event-driven ops (kind `anio.op_tcp` helpers) before returning. Returns ready-event count or -1 on syscall error. |
 | `ready_count(loop i64) -> i64` | Events stored by the last poll. |
 | `ready_token(loop i64, index u64) -> u64` | Event token (timer id for timers, user token for I/O); 0 out of range. |
 | `ready_events(loop i64, index u64) -> u32` | Event mask; 0 out of range. |
@@ -57,6 +58,8 @@ based until AnLang gains first-class closures.
 | `op_kind(loop i64, op i64) -> u32` | Stored kind, 0 when unknown/invalid. |
 | `op_result(loop i64, op i64) -> i64` | Stored result, 0 when unknown/invalid. |
 | `op_error(loop i64, op i64) -> i64` | Stored error, 0 when unknown/invalid. |
+| `op_set_aux(loop i64, op i64, a0 u64, a1 u64, a2 u64, a3 u64) -> bool` | Store four u64 extension fields on a pending op; false if not pending/unknown. |
+| `op_aux(loop i64, op i64, idx u64) -> u64` | Read extension field `idx` (0..3); 0 when unknown or out of range. |
 | `op_pending_count(loop i64) -> u64` | Pending operation count. |
 | `completion_count(loop i64) -> u64` | Queued completion record count (bounded by 4096). |
 | `completion_op(loop i64, idx u64) -> i64` | Completion record op id at `idx`, 0 out of range/invalid. |
@@ -86,6 +89,28 @@ owns each fd, registers it with the loop via `add_fd`, and closes it with
 | `shutdown_write(fd i64) -> bool` | Half-close the write side. |
 | `close(fd i64) -> unit` | Close the socket fd. |
 | `last_errno() -> i64` | Current thread errno value after a socket helper call. |
+
+## Module `anio.op_tcp` (source `src/anio_op_tcp.anl`)
+
+Operation-submitting IPv4 TCP stream helpers built on the `anio` op model,
+`add_fd`/`remove_fd`, `poll` readiness dispatch and `anio.tcp`. Each `submit_*`
+returns a stable positive op id (or `-1` on invalid loop/deadline/exhaustion) and
+completes through the loop completion queue with `result`/`error`; the fd is
+registered with the op id as its epoll token and unregistered on
+completion/cancel/expiry. Caller owns the fds. See [OP_TCP.md](OP_TCP.md).
+All functions have effects `io alloc`, except the pure kind accessors.
+
+| Function | Description |
+| --- | --- |
+| `submit_connect(loop i64, fd i64, ip string, port u32, token u64, deadline_ms i64) -> i64` | Start non-blocking connect; completion result 0/error 0 or result -1/error errno. |
+| `submit_accept(loop i64, listener_fd i64, token u64, deadline_ms i64) -> i64` | Accept one connection; completion result = accepted fd or -1 with errno. |
+| `submit_recv(loop i64, fd i64, max_len u64, token u64, deadline_ms i64) -> i64` | Single receive up to `min(max_len, 16 MiB)`; result = bytes received (0 EOF) or -1 with errno; bytes via `op_data`. |
+| `submit_send(loop i64, fd i64, data string, token u64, deadline_ms i64) -> i64` | Copy and send all bytes; result = bytes sent (partial progress keeps the op pending until complete, or bytes sent so far on error) and error 0/errno. |
+| `op_data(loop i64, op i64) -> string` | Copy of received bytes for a completed recv op; empty for unknown/cancelled/timed-out/error ops. |
+| `kind_connect() -> u32` | Kind `4097`. |
+| `kind_accept() -> u32` | Kind `4098`. |
+| `kind_recv() -> u32` | Kind `4099`. |
+| `kind_send() -> u32` | Kind `4100`. |
 
 ## Module `anio.udp` (source `src/anio_udp.anl`)
 
@@ -161,7 +186,9 @@ by `create()`); calling `read`/`write` on a blocking fd will block.
 `eventfd_drain`, `fd_close`, `fd_set_nonblock`, `errno`, plus constants
 `read_event`/`write_event`/`error_event`. TCP helpers also use
 `socket_stream`, `set_reuseaddr`, `bind_v4`, `listen`, `accept`,
-`local_port`, `connect_v4`, `socket_error`, `send`, `recv`, `shutdown`.
+`local_port`, `connect_v4`, `socket_error`, `send`, `recv`, `send_from`,
+`recv_into`, `shutdown`. `recv_into`/`send_from`/`accept`/`socket_error` are
+used by `anio`'s event-driven op dispatch for `anio.op_tcp`.
 UDP helpers use `socket_dgram`, `set_reuseaddr`, `bind_v4`, `local_port`,
 `connect_v4`, `send`, `recv`, `errno`, and `fd_close`. Pipe helpers use
 `pipe`, `pipe_write`, `read`, `write`, `errno`, `fd_close`,
@@ -171,8 +198,8 @@ the runtime.
 
 ## Planned Phase 1 surface
 
-- Higher-level TCP read/write/shutdown/close with cancellation and handles on top
-  of the raw `anio.tcp` helpers, integrated with operation ids and deadlines.
+- TCP shutdown/close and higher-level handles on top of the `anio.op_tcp`
+  helpers (connect/accept/recv/send with op ids and deadlines are implemented).
 - UDP unconnected `sendto`/`recvfrom` with source addresses (connected UDP is
   in `anio.udp`), Unix sockets, async filesystem operations, DNS.
 - Higher-level callback API once AnLang has first-class function values; the

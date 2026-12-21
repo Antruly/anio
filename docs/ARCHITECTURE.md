@@ -39,9 +39,10 @@ by AnLang's `bytes` builtin; all loop fields are little-endian `u64` slots in a
 
 Timer heap records are 32 bytes: `id`, `deadline_ns`, `repeat_ns`, reserved.
 The ready buffer holds up to 128 entries of 16 bytes: `token`, `events`.
-Op records are 64 bytes: `state`, `kind`, `token`, `op_id`, `result`, `error`,
-`deadline_ns`, reuse link, in a `bytes` table scanned only up to its high-water
-used count; terminal slots are recycled through a LIFO reuse list. The completion buffer is a fixed 4096 x 40-byte queue (`op_id`,
+Op records are 128 bytes: `state`, `kind`, `token`, `op_id`, `result`, `error`,
+`deadline_ns`, reuse link, `aux0..aux3` extension fields and two reserved
+words, in a `bytes` table scanned only up to its high-water used count;
+terminal slots are recycled through a LIFO reuse list. The completion buffer is a fixed 4096 x 40-byte queue (`op_id`,
 `token`, `kind`, `result`, `error`).
 
 ## Loop model
@@ -63,11 +64,16 @@ used count; terminal slots are recycled through a LIFO reuse list. The completio
   `error = err_timeout() = 110`. Op table slots are reused after completion,
   cancellation or free; completion records stay in the bounded FIFO queue until
   `clear_completions`. See [OP_MODEL.md](OP_MODEL.md).
+- `poll` also dispatches collected I/O ready entries to pending event-driven
+  action ops (`aux3 != 0`): the epoll token equals the op id, and the loop
+  performs connect/accept/recv/send actions for `anio.op_tcp`, removing the fd
+  registration and freeing owned buffers on terminal transitions. See
+  [OP_TCP.md](OP_TCP.md).
 
 ## Memory and hot path
 
 The loop preallocates heap slots (64 records, growing by 32), the 128-entry
-ready buffer, the 64-slot op table and the 4096-record completion queue. `poll`
+ready buffer, the 64-slot op table (128-byte records) and the 4096-record completion queue. `poll`
 does no heap allocation; it performs byte-buffer loads and stores plus one
 syscall. The op table grows only in `op_begin` when there is no reusable slot
 and free/terminal slots are reused so repeated operations stay bounded. A freed

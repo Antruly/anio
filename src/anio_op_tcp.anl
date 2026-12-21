@@ -1,0 +1,238 @@
+(anl 1
+  (module anio.op_tcp)
+
+  (import "anio.anl"
+    (only op_begin op_finish op_cancel op_set_aux op_aux
+          op_state op_kind
+          add_fd remove_fd
+          event_read event_write))
+  (import "anio_tcp.anl"
+    (only connect_start last_errno))
+  (import "std/errno.anl" (only einval))
+
+  ; Operation-submitting IPv4 TCP stream helpers built on the anio op model.
+  ; Each submit_* helper returns a stable pending operation id (or -1 when the
+  ; operation cannot be created). The loop registers the caller-owned fd with
+  ; add_fd using the operation id as the epoll token and attaches action
+  ; metadata through op_set_aux:
+  ;   aux0 = fd, aux1 = owned send/recv bytes buffer (or 0),
+  ;   aux2 = recv max_len / send offset, aux3 = action code:
+  ;     1 connect, 2 accept, 3 recv, 4 send.
+  ; anio.poll dispatches ready I/O events to these actions, completes the
+  ; operation through the loop completion queue, and removes the fd from epoll.
+  ; Cancellation or deadline expiry removes the fd and frees the buffer.
+
+  (fn kind_connect
+    (doc "operation kind value used by submit_connect (4097)")
+    (params) (ret u32) (effects)
+    (return (const u32 4097)))
+
+  (fn kind_accept
+    (doc "operation kind value used by submit_accept (4098)")
+    (params) (ret u32) (effects)
+    (return (const u32 4098)))
+
+  (fn kind_recv
+    (doc "operation kind value used by submit_recv (4099)")
+    (params) (ret u32) (effects)
+    (return (const u32 4099)))
+
+  (fn kind_send
+    (doc "operation kind value used by submit_send (4100)")
+    (params) (ret u32) (effects)
+    (return (const u32 4100)))
+
+  (fn max_recv_len
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 16777216)))
+
+  (fn act_connect
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 1)))
+
+  (fn act_accept
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 2)))
+
+  (fn act_recv
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 3)))
+
+  (fn act_send
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 4)))
+
+  (fn finish_or_fail
+    (private)
+    (params (loop i64) (op i64) (result i64) (err i64)) (ret i64) (effects io alloc)
+    (if (call op_finish loop op result err)
+      (do (return op))
+      (do
+        (let cancelled (call op_cancel loop op))
+        (return (const i64 -1)))))
+
+  (fn submit_connect
+    (doc "submit a non-blocking IPv4 connect op; completes with result 0 and error 0 on success or result -1 and errno on failure")
+    (params (loop i64) (fd i64) (ip string) (port u32) (token u64) (deadline_ms i64))
+    (ret i64) (effects io alloc)
+    (let op (call op_begin loop (call kind_connect) token deadline_ms))
+    (if (lt op (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (if (not (call connect_start fd ip port))
+      (do
+        (let e (call last_errno))
+        (return (call finish_or_fail loop op (const i64 -1) e)))
+      (do))
+    (if (not (call add_fd loop fd (call event_write) (cast wrap u64 op)))
+      (do
+        (let e2 (call last_errno))
+        (return (call finish_or_fail loop op (const i64 -1) e2)))
+      (do))
+    (if (not (call op_set_aux loop op (cast wrap u64 fd) (const u64 0)
+                              (const u64 0) (call act_connect)))
+      (do
+        (let rf (call remove_fd loop fd))
+        (return (call finish_or_fail loop op (const i64 -1) (call einval))))
+      (do))
+    (return op))
+
+  (fn submit_accept
+    (doc "submit a non-blocking accept op on listener_fd; completes with result = accepted fd and error 0, or result -1 and errno")
+    (params (loop i64) (listener_fd i64) (token u64) (deadline_ms i64))
+    (ret i64) (effects io alloc)
+    (let op (call op_begin loop (call kind_accept) token deadline_ms))
+    (if (lt op (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (if (not (call add_fd loop listener_fd (call event_read) (cast wrap u64 op)))
+      (do
+        (let e (call last_errno))
+        (return (call finish_or_fail loop op (const i64 -1) e)))
+      (do))
+    (if (not (call op_set_aux loop op (cast wrap u64 listener_fd) (const u64 0)
+                              (const u64 0) (call act_accept)))
+      (do
+        (let rf (call remove_fd loop listener_fd))
+        (return (call finish_or_fail loop op (const i64 -1) (call einval))))
+      (do))
+    (return op))
+
+  (fn submit_recv
+    (doc "submit a recv op up to min(max_len, 16 MiB) bytes; completes with result = byte count (0 at EOF), error 0, or result -1 and errno; fetch bytes with op_data")
+    (params (loop i64) (fd i64) (max_len u64) (token u64) (deadline_ms i64))
+    (ret i64) (effects io alloc)
+    (let n (select (gt max_len (call max_recv_len)) (call max_recv_len) max_len))
+    (if (eq n (const u64 0))
+      (do
+        (let op0 (call op_begin loop (call kind_recv) token deadline_ms))
+        (if (lt op0 (const i64 0))
+          (do (return (const i64 -1)))
+          (do))
+        (return (call finish_or_fail loop op0 (const i64 0) (const i64 0))))
+      (do))
+    (let h (bytes.new n))
+    (if (le h (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (if (not (bytes.set_len h n))
+      (do
+        (bytes.free h)
+        (return (const i64 -1)))
+      (do))
+    (let op (call op_begin loop (call kind_recv) token deadline_ms))
+    (if (lt op (const i64 0))
+      (do
+        (bytes.free h)
+        (return (const i64 -1)))
+      (do))
+    (if (not (call add_fd loop fd (call event_read) (cast wrap u64 op)))
+      (do
+        (let e (call last_errno))
+        (bytes.free h)
+        (return (call finish_or_fail loop op (const i64 -1) e)))
+      (do))
+    (if (not (call op_set_aux loop op (cast wrap u64 fd) (cast wrap u64 h)
+                              n (call act_recv)))
+      (do
+        (let rf (call remove_fd loop fd))
+        (bytes.free h)
+        (return (call finish_or_fail loop op (const i64 -1) (call einval))))
+      (do))
+    (return op))
+
+  (fn submit_send
+    (doc "submit a send op for data; completes with result = bytes sent and error 0, or result = partial bytes sent and errno; partial writes keep the op pending until all bytes are sent")
+    (params (loop i64) (fd i64) (data string) (token u64) (deadline_ms i64))
+    (ret i64) (effects io alloc)
+    (let n (str.len data))
+    (if (eq n (const u64 0))
+      (do
+        (let op0 (call op_begin loop (call kind_send) token deadline_ms))
+        (if (lt op0 (const i64 0))
+          (do (return (const i64 -1)))
+          (do))
+        (return (call finish_or_fail loop op0 (const i64 0) (const i64 0))))
+      (do))
+    (let h (bytes.new n))
+    (if (le h (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (if (not (bytes.set_len h n))
+      (do
+        (bytes.free h)
+        (return (const i64 -1)))
+      (do))
+    (if (not (bytes.copy_from_str h (const u64 0) data (const u64 0) n))
+      (do
+        (bytes.free h)
+        (return (const i64 -1)))
+      (do))
+    (let op (call op_begin loop (call kind_send) token deadline_ms))
+    (if (lt op (const i64 0))
+      (do
+        (bytes.free h)
+        (return (const i64 -1)))
+      (do))
+    (if (not (call add_fd loop fd (call event_write) (cast wrap u64 op)))
+      (do
+        (let e2 (call last_errno))
+        (bytes.free h)
+        (return (call finish_or_fail loop op (const i64 -1) e2)))
+      (do))
+    (if (not (call op_set_aux loop op (cast wrap u64 fd) (cast wrap u64 h)
+                              (const u64 0) (call act_send)))
+      (do
+        (let rf (call remove_fd loop fd))
+        (bytes.free h)
+        (return (call finish_or_fail loop op (const i64 -1) (call einval))))
+      (do))
+    (return op))
+
+  (fn op_data
+    (doc "return a copy of the received bytes of a completed recv operation; empty when none, pending, cancelled, timed out or unknown")
+    (params (loop i64) (op i64)) (ret string) (effects io alloc)
+    (if (ne (call op_state loop op) (const u32 2))
+      (do (return ""))
+      (do))
+    (if (ne (call op_kind loop op) (call kind_recv))
+      (do (return ""))
+      (do))
+    (let hu (call op_aux loop op (const u64 1)))
+    (if (eq hu (const u64 0))
+      (do (return ""))
+      (do))
+    (let h (cast wrap i64 hu))
+    (if (le h (const i64 0))
+      (do (return ""))
+      (do))
+    (let n (bytes.len h))
+    (if (eq n (const u64 0))
+      (do (return ""))
+      (do))
+    (return (bytes.slice_to_string h (const u64 0) n))))

@@ -22,6 +22,12 @@ Entries are generated from conventional commit subjects.
   per-op deadlines expired by `poll` with `err_timeout()` (110), bounded
   4096-record completion queue with cleared-count/index accessors, and
   `make op-test` covering interpreter/native parity and memory-bounded cycles.
+- TCP operations on the op model in `src/anio_op_tcp.anl` (module
+  `anio.op_tcp`): `submit_connect`/`submit_accept`/`submit_recv`/`submit_send`
+  returning stable op ids and completing through the loop completion queue,
+  `op_data`, kind constants, generic op aux fields (`op_set_aux`/`op_aux`),
+  `poll` readiness dispatch to pending action ops, deterministic cancel/
+  deadline cleanup, and `make op-tcp-test` interpreter/native smoke coverage.
 - Phase 0 foundation: MIT licence, C ABI (`include/anio/anio.h`), C++20 backend
   interface (`src/backend.hpp`), loop lifecycle, backend selection and smoke test.
 - Cross-platform CI (Linux/macOS/Windows), PR title and author-readiness gates,
