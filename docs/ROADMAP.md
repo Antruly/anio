@@ -159,3 +159,4 @@ See [STDLIB_CONTRACT.md](STDLIB_CONTRACT.md) for the agreed boundary: anio owns 
    backend is absent, so `make test` remains green everywhere.
 5. Before vendoring, publish `docs/STABLE_API.md` listing the public functions,
    types, error codes and semantics `std.anio` depends on, plus versioning rules.
+   (Done: [STABLE_API.md](STABLE_API.md).)

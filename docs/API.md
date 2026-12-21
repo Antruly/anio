@@ -1,5 +1,7 @@
 # API overview
 
+Normative stable surface and versioning rules: [STABLE_API.md](STABLE_API.md).
+
 Authoritative AnLang module: `src/anio.anl` (module `anio`). It imports the
 syscall wrappers from `std.os` (AnLangCode). API is polling/event-iteration
 based until AnLang gains first-class closures.
