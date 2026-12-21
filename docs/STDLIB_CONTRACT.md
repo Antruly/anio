@@ -10,8 +10,11 @@ completion queue, deterministic cancellation, per-operation deadlines with
 [OP_MODEL.md](OP_MODEL.md) for states, transitions, bounds, error codes and
 memory strategy. Async DNS (wire codec, resolver config, TTL cache and
 connected-UDP op-deadline queries) is implemented in `src/anio_dns.anl`
-(`anio.dns`). Coroutine integration, callback layers and non-epoll backends
-remain follow-up work.
+(`anio.dns`). Loop state, ready/op/completion and IOCP tables are allocated
+from a per-loop `std.mem` arena, and loop handles are generation-tagged so
+`loop_free` releases the arena and timer/receive buffers with no tombstone
+leak while stale/forged handles are rejected (`make mem-test`). Coroutine
+integration, callback layers and non-epoll backends remain follow-up work.
 
 ## 1. Position
 
@@ -56,7 +59,10 @@ Required semantics for the op model:
 - Bounded events per poll (the current 64-event runtime cap is acceptable).
 - Multiple loops and threads (`std.thread`): clear ownership rules and
   thread-safe cross-thread wakeup/post; invalid/double-completed handles are
-  rejected.
+  rejected. Loop handles are opaque generation-tagged `i64`s; freed/stale
+  handles are rejected on every API call, and `loop_free` releases all
+  loop-owned memory (arena-backed state/tables, timer heap, receive buffer and
+  action-op buffers) without retaining tombstones.
 - Testable time: at minimum an injectable clock or deterministic timer advance
   hook for tests.
 
@@ -69,7 +75,9 @@ Required semantics for the op model:
 - anio stays an independent repository with its own CI, benchmarks, tests and
   review gates. It is vendored into the standard library as a pinned copy:
   - `anlang/lib/vendor/anio/` — pinned commit copy, each file header carries
-    `; vendored from Antruly/anio @ <sha>`;
+    `; vendored from Antruly/anio @ <sha>`; `anio` imports `std.mem` in
+    addition to `std.os`/`std.errno`/`std.time`, preserving the acyclic
+    `std.os`/`std.mem` ← `anio` ← `std.anio` direction;
   - `anlang/scripts/vendor_anio.sh` — idempotent sync script;
   - `anlang/lib/std/anio.anl` — thin adapter (`import "../vendor/anio/..."` plus
     forwarding; may be generated like `std.http1`/`std.http2` adapters).

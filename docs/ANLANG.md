@@ -42,7 +42,7 @@ Module `anio` (source `src/anio.anl`):
 | Function | Meaning |
 | --- | --- |
 | `loop_new() -> i64` | Create a loop (epoll + wakeup eventfd on Linux; IOCP completion port on Windows; heap/op/ready buffers). Returns 0 on failure. |
-| `loop_free(loop i64) -> unit` | Close backend handles and release loop-owned buffers. |
+| `loop_free(loop i64) -> unit` | Close backend handles and release loop-owned buffers and the loop arena. |
 | `loop_wake(loop i64) -> unit` | Wake a blocked `poll` without stopping (eventfd / `PostQueuedCompletionStatus` key 0). |
 | `loop_stop(loop i64) -> unit` | Mark stopped and wake a blocked `poll` via `loop_wake`. |
 | `loop_stopped(loop i64) -> bool` | Query stop flag. |
@@ -104,12 +104,16 @@ over a loop-owned connected UDP socket using op kind `4101`, action `aux3 = 5`,
 per-op deadlines and deterministic cancellation. See [API.md](API.md) and
 [STABLE_API.md](STABLE_API.md).
 
-Timers are stored in a binary min-heap in an AnLang `bytes` buffer; the loop
-state, ready-event buffer, 128-byte op-record table (starting at 64 slots,
-growing in 64-slot steps up to 16384 slots with free/terminal slot reuse) and
-fixed 4096-record completion queue are also AnLang `bytes` buffers. One `poll`
-call fires at most 64 due timers, expires at most 64 due operations in
-deterministic order, and copies at most 64 I/O events (excluding the wakeup
+Timers are stored in a binary min-heap in a growable AnLang `bytes` buffer
+whose capacity is reused across start/stop/fire cycles. Loop state, the
+ready-event buffer, the 128-byte op-record table (starting at 64 slots,
+doubling up to 16384 slots with free/terminal slot reuse), the fixed
+4096-record completion queue and the IOCP tables live in a per-loop
+`std.mem` arena; `loop_free` releases the arena plus the timer/receive
+buffers. Loop handles are generation-tagged with a stored self handle and
+magic, so freed/stale/forged handles are rejected without retaining tombstones.
+One `poll` call fires at most 64 due timers, expires at most 64 due operations
+in deterministic order, and copies at most 64 I/O events (excluding the wakeup
 event), so a single `poll` never needs to allocate.
 
 ## Verification path
@@ -122,10 +126,10 @@ event), so a single `poll` never needs to allocate.
    `anio.pipe` handles, the operation-submitting TCP path in `anio.op_tcp`, and
    DNS wire/cache/resolver plus async UDP query paths in `anio.dns`
    (`make test`, `make tcp-test`, `make op-test`, `make op-tcp-test`,
-   `make pipe-test`, `make dns-test`). The IOCP slice is covered by
-   `make iocp-test` on Linux (epoll compatibility + helper fallbacks) and by
-   `tests/anio_iocp_smoke.py --vm` on the Windows 10 guest; see
-   [IOCP.md](IOCP.md).
+   `make pipe-test`, `make dns-test`, `make mem-test`). The IOCP slice is
+   covered by `make iocp-test` on Linux (epoll compatibility + helper
+   fallbacks) and by `tests/anio_iocp_smoke.py --vm` on the Windows 10 guest;
+   see [IOCP.md](IOCP.md).
 2. Standard library integration: provider/conformance tests replacing the
    current `std.async` runtime path; keep the existing fallback semantics green.
 3. Ports: add `std.os` wrappers for io_uring, kqueue and IOCP and implement the

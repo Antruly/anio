@@ -15,37 +15,58 @@ syscall-thin `std.os` wrappers in AnLangCode:
   backends land; loop, timer and handle logic always stays in `.anl`.
 
 The engine owns no C heap object for its state except the byte buffers managed
-by AnLang's `bytes` builtin; all loop fields are little-endian `u64` slots in a
-256-byte state buffer:
+by AnLang's `bytes` builtin and one `std.mem` arena per loop. The 256-byte state
+block is the first `std.mem.arena_alloc` region in that arena and contains
+little-endian `u64` fields (the source accesses them at absolute arena offsets
+`32 + field`; fields are listed at their logical offsets):
 
 | Offset | Field |
 | --- | --- |
 | 0 | backend handle (epoll fd, or IOCP port handle) |
 | 8 | wakeup eventfd (epoll) or 0 (IOCP) |
-| 16 | heap bytes handle |
+| 16 | timer heap `bytes` handle |
 | 24 | heap count |
 | 32 | next timer id |
 | 40 | stopped flag |
 | 48 | ready count |
 | 56 | timer-ready count |
-| 64 | ready buffer handle |
-| 72 | heap capacity (records) |
-| 80 | op table handle |
-| 88 | op table slot capacity (64 initial, grows by 64 up to 16384) |
+| 64 | ready table arena offset |
+| 72 | heap capacity (records, doubles in place up to 524288) |
+| 80 | op table arena offset |
+| 88 | op table slot capacity (64 initial, doubles up to 16384) |
 | 96 | next op sequence number |
 | 104 | pending op count |
-| 112 | completion buffer handle |
+| 112 | completion table arena offset |
 | 120 | completion count |
-| 128 | 32-bit loop tag (mixed state-handle fingerprint) |
+| 128 | 32-bit loop tag (mixed tagged-handle fingerprint) |
 | 136 | op table high-water used slot count |
 | 144 | completed/cancelled slot reuse-list head (slot + 1 encoded) |
-| 152 | backend tag (`1` epoll, `2` IOCP; `0`/tombstone invalid) |
-| 160 | IOCP registration table handle (64 x 32-byte records) |
-| 168 | IOCP pending-submission table handle (64 x 96-byte records) |
-| 176 | IOCP receive-data bytes buffer handle |
+| 152 | backend tag (`1` epoll, `2` IOCP; `0` invalid) |
+| 160 | IOCP registration table arena offset (64 x 32-byte records) |
+| 168 | IOCP pending-submission table arena offset (64 x 96-byte records) |
+| 176 | IOCP receive-data `bytes` handle |
 | 184 | IOCP pending delivery order counter |
-| 192 | IOCP ready-entry metadata buffer handle (128 x 40-byte records) |
-| 200..248 | reserved (zero) |
+| 192 | IOCP ready-entry metadata arena offset (128 x 40-byte records) |
+| 200 | full tagged loop handle (self handle) |
+| 208 | loop magic (`4705779265580257104`) |
+| 216..248 | reserved (zero) |
+
+The ready, op, completion and IOCP registration/pending/metadata tables are
+allocated from the loop's `std.mem` arena, so `loop_free` releases the state
+block and all of those tables together with one `arena_free`. The timer heap is
+a separate growable `bytes` buffer whose capacity is reused across timer
+cycles (doubling via `bytes.reserve`/`bytes.set_len`); the IOCP receive-data
+buffer is also a separate `bytes` handle.
+
+A public loop handle is a generation-tagged `bytes` handle of the loop arena:
+bits `0..3` and `48..62` carry a nonzero 19-bit generation, bits `4..47` carry
+the 16-byte-aligned arena handle, and bit `63` is zero. The full tagged handle
+is stored in state field 200; `valid_loop` checks `bytes.is_live` on the
+decoded arena handle and compares the stored self handle and magic before any
+field access. Freed or stale handles therefore fail validation without
+retaining a tombstone state header, and a reused arena address receives a new
+generation. `loop_new` rejects arena handles that are not 16-byte aligned or
+do not fit in 48 bits (satisfied by the supported 64-bit targets).
 
 Timer heap records are 32 bytes: `id`, `deadline_ns`, `repeat_ns`, reserved.
 The ready buffer holds up to 128 entries of 16 bytes: `token`, `events`.
@@ -100,18 +121,32 @@ are recycled through a LIFO reuse list. The completion buffer is a fixed
 
 ## Memory and hot path
 
-The loop preallocates heap slots (64 records, growing by 32), the 128-entry
-ready buffer and its IOCP metadata side buffer, the 64-slot op table
-(128-byte records) and the 4096-record completion queue; IOCP loops also
-preallocate 64 registration slots, 64 pending-submission slots and a 4 KiB
-receive-data buffer. Epoll `poll` does no heap allocation; it performs
-byte-buffer loads and stores plus one syscall. IOCP `poll` performs no heap
-allocation except growing the receive-data `bytes` buffer when a completed recv
-payload is appended. The op table grows only in `op_begin` when there is no
-reusable slot and free/terminal slots are reused so repeated operations stay
-bounded. A freed loop marks its state header as a tombstone so stale handles
-are rejected without a use-after-free (the 256-byte header stays allocated;
-noted in `src/anio.anl`).
+`loop_new` allocates one `std.mem` arena (initial capacity 262144 bytes,
+growing on demand up to the `std.mem` 16 MiB payload cap) holding the state
+block, the 128-entry ready buffer and its IOCP metadata table, the 64-slot op
+table (128-byte records, doubling up to 16384 slots), the 4096-record
+completion queue and, for IOCP, the 64 registration, 64 pending-submission and
+metadata tables. The timer heap starts at 64 records in its own `bytes` buffer
+and doubles capacity in place on growth; growth allocates no separate loop
+state. IOCP loops also allocate a 4 KiB receive-data buffer and the shared
+completion port.
+
+Epoll `poll` does no heap allocation; it performs byte-buffer loads/stores
+plus one syscall. IOCP `poll` performs no allocation except growing the
+receive-data `bytes` buffer when a completed recv payload is appended. The
+op table grows only in `op_begin` after validation when there is no reusable
+slot, and free/terminal slots are reused so repeated operations stay bounded.
+Timer heap capacity is reused across start/stop/fire cycles and stopped timers
+compact the heap. After `valid_loop` succeeds, internal table loads/stores use
+the unchecked `bytes.*_unchecked` primitives on bounds-checked indices; all
+external entry points validate handles, counts and indexes first.
+
+`loop_free` scans the op table for owned action-op buffers, closes loop-owned
+backend handles (and cancels/drains pending IOCP requests best-effort), frees
+the timer heap and receive-data buffer, and calls `arena_free` on the loop
+arena, releasing the state block and all arena-backed tables. No per-loop
+tombstone header remains allocated; stale handles are rejected through the
+tagged handle self-check and `bytes.is_live`.
 
 ## Platform notes
 

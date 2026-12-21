@@ -1,7 +1,8 @@
 # Operation model: ids, completions, cancellation and deadlines
 
-Status: implemented in `src/anio.anl` (module `anio`), pure AnLang with
-`bytes`-backed tables. Normative requirements come from
+Status: implemented in `src/anio.anl` (module `anio`), pure AnLang with a
+per-loop `std.mem` arena for the state and table storage and a reusable
+`bytes` timer heap. Normative requirements come from
 [STDLIB_CONTRACT.md](STDLIB_CONTRACT.md) §2 and RFC Antruly/anio#6.
 
 This document describes the low-level polling/op model exported by the loop:
@@ -100,13 +101,14 @@ finished work).
   increments `seq` by one. Ids are strictly increasing and are never reused for
   the lifetime of the loop, including after finish/cancel and slot recycling.
   After `2^31 - 1` operations `op_begin` returns `-1` instead of wrapping.
-- **Loop tag**: the tag is a 32-bit mixed fingerprint of the loop's retained
-  state-header handle (`bytes` handle). Freed loop headers remain allocated as
-  tombstones and are never reused, so distinct loops receive distinct handles;
-  a collision of the 32-bit fingerprint is theoretically possible but not
-  observable in normal use. A cross-loop id is rejected before scanning the
-  target loop's table because its low 32 bits do not match the target loop's
-  tag, and a matching record must also carry the exact id.
+- **Loop tag**: the tag is a 32-bit mixed fingerprint of the full tagged loop
+  handle (arena handle plus generation). Distinct live loops receive distinct
+  handles; a reused arena address gets a new generation, and freed loops are
+  not retained as tombstones. A collision of the 32-bit fingerprint is
+  theoretically possible but not observable in normal use. A cross-loop id is
+  rejected before scanning the target loop's table because its low 32 bits do
+  not match the target loop's tag, and a matching record must also carry the
+  exact id.
 - **No process-wide counter**: pure AnLang has no hidden global mutable state
   (see AnLangCode `STDLIB_DESIGN.md`), so the counter is per loop. Ids are
   monotonic within each loop and isolated between loops via the loop tag rather
@@ -202,43 +204,60 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
 
 ## 7. Loop lifecycle and memory strategy
 
-- **Loop header**: the retained state header is a 256-byte `bytes` buffer:
-  offsets `0..72` keep the backend handle/wakeup and timer/ready fields; `80`
-  op-table handle, `88` op-slot capacity, `96` next op sequence, `104` pending
-  count, `112` completion-buffer handle, `120` completion count, `128` loop
-  tag, `136` op-slot high-water count (`op_used`), `144` reuse-list head
-  (slot + 1 encoded, `0` empty), `152` backend tag (`1` epoll, `2` IOCP),
-  `160` IOCP registration-table handle, `168` IOCP pending-submission table
-  handle, `176` IOCP receive-data buffer handle, `184` IOCP delivery-order
-  counter, `192` IOCP ready-metadata buffer handle, `200..248` reserved.
-  Ready entries remain 16 bytes (token, events); IOCP completion metadata
-  (result, error, op_id, data_off, data_len) lives in a parallel 40-byte
-  record per entry in the ready-metadata buffer.
-- **Op table**: one `bytes` buffer of 128-byte records:
+- **Loop state and arena**: `loop_new` allocates one `std.mem` arena (initial
+  payload 262144 bytes, growing up to the `std.mem` 16 MiB cap) containing the
+  256-byte state block at arena offset 32, followed by the ready table, op
+  table, completion queue and IOCP registration/pending/metadata tables. The
+  state block fields are: `0` backend handle, `8` wakeup handle, `16` timer
+  heap `bytes` handle, `24` heap count, `32` next timer id, `40` stopped, `48`
+  ready count, `56` timer-ready count, `64` ready arena offset, `72` heap
+  capacity, `80` op-table arena offset, `88` op-slot capacity, `96` next op
+  sequence, `104` pending count, `112` completion arena offset, `120`
+  completion count, `128` loop tag, `136` op-slot high-water count, `144`
+  reuse-list head (slot + 1 encoded, `0` empty), `152` backend tag (`1` epoll,
+  `2` IOCP), `160` IOCP registration-table arena offset, `168` IOCP
+  pending-submission table arena offset, `176` IOCP receive-data `bytes`
+  handle, `184` IOCP delivery-order counter, `192` IOCP ready-metadata arena
+  offset, `200` full tagged loop handle, `208` loop magic, `216..248`
+  reserved. Ready entries remain 16 bytes (token, events); IOCP completion
+  metadata (result, error, op_id, data_off, data_len) lives in a parallel
+  40-byte record per entry in the ready-metadata region.
+- **Loop handle**: a positive generation-tagged arena `bytes` handle. Bits
+  `0..3` and `48..62` hold a nonzero 19-bit generation, bits `4..47` hold the
+  16-byte-aligned arena handle, and bit `63` is zero. `valid_loop` decodes the
+  arena handle, checks `bytes.is_live`, and compares the stored self handle
+  and magic before any dereference, so freed/stale/forged handles are rejected
+  without a tombstone allocation.
+- **Timer heap**: a growable `bytes` buffer of 32-byte records (`id`,
+  `deadline_ns`, `repeat_ns`, reserved) starting at 64 records. Growth doubles
+  capacity in place via `bytes.reserve` + `bytes.set_len` (up to 524288
+  records) and `timer_stop` compacts the heap, so capacity is reused across
+  cycles.
+- **Op table**: one arena region of 128-byte records:
   `0 state`, `8 kind`, `16 token`, `24 op_id`, `32 result`, `40 error`,
   `48 deadline_ns`, `56 reuse link`, `64 aux0`, `72 aux1`, `80 aux2`,
-  `88 aux3`, `96..127` reserved. It starts at 64 slots (8192 bytes),
-  allocated in `loop_new`, and grows by 64 slots (8192 bytes via
-  `bytes.reserve` + `bytes.set_len`) up to 16384 slots only when the reuse list
-  is empty and the high-water count reached capacity. A completed or cancelled
-  slot is pushed onto a LIFO reuse list (stored in recorded offset 56 and loop
-  offset 144); `op_begin` pops it in O(1). When the list is empty it takes the
-  next unused slot below `op_used`/capacity, growing only if needed. Lookup and
-  deadline scans are bounded by `op_used`, the high-water number of slots ever
-  touched, not the full capacity; after reuse the table stays at the peak
-  concurrency size instead of growing with operation count. Action-op buffers
-  retained for a completed recv are freed when the slot is reused.
-- **Completion buffer**: one fixed 163840-byte `bytes` buffer (4096 x 40 bytes)
+  `88 aux3`, `96..127` reserved. It starts at 64 slots (8192 bytes) and
+  doubles capacity up to 16384 slots (allocating a new arena region and
+  copying the used records) only when the reuse list is empty and the
+  high-water count reached capacity. A completed or cancelled slot is pushed
+  onto a LIFO reuse list (stored in record offset 56 and loop field 144);
+  `op_begin` pops it in O(1). When the list is empty it takes the next unused
+  slot below `op_used`/capacity, growing only if needed. Lookup and deadline
+  scans are bounded by `op_used`, the high-water number of slots ever touched,
+  not the full capacity; after reuse the table stays at the peak-concurrency
+  size instead of growing with operation count. Action-op buffers retained for
+  a completed recv are freed when the slot is reused.
+- **Completion buffer**: a fixed 163840-byte arena region (4096 x 40 bytes)
   allocated in `loop_new`.
-- **`loop_free`**: writes the tombstone into all header fields (backend/wakeup
-  handles `UINT64_MAX` or `0`, handles/counts `0`, backend tag `0`, stopped
-  `1`), cancels/drains pending IOCP requests best-effort and closes loop-owned
-  backend handles, frees the timer heap, ready buffer, op table, completion
-  buffer and any IOCP buffers. The 256-byte header remains allocated so stale
-  handles are rejected without use-after-free. Owned action-op `aux1`
-  buffers are freed while scanning the op table before it is freed, and any
-  still-registered DNS query action (`aux3 = 5`) has its loop-owned socket
-  closed during the same scan.
+- **`loop_free`**: cancels/drains pending IOCP requests best-effort and closes
+  loop-owned backend handles, frees owned action-op `aux1` buffers while
+  scanning the op table (closing any still-registered DNS query action
+  `aux3 = 5` loop-owned socket during the same scan), frees the timer heap
+  `bytes` buffer and IOCP receive-data buffer, and calls `std.mem.arena_free`
+  on the loop arena so the state block and all arena-backed tables are
+  released together. No state header is retained; stale handles are rejected
+  by generation/self-handle validation and `bytes.is_live`. Repeated
+  `loop_free` is a no-op.
 - **Hot path**: epoll `poll` performs no heap allocation; deadline checks scan
   at most `op_used` records twice (wait computation + expiry selection) and
   completion appends write into the preallocated buffer. IOCP `poll` uses
@@ -250,11 +269,14 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
   occurs, and an action op is skipped (left pending) when the completion queue
   is full.
 - **Memory boundedness**: a loop that repeatedly begins/finishes/cancels
-  operations reuses slots and keeps its buffers at the peak-concurrency size;
-  clearing completions resets the queue count without allocation. The test
-  suite exercises 1000 begin/cancel/finish cycles, clears completions, checks
-  pending/count are zero, and runs the native binary under AddressSanitizer
-  when available.
+  operations reuses slots and keeps its tables at the peak-concurrency size;
+  clearing completions resets the queue count without allocation. Repeated
+  loop create/free cycles release their arena and timer heap on every
+  `loop_free` with no tombstone retention. `tests/anio_op_smoke.py` exercises
+  1000 begin/cancel/finish cycles under AddressSanitizer when available;
+  `tests/anio_mem_smoke.py` (`make mem-test`) covers repeated loop/op/timer
+  cycles, forged/stale handle rejection, slot/heap reuse and a native
+  AddressSanitizer/LeakSanitizer pass.
 
 ## 8. Non-goals
 
@@ -291,11 +313,13 @@ errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
 
 ## 9. Verification
 
-`tests/anio_op_smoke.py` generates and runs an AnLang program in interpreter
-and native modes (plus an AddressSanitizer pass when `libasan` is present):
+`tests/anio_op_smoke.py` and `tests/anio_mem_smoke.py` generate and run AnLang
+programs in interpreter and native modes (plus AddressSanitizer passes when
+`libasan` is present):
 
 ```sh
 ANLANG_ROOT=/home/zwy/AnLangCode make op-test
+ANLANG_ROOT=/home/zwy/AnLangCode make mem-test
 ```
 
 Coverage: begin/finish/result/error/token/kind and token 0; cancel pending

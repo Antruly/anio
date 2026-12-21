@@ -45,8 +45,8 @@ boundary is required for AnLang callers. See
 
 Module ids:
 
-- `anio` — source `src/anio.anl`; imports `std/os.anl`, `std/errno.anl` and
-  `std/time.anl`.
+- `anio` — source `src/anio.anl`; imports `std/os.anl`, `std/errno.anl`,
+  `std/time.anl` and `std/mem.anl`.
 - `anio.tcp` — source `src/anio_tcp.anl`; imports `std/os.anl` and
   `std/errno.anl`.
 - `anio.op_tcp` — source `src/anio_op_tcp.anl`; imports `anio.anl`,
@@ -57,9 +57,10 @@ Module ids:
 Handle and value conventions:
 
 - **Loop handle**: `i64` returned by `loop_new()`. `0` (and any `<= 0`) is
-  invalid. The handle is an AnLang `bytes` handle pointing at an internal
-  256-byte state header; callers treat it as opaque. The field layout in
-  `src/anio.anl` and [ARCHITECTURE.md](ARCHITECTURE.md) is informational and
+  invalid. The handle is an opaque generation-tagged handle into the loop's
+  internal `std.mem` arena; callers treat it as opaque. Stale handles from
+  freed loops are rejected on every API call. The handle encoding, state-block
+  field layout and [ARCHITECTURE.md](ARCHITECTURE.md) are informational and
   not part of this contract. `loop_backend(loop)` returns `1` for epoll
   (Linux), `2` for IOCP (Windows) and `0` for invalid/freed loops.
 - **Timer id**: positive `i64`, allocated per loop starting at 1; `0` means
@@ -129,8 +130,8 @@ they drive the loop, in which case `(effects io alloc)`. `resolver_load`,
 
 | Signature | Effects | Semantics and failure rules | Stability |
 | --- | --- | --- | --- |
-| `loop_new() -> i64` | `io alloc` | Create a loop (epoll fd + wakeup eventfd + timer heap/op/ready buffers on Linux; IOCP completion port with registration/pending/receive buffers on Windows). Selects epoll first and IOCP only when `epoll_create` reports `ENOSYS`. Returns loop handle, or `0` on failure after closing partial resources. | stable |
-| `loop_free(loop i64) -> unit` | `io alloc` | Cancel/drain pending IOCP requests where applicable, close backend resources, free heap/ready/op-table/completion (and IOCP) buffers, and write a tombstone into the 256-byte state header (header stays allocated). No-op on `0`, negative or already-freed loops. | stable |
+| `loop_new() -> i64` | `io alloc` | Create a loop (epoll fd + wakeup eventfd + timer heap/op/ready tables on Linux; IOCP completion port with registration/pending/receive buffers on Windows). Loop state and fixed tables live in a per-loop `std.mem` arena. Selects epoll first and IOCP only when `epoll_create` reports `ENOSYS`. Returns a positive generation-tagged loop handle, or `0` on failure after releasing partial resources. | stable |
+| `loop_free(loop i64) -> unit` | `io alloc` | Cancel/drain pending IOCP requests where applicable, close backend resources, free owned action-op buffers, timer heap and IOCP receive-data buffer, and free the loop `std.mem` arena containing the state block and ready/op/completion/IOCP tables (no tombstone header is retained). No-op on `0`, negative, stale or already-freed loops. | stable |
 | `loop_wake(loop i64) -> unit` | `io alloc` | Wake a blocked `poll` without stopping: eventfd signal +1 on epoll; `PostQueuedCompletionStatus(port, 0, 0, NULL)` key 0 on IOCP. No-op on invalid/freed loops. | stable (additive) |
 | `loop_stop(loop i64) -> unit` | `io alloc` | Set the stop flag and call `loop_wake` so a blocked `poll` returns promptly. No-op on invalid/freed loops. | stable |
 | `loop_stopped(loop i64) -> bool` | `io alloc` | True when the stop flag is set; `false` for invalid/freed loops. | stable |
@@ -270,7 +271,7 @@ and limits.
   return `false` on failure. `recv` returns an empty string on EOF, `EAGAIN`
   or error.
 - **Validation failures in the loop module do not report errno.** Invalid,
-  negative or tombstoned loop handles, zero token, zero mask, negative fd and
+  negative, stale or freed loop handles, zero token, zero mask, negative fd and
   unknown timer ids are rejected with the sentinel above without a new syscall.
   `add_fd`/`remove_fd` and `poll` pass through the underlying epoll error state;
   callers that need the errno value must query it immediately.
@@ -366,7 +367,7 @@ and limits.
 - **Operation ids and cross-loop rejection.** Ids are
   `(seq << 32) | loop_tag`: a per-loop 31-bit sequence starting at `1` (never
   reused; exhaustion returns `-1`) and a nonzero 32-bit fingerprint of the
-  retained loop header handle. Ids are strictly monotonic within a loop; a
+  full tagged loop handle. Ids are strictly monotonic within a loop; a
   32-bit tag collision between distinct loops is theoretically possible but
   negligible. Passing an id from one loop to another (including a freed loop)
   is rejected without touching memory.
@@ -431,15 +432,17 @@ and limits.
   deferred in pending state-3 records (preserving harvest order) and `poll`
   uses a zero wait until delivered; callers must clear completions. A 0-byte
   recv completion reports EOF with `event_read`, result 0.
-- **Freed/tombstoned loops.** `loop_free` replaces the header's fd/handle
-  fields with tombstones (backend and wakeup handles = `UINT64_MAX` or `0`,
-  heap/ready/op/completion/IOCP handles = `0`, backend tag = `0`, stopped = `1`,
-  counts = `0`) before closing and freeing resources, while keeping the
-  256-byte header allocated. Every subsequent
-  operation on that handle is rejected with its failure sentinel (`0`, `-1`,
-  `false`, empty ready entry, or no-op for `loop_free`/`loop_stop`); no
-  use-after-free occurs. The same rules apply to handle `0` and negative
-  values.
+- **Freed/stale loops.** `loop_free` closes loop-owned resources and frees the
+  loop arena (state block plus ready/op/completion/IOCP tables), the timer heap
+  and the IOCP receive-data buffer; no tombstone header is retained. A loop
+  handle carries a generation and stores its full tagged value in the state
+  block; validation checks `bytes.is_live` on the decoded arena handle and
+  compares the stored self handle and magic before any field access. Every
+  subsequent operation on a freed/stale handle is rejected with its failure
+  sentinel (`0`, `-1`, `false`, empty ready entry, or no-op for
+  `loop_free`/`loop_stop`); no use-after-free occurs, and a new loop reusing
+  the same arena address receives a new generation. The same rules apply to
+  handle `0`, negative values and forged/non-loop handles.
 
 ## 6. Versioning and compatibility rules
 
@@ -471,8 +474,8 @@ and limits.
 - **No C ABI obligation for AnLang callers.** anio is consumed as `.anl`
   modules; the module ids, function signatures, effect sets and return
   conventions above are the compatibility contract. Internal helpers, private
-  functions, `std.os` call details and the 256-byte loop header layout are
-  implementation details and may change in any release.
+  functions, `std.os` call details, the loop handle encoding and the arena
+  state-block layout are implementation details and may change in any release.
 
 ## 7. What `std.anio` may rely on
 
@@ -494,7 +497,7 @@ Guarantees the thin adapter may depend on:
   cancellation/deadline cleanup of epoll registration and owned buffers, and
   `poll` dispatching ready events to pending action ops without changing the
   ready-event count.
-- Stable loop-handle validity rules (`0` and tombstones rejected), positive
+- Stable loop-handle validity rules (`0`, stale, freed and forged handles rejected), positive
   non-zero timer ids, reserved token `0` filtering, and event-mask bit values
   `1/2/4/8` via the constant accessors.
 - The operation model: `op_begin`/`op_finish`/`op_cancel`/`op_state` and
@@ -517,10 +520,12 @@ Guarantees the thin adapter may depend on:
 - `loop_wake` and `loop_stop` wake a blocked `poll` (eventfd on epoll,
   `PostQueuedCompletionStatus` key 0 on IOCP) and cause `poll` to return
   promptly; `loop_backend` reports `1`/`2`.
-- No hidden fd leaks in the loop: `loop_new` closes partial fds/buffers on
-  failure; `loop_free` closes loop-owned epoll/wakeup fds (or IOCP port),
-  cancels/drains pending IOCP requests best-effort, and frees heap, ready,
-  op-table, completion and IOCP buffers; `listen_v4` closes its fd on failure;
+- No hidden fd or per-loop memory leaks in the loop: `loop_new` releases
+  partial fds/buffers on failure; `loop_free` closes loop-owned
+  epoll/wakeup fds (or IOCP port), cancels/drains pending IOCP requests
+  best-effort, frees owned action-op buffers, the timer heap, the IOCP
+  receive-data buffer and the loop `std.mem` arena (state block and
+  ready/op/completion/IOCP tables); `listen_v4` closes its fd on failure;
   `loop_free` never closes caller-owned fds.
 - No hidden allocation on the epoll `poll` hot path once timers fit the
   existing heap capacity; allocation happens in `loop_new`, when `timer_start`
@@ -585,11 +590,12 @@ ANLANG_ROOT=/home/zwy/AnLangCode make udp-test      # tests/anio_udp_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make pipe-test     # tests/anio_pipe_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make dns-test      # tests/anio_dns_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make iocp-test     # tests/anio_iocp_smoke.py
+ANLANG_ROOT=/home/zwy/AnLangCode make mem-test      # tests/anio_mem_smoke.py
 ```
 
 `make test` builds and runs an interpreter and native AnLang program covering
 one-shot timers, repeating timers, cancellation, ordering, timeout, stop-before
-fire, loop free/tombstone behavior and event constants. `make tcp-test` covers
+fire, loop free/stale-handle behavior and event constants. `make tcp-test` covers
 `anio.tcp` loopback listen/accept/connect/send/recv/shutdown/close plus
 `add_fd`/`remove_fd` readiness. `make op-test` covers operation begin/finish,
 states and accessors, cancel and illegal transitions, unknown/forged/cross-loop
@@ -612,8 +618,12 @@ eviction/remove/clear, and async queries against a local Python UDP mock
 completion, resolver-handle integration and `resolve_with` in interpreter and
 native modes. `make iocp-test`
 exercises the backend/API surface on Linux (epoll compatibility, `loop_wake`,
-ready metadata, submit-helper fallbacks) in interpreter and native modes; the
-same generated program is run on the Windows 10 VM through
+ready metadata, submit-helper fallbacks) in interpreter and native modes. `make
+mem-test` covers repeated loop/op/timer create/release cycles, forged and stale
+handle rejection (including a live non-loop `bytes` handle and tagged forgeries),
+op-slot growth/reuse, timer-heap capacity reuse, pending-resource cleanup on
+`loop_free`, and a native AddressSanitizer/LeakSanitizer pass with leak
+detection enabled. The same IOCP program is run on the Windows 10 VM through
 `tests/anio_iocp_smoke.py --vm`, covering IOCP completion-port setup,
 `loop_wake`/`loop_stop` wakeup, timers, `add_fd`/`remove_fd`, `submit_*`
 validation/rollback, overlapped accept/connect/send/recv, `ready_data`,

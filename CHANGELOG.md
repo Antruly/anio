@@ -9,6 +9,17 @@ Entries are generated from conventional commit subjects.
 
 ### Changed
 
+- Migrated loop state and fixed loop tables to `std.mem` arenas: the
+  sequence/state block, ready table, op table, completion queue and IOCP
+  registration/pending/metadata tables now live in one `std.mem` arena per
+  loop, while the growable timer heap keeps in-place capacity reuse (growth
+  doubles and `timer_stop` compacts). Loop handles are generation-tagged arena
+  handles validated with `bytes.is_live` plus a stored self handle/magic, so
+  `loop_free` releases the arena and all loop-owned buffers with no 80/256-byte
+  tombstone header leak, and stale/forged/freed handles are rejected
+  deterministically (including when allocations reuse an arena address). The
+  epoll `poll`/timer hot path keeps zero allocation and uses bounds-checked
+  indices with unchecked table loads/stores after validation.
 - Rewrote the engine in AnLang: Linux epoll loop, binary-heap timers, ready
   event buffer, wakeup handling and stop/free behavior now live in
   `src/anio.anl`; the C++20 prototype is archived at `cpp-prototype`.
@@ -34,6 +45,11 @@ Entries are generated from conventional commit subjects.
   vectors, bad packets, resolver config, cache TTL/LRU, local UDP mock
   A/AAAA/CNAME/NXDOMAIN/TC/malformed/id-mismatch queries, deadline timeout and
   deterministic cancellation in interpreter and native modes.
+- `tests/anio_mem_smoke.py` and `make mem-test`: repeated loop/op/timer
+  create/release cycles, stale/freed/forged handle rejection (including live
+  non-loop `bytes` handles and tagged forgeries), op-slot growth/reuse,
+  timer-heap capacity reuse and pending-resource cleanup, run on interpreter
+  and native backends plus a native AddressSanitizer/LeakSanitizer pass.
 - Windows IOCP backend slice in `src/anio.anl`: completion port lifecycle,
   per-fd association/registration (`add_fd`/`remove_fd` completion key = fd),
   `PostQueuedCompletionStatus` wakeup (`loop_wake`/`loop_stop` key 0),

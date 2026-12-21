@@ -14,8 +14,9 @@ guidance and [ARCHITECTURE.md](ARCHITECTURE.md) for the shared loop layout.
 ## 1. Architecture
 
 `src/anio.anl` keeps the same public polling/op API on both backends. The loop
-state is a 256-byte little-endian `u64` header (see [ARCHITECTURE.md](ARCHITECTURE.md));
-`backend_tag` at offset 152 selects the backend:
+state is a 256-byte little-endian `u64` block in the loop's `std.mem` arena
+(see [ARCHITECTURE.md](ARCHITECTURE.md)); `backend_tag` at offset 152 selects
+the backend:
 
 - `1` — Linux epoll + eventfd (unchanged behavior);
 - `2` — Windows IOCP completion port (`CreateIoCompletionPort`,
@@ -24,11 +25,13 @@ state is a 256-byte little-endian `u64` header (see [ARCHITECTURE.md](ARCHITECTU
 `loop_new()` first tries `epoll_create`; when it fails with `errno == ENOSYS`
 (AnLangCode's non-Linux stub), it creates the IOCP backend with
 `iocp_create(0)`. `loop_backend(loop)` reports `1`/`2`, `0` for invalid/freed
-loops. `loop_free` dispatches on the tag and writes a tombstone into all header
-fields while retaining the header allocation, so stale handles are rejected
-without use-after-free on either backend.
+loops. `loop_free` dispatches on the tag, closes the backend and releases the
+loop arena (state block and tables); stale handles are rejected via the
+generation-tagged handle self-check and `bytes.is_live` without retaining
+tombstones on either backend.
 
-IOCP-only state is four AnLang `bytes` buffers allocated in `loop_new`:
+IOCP-only state is three arena-backed tables plus one AnLang `bytes` receive
+buffer allocated in `loop_new`:
 
 - **registrations** (64 slots x 32 bytes): `fd`, `token`, `events`, `active`;
 - **pending submissions** (64 slots x 96 bytes): `fd`, `op_id`, `kind`,
@@ -90,8 +93,9 @@ clears completions.
   failed accept → `event_error` (4); 0-byte recv is EOF with `event_read`.
 - **Close**: `loop_free` cancels pending requests on tracked fds, drains a few
   non-blocking `iocp_wait(0)` batches to let the runtime release request
-  buffers, calls `iocp_close` (`CloseHandle` on the port only), frees all
-  loop-owned buffers and tombstones the header. Associated caller-owned
+  buffers, calls `iocp_close` (`CloseHandle` on the port only), frees the
+  timer heap and receive-data buffer and releases the loop arena. Associated
+  caller-owned
   sockets/files are never closed by `loop_free`; the caller closes them with
   `fd_close`/`anio.tcp.close`. A port handle is never closed while it holds
   live loop references, and repeated `loop_free` is a no-op.

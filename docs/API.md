@@ -12,7 +12,7 @@ based until AnLang gains first-class closures.
 
 ## Types and conventions
 
-- Loop handle: `i64` returned by `loop_new()` (0 invalid). `loop_backend(loop)`
+- Loop handle: opaque positive `i64` returned by `loop_new()` (0 invalid, stale/freed handles rejected). `loop_backend(loop)`
   reports `1` for Linux epoll, `2` for Windows IOCP and `0` for invalid/freed
   loops.
 - Timer id: positive `i64`.
@@ -35,8 +35,8 @@ based until AnLang gains first-class closures.
 
 | Function | Description |
 | --- | --- |
-| `loop_new() -> i64` | Create a loop (epoll + wakeup eventfd on Linux, IOCP completion port on Windows; heap/op/ready buffers). 0 on failure. |
-| `loop_free(loop i64) -> unit` | Release backend resources and loop-owned buffers. Safe on 0/freed loop (marks state as tombstone). |
+| `loop_new() -> i64` | Create a loop (epoll + wakeup eventfd on Linux, IOCP completion port on Windows; timer heap plus arena-backed ready/op/completion/IOCP tables). Returns a positive generation-tagged handle, or 0 on failure. |
+| `loop_free(loop i64) -> unit` | Release backend resources and loop-owned buffers/arena. Safe on 0, stale or freed loop; stale handles are rejected afterwards. |
 | `loop_wake(loop i64) -> unit` | Wake a blocked `poll` without stopping the loop (eventfd signal / IOCP `PostQueuedCompletionStatus` key 0). |
 | `loop_stop(loop i64) -> unit` | Set stop flag and wake a blocked `poll` via `loop_wake`. |
 | `loop_stopped(loop i64) -> bool` | Query stop flag. |

@@ -14,8 +14,14 @@ and the behavioral/performance validation plan against both libraries.
 ## Phase 0 — AnLang foundation (current)
 
 - Engine implemented in AnLang: `src/anio.anl` (loop state, binary-heap timers,
-  ready events, wakeup handling, stop/free) using only `bytes` buffers,
+  ready events, wakeup handling, stop/free) using only `bytes` buffers, a
+  per-loop `std.mem` arena (`arena_new`/`arena_alloc`/`arena_free`),
   `std.time.monotonic_ns` and syscall-thin `std.os` wrappers.
+- Loop state, ready/op/completion and IOCP tables live in the per-loop
+  `std.mem` arena; the timer heap reuses its growable capacity. Loop handles
+  are generation-tagged with a validated self handle, so `loop_free` releases
+  the arena and timer/receive buffers with zero tombstone retention while
+  stale/forged handles are rejected (`make mem-test`).
 - `std.os` syscall primitives (epoll, eventfd, fd helpers, errno) added to
   AnLangCode with compiler, interpreter, LLVM backend, docs and dual-mode tests.
 - Polling/event-iteration API (`poll` + `ready_token/ready_events`) until AnLang
@@ -69,7 +75,8 @@ reference implementation and must not be extended.
    Unix socket/pipe, file read/write, DNS, TLS-hook, cancellation, stress
    (10k+ concurrent sockets/timers), cross-backend parity (epoll vs io_uring).
 2. Memory and concurrency: ASan/UBSan clean, TSan clean for wakeup/cancel,
-   leak check after loop destroy.
+   leak check after loop destroy (loop arena, timer heap and owned buffers are
+   released; `tests/anio_mem_smoke.py` runs a native LeakSanitizer pass).
 3. Portability: Linux x86_64, Linux aarch64 (CI), macOS arm64/x86_64, Windows
    x64 build and smoke tests; backend names and fallbacks asserted.
 4. Performance parity matrix against **libuv 1.5x** and **Asio 1.3x/standalone**
@@ -122,7 +129,8 @@ keeps the functional/security gates green.
 ### Architecture-level optimizations
 
 - Intrusive handles and slab allocators; zero heap allocation on the hot path
-  after warm-up; per-loop arenas.
+  after warm-up; per-loop arenas (loop state/fixed tables now use a
+  `std.mem` arena; further timer/op slab tuning remains).
 - Hierarchical timing wheel for timers; O(1) cancel.
 - Lock-free single-threaded loop core with explicit cross-thread wakeup queue.
 - Registered buffer pool and scatter/gather vectored I/O; resource recycling.
