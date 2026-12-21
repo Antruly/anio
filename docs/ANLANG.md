@@ -160,7 +160,8 @@ event), so a single `poll` never needs to allocate.
    DNS wire/cache/resolver plus async UDP query paths in `anio.dns`
    (`make test`, `make tcp-test`, `make op-test`, `make op-tcp-test`,
    `make pipe-test`, `make dns-test`, `make mem-test`,
-   `make net-advanced-test`, `make tls-transport-test`, `make uring-test`).
+   `make net-advanced-test`, `make tls-transport-test`, `make uring-test`,
+   `make uring-opt-test`).
    The io_uring slice is covered by `tests/anio_uring_smoke.py` on real Linux
    epoll+io_uring dual backends and explicit unavailable fallback; the IOCP slice is
    covered by `make iocp-test` on Linux (epoll compatibility + helper
@@ -181,7 +182,12 @@ event), so a single `poll` never needs to allocate.
    AnLang in `src/anio.anl` + `src/anio_uring.anl` (provider selection,
    setup/enter/register probe, read/write/accept/connect/poll/close/timeout,
    completion mapping, cancellation/dead-letter cleanup and epoll fallback);
-   kqueue remains future work. Windows native codegen is still unported, so the
+   the opt-in Phase 2 io_uring slice in the same pure-AnLang modules adds
+   capability probing, batched submit/harvest, registered files/buffers,
+   optional SQPOLL, multishot accept/recv with a provided buffer ring,
+   `IORING_OP_ASYNC_CANCEL` for raw ops and explicit epoll fallback with
+   recorded reason, covered by `make uring-opt-test`; kqueue remains future
+   work. Windows native codegen is still unported, so the
    IOCP evidence is interpreter-only on the VM.
 4. Benchmarks against libuv/Asio using the same matrix as `docs/BENCHMARKS.md`.
 
@@ -189,6 +195,9 @@ event), so a single `poll` never needs to allocate.
 
 The hot path avoids allocation after loop creation: timers live in a
 preallocated `bytes` heap, ready events in a fixed buffer, and `poll` only
-calls the syscall layer once. Phase 2 optimization (multishot, provided
-buffers, IOCP batching, SIMD scans) will be implemented in AnLang modules with
-the syscall surface extended only where the kernel interface requires it.
+calls the syscall layer once. Phase 2 io_uring optimization (batching, registered
+files/buffers, SQPOLL, multishot accept/recv and provided buffers) is
+implemented in AnLang modules on top of the existing syscall surface (raw
+`io_uring_setup`/`enter`/`register` plus `mmap_shared`); remaining Phase 2
+items (IOCP batching, SIMD scans, io_uring link chains and adaptive polling)
+remain follow-up work.

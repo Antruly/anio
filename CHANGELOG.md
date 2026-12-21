@@ -7,6 +7,40 @@ Entries are generated from conventional commit subjects.
 
 ## [Unreleased]
 
+### Added
+
+- Pure-AnLang Linux io_uring Phase 2 optimization slice (no C/C++ engine code,
+  no new AnLangCode primitive): `loop_new_uring_opts(features, batch_size)`
+  and `io_uring_opt_capabilities()` / `io_uring_opt_capability_error(feature)`
+  probe and enable optional batching (`1`), registered files (`2`), registered
+  buffers (`4`), SQPOLL (`8`), multishot accept (`16`) and multishot recv
+  (`32`). Unsupported or `ANIO_IO_URING_OPT_DISABLE`-disabled requested
+  features fall back explicitly to epoll recording the positive errno in
+  `loop_fallback_error` and a new `loop_fallback_reason` code; opt-in loops
+  expose `loop_opt_features`/`loop_batch_size`, batched submit/harvest
+  (`uring_flush`, `uring_set_batch_size`, `submit_nop`, batch counters), fixed
+  file/buffer reuse (`uring_register_file`, `uring_register_buffers`,
+  `uring_unregister_buffers`, `submit_read/write_file_fixed`,
+  `submit_read/write_fixed`), SQPOLL (`uring_sqpoll_active`) and multishot
+  accept/recv with a provided buffer ring (`uring_setup_buf_ring`,
+  `submit_accept_multi`, `submit_recv_multi`, `IORING_OP_ASYNC_CANCEL` for raw
+  ops, dead-letter cleanup and resource recycling). The internal
+  `anio.uring_core` module maps a raw ring via `std.os` `io_uring_setup` +
+  `mmap_shared`/`munmap` with host buffer pools/staging so interpreter and
+  native modes stay in parity. Added `tests/anio_uring_opt_smoke.py` and
+  `make uring-opt-test` (capability/SKIP reporting, explicit fallback checks,
+  batching, fixed files/buffers, SQPOLL, multishot accept/recv, interpreter ==
+  native functional output, and the reproducible pure-AnLang
+  `bench/anl/anio_uring_opt_bench.anl` schema-1 throughput/latency comparison
+  JSON with lenient positive, strict negative and `ANIO_IO_URING_DISABLE=1`
+  skip/fallback gate runs). Archived the measured native sample
+  `bench/results/linux-uring-opt-2026-12-22-zwy-unbuntu26.json`: `op` parity
+  1.001x throughput / 0.924x p99 vs epoll, `nop_batch` batch16 vs batch1
+  1.198x throughput / 0.585x p99, `fixed_io` 851,825.6 ops/s p50 9.2 us
+  (no Phase 2 +30-50% target claim). Updated `docs/OP_MODEL.md`,
+  `docs/API.md`, `docs/STABLE_API.md`, `docs/BENCHMARKS.md` and
+  `docs/ANLANG.md`.
+
 ### Changed
 
 - Migrated loop state and fixed loop tables to `std.mem` arenas: the
