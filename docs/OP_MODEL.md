@@ -332,19 +332,27 @@ see §8.
   bounded ready list and looking up each token's pending record; no allocation
   occurs, and an action op is skipped (left pending) when the completion queue
   is full.
-- **io_uring tables**: backend tag `3` allocates a 512-byte ctl block in the
-  loop arena (ring handle, request-table handle, fd-registration arena offset,
-  loop-timeout list, wake eventfd poll state and counters), a 64 x 64-byte fd
-  registration table in the arena, and a separate fixed 128 x 192-byte request
-  table `bytes` buffer (kept outside the arena so kernel-owned buffer/pointer
-  lifetimes cannot be invalidated by arena growth). The request table tracks
-  `state` (`0` free, `1` active, `3` deferred delivery, `4` cancelled/dead),
-  kind, bound op id, token, runtime `user_data`, fd, buffer handle, length,
-  offset, events, ready data offsets, result/error, deferred order and owned
-  buffer flag. `loop_free` destroys the io_uring ring (closing/unmapping and
-  cancelling pending kernel requests), frees any remaining owned request
-  buffers, closes the wake eventfd, frees the request table, rbuf and timer
-  heap, then releases the arena.
+- **io_uring tables**: backend tag `3` allocates a 2048-byte ctl block in the
+  loop arena (high-level ring handle, request-table handle, fd-registration
+  arena offset, loop-timeout list, wake eventfd poll state and counters at
+  `0..127`; Phase 2 opt-in feature mask, batch size and counters, raw ring
+  state handle, registered-file/buffer/provided-buffer-ring metadata,
+  `/dev/zero` host-fd/scratch-mapping addresses and raw CQE output buffer at
+  `512..871`), a 64 x 64-byte fd registration table in the arena, and a
+  separate fixed 128 x 192-byte request table `bytes` buffer (kept outside the
+  arena so kernel-owned buffer/pointer lifetimes cannot be invalidated by
+  arena growth). The loop state block is 320 bytes in all backends; absolute
+  offsets `312/320/328` hold the recorded fallback reason, active opt-in
+  feature mask and batch size. The request table tracks `state` (`0` free, `1`
+  active, `3` deferred delivery, `4` cancelled/dead), kind, bound op id,
+  token, runtime `user_data`, fd, buffer handle, length, offset, events,
+  ready data offsets, result/error, deferred order, owned buffer flag and the
+  Phase 2 raw fields (host staging address/length, file index, buffer index,
+  raw flags). `loop_free` destroys the high-level io_uring ring, stops the raw
+  opt ring (unregistering provided-buffer/files/buffers tables), frees any
+  remaining owned/staging request buffers, unmaps the raw ring/scratch/pool
+  host mappings, closes the wake eventfd and host fd, frees the request table,
+  rbuf, raw CQE buffer and timer heap, then releases the arena.
 - **Memory boundedness**: a loop that repeatedly begins/finishes/cancels
   operations reuses slots and keeps its tables at the peak-concurrency size;
   clearing completions resets the queue count without allocation. Repeated
@@ -540,6 +548,17 @@ loop/timer/fd/op scenarios, raw setup/enter/register probe,
 read/write/accept/connect/poll/close/timeout submissions, completion mapping,
 cancellation/dead-letter cleanup, environment provider selection and explicit
 `ENOSYS` fallback to epoll in interpreter and native modes.
+`tests/anio_uring_opt_smoke.py` (`make uring-opt-test`) covers the Phase 2
+opt-in slice in interpreter and native modes with identical output:
+capability probing and truthful SKIP lines for unsupported features,
+`ANIO_IO_URING_OPT_DISABLE` and explicit epoll fallback with recorded
+`loop_fallback_error`/`loop_fallback_reason`, batched NOP submit/flush/harvest
+counters, fixed-file and registered-buffer reuse (including caller-buffer
+copyback and `ready_data`), SQPOLL, multishot accept/recv with provided buffer
+ring and `IORING_OP_ASYNC_CANCEL` cancellation, plus the pure-AnLang
+`bench/anl/anio_uring_opt_bench.anl` comparison JSON and PASS/FAIL/SKIP gate
+output (lenient smoke gate, strict negative gate and `ANIO_IO_URING_DISABLE=1`
+skip/fallback run).
 `tests/anio_uring_bench_smoke.py` (`make uring-bench-test`) drives the
 pure-AnLang benchmark harness (`bench/run_uring.sh`): timer and op-lifecycle
 correctness counts plus loopback TCP and p50/p99/RSS measurements on epoll and
@@ -614,14 +633,17 @@ Completion mapping and bounds:
   queues a tracked internal `IORING_OP_TIMEOUT` SQE when needed (reusing an
   existing tracked timeout that expires no later than the target). Internal
   timeout CQEs are consumed silently; non-timeout completions wake the wait.
-- Cancellation and dead-letter cleanup: because the current `std.os` io_uring
-  surface does not expose `IORING_OP_ASYNC_CANCEL`, `op_cancel`/deadline
-  expiry transition the op to terminal state immediately and mark its request
-  slot `4` (dead). The kernel operation may still complete later; that CQE is
-  matched to the dead slot and discarded, incrementing
+- Cancellation and dead-letter cleanup: for legacy high-level ring operations
+  the `std.os` surface exposes no kernel async-cancel opcode, so
+  `op_cancel`/deadline expiry transition the op to terminal state immediately
+  and mark its request slot `4` (dead). The kernel operation may still complete
+  later; that CQE is matched to the dead slot and discarded, incrementing
   `io_uring_dead_letters`, without appending a second completion or ready
-  event. Ring-owned buffers are freed only when the late CQE is harvested (or
-  when `loop_free` destroys the ring), never while a kernel request may still
+  event. Phase 2 raw opt-ring operations (kinds `15..21`) additionally queue an
+  `IORING_OP_ASYNC_CANCEL` SQE matching `user_data` when cancelled; late or
+  terminal `-ECANCELED` CQEs are still discarded as dead letters. Ring-owned
+  and staging buffers are freed only when the late CQE is harvested (or when
+  `loop_free` destroys the rings), never while a kernel request may still
   reference them. A cancelled request slot retains its slot until its CQE
   arrives or the loop is freed, so table capacity is bounded (128 request
   slots; exhaustion reports `EAGAIN` after rolling back the new op id, and
@@ -638,10 +660,14 @@ Completion mapping and bounds:
 - Interpreters and native builds share the same `std.os` high-level ring
   primitives, so buffer copyback/translation (`bytes.data_addr` simulated
   memory) and CQE snapshots produce parity behavior; the raw setup/enter/
-  register probe also works in both modes. Known Phase 2 gaps: no kernel
-  async-cancel/multishot/provided-buffer/SQPOLL/registered-file path yet, and
-  one internal wake-eventfd poll plus up to 24 tracked wait-timeout SQEs count
-  against the bounded ring request budget.
+  register probe also works in both modes, and the Phase 2 raw ring maps and
+  accesses ring memory through `std.os` `mmap_shared`/`munmap` plus unsafe raw
+  pointers inside `src/anio_uring_core.anl` so both modes exercise the same
+  SQEs/CQEs. The standard high-level ring has no kernel async-cancel/multishot/
+  provided-buffer/SQPOLL/registered-file path by itself; the opt-in Phase 2
+  slice in §11 adds those features. One internal wake-eventfd poll plus up to
+  24 tracked wait-timeout SQEs count against the legacy high-level ring request
+  budget.
 
 
 `tests/anio_file_smoke.py` (`make file-test`) covers `anio.file` pool
@@ -655,3 +681,129 @@ and an AddressSanitizer native pass in interpreter and native modes. A
 native-only FIFO program additionally verifies a blocked worker does not block
 `anio.file.poll`, deadline expiry while blocked, and deterministic
 queued/running cancellation/removal with real threads.
+
+## 11. Phase 2 io_uring optimization slice (pure AnLang)
+
+The opt-in Phase 2 slice is implemented in `src/anio.anl` with low-level raw
+ring/mmap primitives in the internal `src/anio_uring_core.anl` module (no C/C++
+engine code and no new AnLangCode `std.os` primitive). A standard io_uring loop
+(`loop_new`, `loop_new_with_backend(3)`) keeps its existing behaviour; opt-in
+features are requested through `loop_new_uring_opts(features, batch_size)` and
+probed through `io_uring_opt_capabilities()` /
+`io_uring_opt_capability_error(feature)`.
+
+Feature bits: `1` batching (submit/harvest), `2` registered files, `4`
+registered buffers, `8` SQPOLL, `16` multishot accept, `32` multishot recv
+(`uring_opt_batch/files/buffers/sqpoll/multishot_accept/multishot_recv/all()`
+return the constants). `ANIO_IO_URING_OPT_DISABLE` is a decimal bitmask (or
+`all`) diagnostic/test switch that removes features from capability probing and
+makes `loop_new_uring_opts` fall back to epoll with reason `10`; invalid
+feature bits in the constructor fail with `0` and `EINVAL`.
+
+Capability probing opens short-lived raw rings and exercises each primitive:
+`io_uring_setup` with `IORING_SETUP_SINGLE_ISSUER` (plus `SQPOLL` for bit 8,
+retrying without `SINGLE_ISSUER` on `EINVAL`), `IORING_REGISTER_FILES`,
+`IORING_REGISTER_BUFFERS`, `IORING_REGISTER_PROBE` opcode support for accept
+(13)/recv (27) and `IORING_REGISTER_PBUF_RING`. Unsupported features report a
+positive errno (`ENOSYS` when io_uring is unavailable, `EOPNOTSUPP` when the
+kernel rejects the feature/probe or the env mask disables it, actual syscall
+errno otherwise). `loop_new_uring_opts` probes every requested feature before
+creating the loop and falls back explicitly to epoll when any requested feature
+is unavailable, setting `loop_fallback_error` to the positive errno and
+`loop_fallback_reason` to: `0` none, `1` probe/io_uring unavailable, `2`
+high-level ring setup failed, `3` raw opt ring setup/mmap failed, `4` SQPOLL
+unsupported, `5` registered files unsupported, `6` registered buffers
+unsupported, `7` provided buffer ring unsupported, `8` multishot accept
+unsupported, `9` multishot recv unsupported, `10` feature disabled by
+`ANIO_IO_URING_OPT_DISABLE`. The fallback loop is a normal epoll loop with
+`loop_backend == 1`, `loop_opt_features == 0`, `loop_batch_size == 0` and
+`loop_provider_requested == 3`; it runs the shared loop/timer/fd/op surface
+identically.
+
+Opt-in raw ring lifecycle: when any of bits `2/4/8/16/32` is active, the
+loop opens `/dev/zero`, maps a 4 KiB host scratch block, creates a 64-entry
+raw ring with `IORING_SETUP_SINGLE_ISSUER` (plus `SQPOLL` for bit 8,
+`sq_thread_idle = 1000`), arms a raw wake `POLL_ADD` on the loop eventfd and
+submits it at creation. A 1536-byte loop-owned CQE output buffer receives
+drained CQEs. The raw ring and buffers are accessed through host addresses
+mapped via `std.os` `mmap_shared`/`munmap`; registered buffer pool/scatter data
+and per-op staging blocks are zero-backed host mappings owned by the loop. All
+mappings use a length argument strictly below the page-rounded kernel mapping
+size so the interpreter's external-allocation lookup never aliases adjacent
+mappings; `loop_free` unmaps every host mapping and closes the `/dev/zero` fd.
+
+Batching (`batch_size` default 32 for opt-in loops, 64 for standard io_uring
+loops; clamped `1..64`; `uring_set_batch_size` updates `1..64`, `0` resets to
+64): both `io_uring_peek` (high-level ring) and `core_raw_ring_harvest` (raw
+ring) drain at most `batch_size` CQEs per call (up to 8 rounds per `poll`),
+`poll` flushes queued SQEs with one `io_uring_enter` per ring, and
+`uring_flush(loop)` explicitly submits queued high-level and raw SQEs. Counters:
+`uring_batch_submits(loop)` counts high-level submit calls that flushed two or
+more queued SQEs, `uring_batch_harvests(loop)` counts harvest calls that
+returned two or more CQEs, `uring_batch_cqes(loop)` sums CQEs from those
+batched harvests. `submit_nop(loop, token, deadline_ms)` queues an
+`IORING_OP_NOP` on the high-level ring (or raw ring when an opt raw ring
+exists) and completes with result `0`/error `0` and ready event mask `2`; it is
+the batching/SQPOLL smoke primitive. For SQPOLL, `uring_flush`/poll publish SQEs
+and wake the SQPOLL thread with `IORING_ENTER_SQ_WAKEUP` only when
+`IORING_SQ_NEED_WAKEUP` is set, so `uring_flush` can truthfully return `0` when
+the kernel thread has already consumed the SQEs.
+
+Registered files (bit `2`, optional): `loop_new_uring_opts` allocates a
+64-entry `int32` host fd table filled with `-1` and registers it with
+`IORING_REGISTER_FILES`; `uring_register_file(loop, slot, fd)` updates one slot
+via `IORING_REGISTER_FILES_UPDATE` (`fd < 0` clears the slot; `false`/errno on
+bad slot, no table or update failure). `submit_read_file_fixed` /
+`submit_write_file_fixed` submit `IORING_OP_READ/WRITE` with
+`IOSQE_FIXED_FILE` through a loop-owned host staging mapping; read completion
+copies bytes back into the caller `bytes` handle (restoring its length) and
+write submission copies the caller range to the staging mapping before queue.
+Registered buffers (bit `4`, optional): `uring_register_buffers(loop, count,
+buf_size)` maps `count` (1..64) zero-backed host buffers of `buf_size`
+(1..1 MiB) plus an `iovec` array, registers `IORING_REGISTER_BUFFERS` and
+keeps a busy bitmap; `uring_unregister_buffers` fails with `EAGAIN` while any
+pool slot is busy, otherwise unregisters/unmaps. `submit_read_fixed` /
+`submit_write_fixed` use `IORING_OP_READ_FIXED`/`WRITE_FIXED` with both
+`IOSQE_FIXED_FILE` and the registered `buf_index`; write data is copied into
+the pool buffer, read bytes are exposed through `ready_data`, and the pool
+buffer is released on completion/cancel drain. Counters
+`uring_registered_file_ops` / `uring_registered_buf_ops` count successful raw
+submissions.
+
+Multishot accept/recv (bits `16`/`32`, optional):
+`submit_accept_multi(loop, fd, token, deadline_ms)` submits `IORING_OP_ACCEPT`
+with `IORING_ACCEPT_MULTISHOT`; each accepted fd produces a ready entry with
+the same token/op, `ready_result == fd`, `ready_events == 1` while the op stays
+pending (`IORING_CQE_F_MORE` set). `uring_setup_buf_ring(loop, bgid, entries,
+buf_size)` maps and registers a provided buffer ring (`entries` power of two
+1..64, `buf_size` 1..64 KiB) with `IORING_REGISTER_PBUF_RING`;
+`submit_recv_multi(loop, fd, token, deadline_ms)` submits `IORING_OP_RECV` with
+`IOSQE_BUFFER_SELECT`, `IORING_RECV_MULTISHOT` and `buf_group = bgid`. Each
+recv CQE carrying `IORING_CQE_F_BUFFER` copies `res` bytes from buffer id
+`(flags >> 16)` into the loop receive buffer, recycles the buffer back into the
+provided-buffer ring and appends a ready entry with `ready_data`, `ready_result
+== res` and token/op; the op stays pending while `IORING_CQE_F_MORE` is set. A
+terminal CQE (no `MORE`, EOF `res == 0` or error) completes the op through
+`op_finish`/ready metadata/deferred delivery exactly once. Cancelling a raw
+multishot or single-shot op marks the request dead and queues
+`IORING_OP_ASYNC_CANCEL`; more late CQEs are discarded as dead letters (with
+provided-buffer recycling for recv) and the slot is cleared only on the
+terminal CQE. Counters: `uring_multishot_accept_cqes`,
+`uring_multishot_recv_cqes`, `uring_async_cancels`; `uring_sqpoll_active`
+reports whether the raw ring used `IORING_SETUP_SQPOLL`. Raw request kinds:
+`15` fixed-buffer read, `16` fixed-buffer write, `17` fixed-file staging read,
+`18` fixed-file staging write, `19` multishot accept, `20` multishot recv, `21`
+NOP.
+
+Bounds and truthful limits: the raw ring has 64 SQ entries; raw operations
+share the 128-slot request table with the high-level ring; at most 64 fixed
+file slots and 64 registered buffers (<= 1 MiB each) exist per loop; one
+provided buffer ring (<= 64 entries, <= 64 KiB each) may be active at a time;
+`loop_free` releases all of them. The raw opt ring/host buffer pool is a
+Phase 2 reuse path, not a replacement for the legacy zero-copy `submit_read`/
+`submit_write` path on the high-level ring, and it does not implement
+`IOSQE_IO_LINK`, `IOSQE_CQE_SKIP_SUCCESS`, SQPOLL CPU affinity, provided-buffer
+incremental/bundle modes or adaptive busy polling. Kernel support is
+host-dependent and always reported through the capability probe; the
+benchmark result in [BENCHMARKS.md](BENCHMARKS.md) reports the measured
+compute/loop comparison and does not claim the +30–50% Phase 2 target.

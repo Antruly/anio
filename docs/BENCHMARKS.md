@@ -51,13 +51,26 @@ ANLANG_ROOT=$HOME/AnLangCode ./bench/run_uring.sh --full --reps 5
 # Harness/gate smoke test (positive JSON, negative threshold gate,
 # ANIO_IO_URING_DISABLE SKIP/fallback, interpreter+native timer/op checks):
 ANLANG_ROOT=$HOME/AnLangCode make uring-bench-test
+
+# Phase 2 opt-in io_uring smoke + comparison JSON/gate + interpreter/native
+# functional parity (driver source: bench/anl/anio_uring_opt_bench.anl):
+ANLANG_ROOT=$HOME/AnLangCode make uring-opt-test
+# Reproducible native benchmark with explicit gate criteria and result dir:
+ANLANG_ROOT=$HOME/AnLangCode python3 tests/anio_uring_opt_smoke.py \
+  --results-dir /tmp/anio-opt-results --tag host --bench-batches 32 \
+  --min-throughput-ratio 0.97 --max-latency-ratio 1.05
 ```
 
 What the harness builds:
 
 - anio drivers: `bench/anl/anio_timer_bench.anl`,
   `bench/anl/anio_timer_cancel_bench.anl`, `bench/anl/anio_tcp_echo.anl`,
-  `bench/anl/anio_udp_echo.anl` and `bench/anl/anio_dns_burst.anl`, using
+  `bench/anl/anio_udp_echo.anl`, `bench/anl/anio_dns_burst.anl` and the
+  Phase 2 opt-in `bench/anl/anio_uring_opt_bench.anl` (op model on epoll vs
+  opt-in io_uring, batched NOP submit/harvest batch1 vs batch16, and
+  fixed-file/fixed-buffer I/O; emits machine-readable `OPT_BENCH` rows and
+  `SKIP:io_uring_fallback=epoll` rows with reason/errno when unavailable),
+  using
   `src/anio.anl`, `src/anio_tcp.anl`, `src/anio_udp.anl` and
   `src/anio_dns.anl`. `bench/dns_mock.py` is a local UDP DNS mock resolver
   spawned by `runner.py` for DNS burst rows (kept on a different allowed CPU
@@ -626,7 +639,8 @@ the gate.
   repeating timers, pipelined request/response, file I/O, 4096-connection / 64
   KiB cells and DNS warm-cache lookups remain unverified.
 - **Unverified platforms**: only Linux x86_64 was measured; other platforms
-  remain unknown. Phase 2 tuning started with the engine hot-path slice below.
+  remain unknown. Phase 2 tuning started with the engine hot-path slice below;
+  the later opt-in Phase 2 io_uring slice is documented at the end of this file.
 
 ### Rerun evidence — 2026-12-22, zwy-unbuntu26
 
@@ -755,8 +769,10 @@ RSS (for example timer: libuv 2,672,938.4/s, 19.9 MiB; Asio 3,209,600.5/s,
   bounded 128-slot/64-fd tables; there is no multishot accept/recv, provided
   buffer ring, SQPOLL, registered files/buffers or batched submission yet.
   That re-arm and SQE/CQE round-trip per echo readiness explains the 0.73–0.80x
-  TCP throughput and 1.06–1.59x p99 regression; Phase 2 tuning has not been
-  implemented. Other platforms remain unverified.
+  TCP throughput and 1.06–1.59x p99 regression; Phase 2 tuning was not
+  implemented in that slice (the later Phase 2 engine hot-path and opt-in
+  Phase 2 io_uring slices are documented below). Other platforms remain
+  unverified.
 
 ### Phase 2 engine hot-path slice — 2026-12-22, zwy-unbuntu26
 
@@ -830,3 +846,66 @@ results. The table above records the slice's same-host before/after artifacts
 as measured before merging with the arena/io_uring/DNS/TLS work; the merged
 tree preserves the optimizations with arena-backed tables and is checked by
 `make perf-test`.
+
+### Phase 2 opt-in io_uring slice — 2026-12-22, zwy-unbuntu26 (native)
+
+Status: **measured sample archived; comparison gate PASS under the stated
+criteria; no Phase 2 +30–50% target claim**. Artifact:
+`bench/results/linux-uring-opt-2026-12-22-zwy-unbuntu26.json` (schema 1,
+per-batch raw latencies, per-feature capability probe block, comparison ratio
+cells, `gate` and fixed-criteria `parity_gate` blocks). Driver:
+`bench/anl/anio_uring_opt_bench.anl`; test/gate harness:
+`tests/anio_uring_opt_smoke.py` (`make uring-opt-test`).
+
+Command run from the repository root:
+
+```sh
+ANLANG_ROOT=/home/zwy/AnLangCode python3 tests/anio_uring_opt_smoke.py \
+  --results-dir /tmp/opt_doc_results --tag zwy-unbuntu26 \
+  --bench-batches 32 --min-throughput-ratio 0.97 --max-latency-ratio 1.05
+```
+
+Environment: `zwy-unbuntu26`, `Linux 7.3.0-15-generic #15-Ubuntu SMP
+PREEMPT_DYNAMIC ... x86_64`, `anlangc 0.1.0`, native `anlangc build -O2`;
+capability probe reported mask `63` (`batch/files/buffers/sqpoll/
+multishot_accept/multishot_recv` all supported, each capability errno `0`).
+Functional parity (`interpreter == native` output) passed for all six
+features, explicit epoll fallback (`ANIO_IO_URING_DISABLE=1`,
+`ANIO_IO_URING_OPT_DISABLE=8`), and unsupported-feature SKIP reporting.
+`--bench-batches 32` = 32 batches per workload; 8,192 `op` pairs, 512
+`nop_batch` ops, 256 `fixed_io` read ops.
+
+| Exec mode | Backend | Workload | Count | Throughput | p50 | p99 | Max batch | Batch latencies |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| native | epoll | op | 8192 | 29,050,263.5 /s | 8.76 us | 10.00 us | 13.95 us | 32 |
+| native | io_uring (opt batch 16) | op | 8192 | 29,085,641.4 /s | 8.77 us | 9.23 us | 14.55 us | 32 |
+| native | io_uring_batch1 | nop_batch | 512 | 2,269,835.6 /s | 6.65 us | 15.47 us | 21.83 us | 32 |
+| native | io_uring_batch16 | nop_batch | 512 | 2,718,242.5 /s | 5.72 us | 9.05 us | 17.41 us | 32 |
+| native | io_uring_fixed | fixed_io | 256 | 851,825.6 /s | 9.21 us | 12.98 us | 19.12 us | 32 |
+
+Comparison cells (`min_throughput_ratio=0.97`, `max_latency_ratio=1.05`):
+
+| Cell | Baseline -> candidate | Throughput ratio | p50 ratio | p99 ratio | Gate |
+| --- | --- | ---: | ---: | ---: | --- |
+| `op_io_uring_vs_epoll` | epoll -> io_uring opt | 1.001218x | 1.001485x | 0.923862x | PASS |
+| `nop_batch16_vs_batch1` | io_uring batch1 -> batch16 | 1.197550x | 0.859312x | 0.585063x | PASS |
+
+Honest notes: the `op` cell is shared op-model loop bookkeeping and is near
+parity (throughput +0.12%, p50 +0.15%, p99 -7.6% in this run); the
+batching comparison shows batch16 vs batch1 NOP submit/harvest throughput
++19.8% and p99 -41.5% on this host, but this is a small 32-batch microbenchmark
+and varies between runs (a separate 32-batch run with strict negative
+thresholds recorded op ratio 0.9636x/p99 1.639x and batch ratio 1.186x in the
+negative-gate check, so no stable performance claim beyond the archived
+sample and no libuv/Asio or +30–50% claim is made). Interspersed 8,192-op
+`op` numbers in the strict negative run are recorded in
+`tests/anio_uring_opt_smoke.py` stdout; the archived JSON is the source for
+this table. The default `make uring-opt-test` uses 16 batches with a lenient
+positive gate and reports a separate fixed-criteria (`0.97`/`1.05`) `PARITY`
+assessment that can flake to `FAIL` on a loaded host (observed p99 noise on
+`nop_batch16_vs_batch1`) while the archived 32-batch sample above passes; both
+are printed truthfully and neither is hidden. On hosts where io_uring or a
+requested feature is rejected, the
+driver emits `status=skip` rows with `SKIP:io_uring_fallback=epoll` and
+fallback reason/errno (never fabricated metrics); the test asserts this under
+`ANIO_IO_URING_DISABLE=1`.

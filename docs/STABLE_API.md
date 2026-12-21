@@ -3,9 +3,10 @@
 Status: **stable, pre-1.0** — API version **0.1** plus the additive,
 unreleased operation-model, TCP-operation, Windows IOCP, DNS,
 network-advanced (worker/cross-thread post/shutdown), TLS-transport, Linux
-io_uring backend and async-file surfaces — baseline snapshot `ecb4328` —
-2026-12-21; DNS, network-advanced, TLS-transport, io_uring and async-file
-surfaces added 2026-12-22.
+io_uring backend (including the Phase 2 opt-in batch/registered/SQPOLL/
+multishot slice) and async-file surfaces — baseline snapshot `ecb4328` —
+2026-12-21; DNS, network-advanced, TLS-transport, io_uring, Phase 2 opt-in
+io_uring and async-file surfaces added 2026-12-22.
 
 This document is the normative statement of the public surface `std.anio` and
 other AnLang callers may depend on. "Stable" means the module ids, exported
@@ -78,7 +79,9 @@ Module ids:
   engine code is added to C/C++ and no new `std.os` primitive is required.
 - `anio.uring` — source `src/anio_uring.anl`; imports `anio.anl` (the internal
   `anio.uring_core` helper `src/anio_uring_core.anl` imports only `std/os.anl`,
-  `std/errno.anl` and `std/env.anl` and is not public surface).
+  `std/errno.anl` and `std/env.anl`, exposes raw ring/mmap helpers only to the
+  internal `anio` module and is not public surface). The Phase 2 opt-in
+  io_uring API is exported by module `anio` (not duplicated in `anio.uring`).
 - `anio.file` — source `src/anio_file.anl`; imports `anio.anl`,
   `std/os.anl`, `std/errno.anl`, `std/sync.anl`, `std/thread.anl` and
   `std/time.anl` (all AnLang).
@@ -99,8 +102,22 @@ Handle and value conventions:
   unknown values fail with `0`/`EINVAL`). `ANIO_IO_URING_DISABLE=1` is a
   diagnostic/test switch forcing io_uring probe to `ENOSYS`.
   `loop_fallback_error(loop)` returns the positive OS errno recorded when a
-  requested io_uring/auto setup failed and fell back to epoll, and
-  `loop_provider_requested(loop)` returns the requested provider id.
+  requested io_uring/auto setup failed and fell back to epoll,
+  `loop_fallback_reason(loop)` returns the fallback reason code (0 none, 1
+  probe/io_uring unavailable, 2 high-level ring setup failed, 3 raw opt ring
+  setup/mmap failed, 4 SQPOLL unsupported, 5 registered files unsupported, 6
+  registered buffers unsupported, 7 provided buffer ring unsupported, 8
+  multishot accept unsupported, 9 multishot recv unsupported, 10 feature
+  disabled by `ANIO_IO_URING_OPT_DISABLE`), and
+  `loop_provider_requested(loop)` returns the requested provider id. Opt-in
+  Phase 2 feature bits are 1 batching, 2 registered files, 4 registered
+  buffers, 8 SQPOLL, 16 multishot accept and 32 multishot recv;
+  `loop_new_uring_opts(features, batch_size)` creates an opt-in loop and falls
+  back explicitly to epoll with the errno/reason recorded when any requested
+  feature is rejected by the kernel or disabled by the
+  `ANIO_IO_URING_OPT_DISABLE` bitmask (`all` = 63). `loop_opt_features(loop)`
+  and `loop_batch_size(loop)` expose the active opt-in state (0 when
+  unavailable/not applicable).
 - **Timer id**: positive `i64`, allocated per loop starting at 1; `0` means
   failure and is never a valid id. Ids are not reused while a timer is pending
   and remain unique until the loop is freed (the counter skips 0 on wraparound).
@@ -118,7 +135,10 @@ Handle and value conventions:
   DNS query receive action with `aux0` loop-owned socket fd (closed by the
   loop), `aux1` owned receive buffer, `aux2` query transaction id. io_uring
   submissions reuse legacy kinds `1..4` and reserve kinds `10` read, `11`
-  write, `12` poll, `13` close and `14` timeout. DNS parsed results, resolver
+  write, `12` poll, `13` close, `14` timeout, plus Phase 2 raw opt kinds `15`
+  fixed-buffer read, `16` fixed-buffer write, `17` fixed-file staging read, `18`
+  fixed-file staging write, `19` multishot accept, `20` multishot recv and `21`
+  NOP. DNS parsed results, resolver
   configs and caches are opaque positive `i64` handles over internal `bytes`
   buffers; `0` is always invalid.
   `anio.file` reserves kinds `8193..8199` (`open`, `read`, `write`, `append`,
@@ -189,9 +209,9 @@ Handle and value conventions:
 
 Exported count in the current source (baseline snapshot `ecb4328` plus the
 unreleased op model, TCP-op helpers, IOCP slice, DNS surface,
-network-advanced/worker surface, TLS-transport surface, io_uring surface and
-Phase 2 hot-path slice):
-**69** functions in module `anio` (plus **113** private helpers), **10**
+network-advanced/worker surface, TLS-transport surface, io_uring surface,
+Phase 2 hot-path slice and Phase 2 opt-in io_uring surface):
+**104** functions in module `anio` (plus **144** private helpers), **10**
 functions in module `anio.tcp`, **9** functions in module `anio.op_tcp` (plus
 **6** private helpers), **3** functions in module `anio.worker`, **57**
 functions in module `anio.dns` (plus **42** private helpers), **51** functions
@@ -257,6 +277,36 @@ growth.
 | `io_uring_pending_requests(loop) -> u64` | `io alloc` | Active/deferred/dead-draining request slots; `0` non-io_uring/invalid. | stable (additive) |
 | `io_uring_cancels(loop) -> u64` | `io alloc` | Pending io_uring ops marked cancelled/dead-letter; `0` non-io_uring/invalid. | stable (additive) |
 | `io_uring_loop_timeouts(loop) -> u64` | `io alloc` | Internal poll wait timeout SQEs submitted; `0` non-io_uring/invalid. | stable (additive) |
+| `uring_opt_batch()`, `uring_opt_files()`, `uring_opt_buffers()`, `uring_opt_sqpoll()`, `uring_opt_multishot_accept()`, `uring_opt_multishot_recv()` `-> u32` | `(effects)` | Phase 2 feature-bit constants `1/2/4/8/16/32`. | stable (additive) |
+| `uring_opt_all() -> u32` | `(effects)` | All Phase 2 feature bits (`63`). | stable (additive) |
+| `io_uring_opt_capabilities() -> u64` | `io alloc` | Probe host support for Phase 2 features; returns supported-bit mask (`0` when io_uring is unavailable; honours `ANIO_IO_URING_OPT_DISABLE`). | stable (additive) |
+| `io_uring_opt_capability_error(feature u32) -> i64` | `io alloc` | Probe one single-bit feature: `0` supported, else positive errno (`ENOSYS` unavailable, `EOPNOTSUPP` unsupported/disabled, `EINVAL` invalid bit, or actual syscall errno). | stable (additive) |
+| `loop_new_uring_opts(features u32, batch_size u32) -> i64` | `io alloc` | Create Linux opt-in io_uring loop (`features == 0` means bit 1; `batch_size` 0 defaults to 32, clamped 1..64); unsupported requested features fall back to epoll with `loop_fallback_error`/`loop_fallback_reason` recorded; unknown bits fail `0`/`EINVAL`. | stable (additive) |
+| `loop_fallback_reason(loop i64) -> u32` | `io alloc` | Fallback reason code (0 none; 1 probe unavailable; 2 ring setup; 3 raw ring setup/mmap; 4 SQPOLL; 5 files; 6 buffers; 7 pbuf ring; 8 multishot accept; 9 multishot recv; 10 env-disabled); `0` invalid/freed. | stable (additive) |
+| `loop_opt_features(loop i64) -> u32` | `io alloc` | Active opt-in feature mask; `0` for epoll/IOCP/standard io_uring/invalid/freed. | stable (additive) |
+| `loop_batch_size(loop i64) -> u32` | `io alloc` | Configured batch size; `0` for epoll/IOCP/invalid/freed. | stable (additive) |
+| `uring_set_batch_size(loop i64, size u32) -> bool` | `io alloc` | Update io_uring batch size `1..64` (`0` resets to 64); false (`EINVAL`) for out-of-range or non-io_uring/invalid loops. | stable (additive) |
+| `uring_flush(loop i64) -> i64` | `io alloc` | Submit queued high-level and raw opt SQEs; returns submitted/queued count (`0` valid non-io_uring; SQPOLL may return 0 when the kernel thread already consumed them) or `-1`/errno. | stable (additive) |
+| `uring_batch_submits(loop i64) -> u64` | `io alloc` | Count of batched submit calls flushing >= 2 queued SQEs; `0` non-io_uring/invalid. | stable (additive) |
+| `uring_batch_harvests(loop i64) -> u64` | `io alloc` | Count of harvest calls returning >= 2 CQEs; `0` non-io_uring/invalid. | stable (additive) |
+| `uring_batch_cqes(loop i64) -> u64` | `io alloc` | Total CQEs received in batched harvests (>= 2); `0` non-io_uring/invalid. | stable (additive) |
+| `submit_nop(loop, token u64, deadline_ms i64) -> i64` | `io alloc` | Submit `IORING_OP_NOP` on io_uring loop (raw opt ring or high-level ring); completion result/error 0, ready event mask 2; `-1`/`ENOSYS` on epoll/IOCP. | stable (additive) |
+| `uring_register_file(loop, slot u32, fd i64) -> bool` | `io alloc` | Register/update fixed-file slot `0..63` (`fd < 0` clears) via `IORING_REGISTER_FILES_UPDATE`; false/errno when unsupported/invalid/failed. | stable (additive) |
+| `submit_read_file_fixed(loop, file_index u32, buf i64, len u64, offset u64, token u64, deadline_ms i64) -> i64` | `io alloc` | `IORING_OP_READ` + `IOSQE_FIXED_FILE` with loop-owned staging mapping copied back into caller `bytes` buffer (length restored); result bytes written to buffer; `-1` on failure. | stable (additive) |
+| `submit_write_file_fixed(loop, file_index u32, buf i64, len u64, offset u64, token u64, deadline_ms i64) -> i64` | `io alloc` | `IORING_OP_WRITE` + `IOSQE_FIXED_FILE`, copying caller `bytes` range into loop-owned staging mapping; result bytes written. | stable (additive) |
+| `uring_register_buffers(loop, count u32, buf_size u64) -> bool` | `io alloc` | Register fixed-buffer pool (`count` 1..64, `buf_size` 1..1 MiB); false/errno on unsupported/invalid/already-registered/failure. | stable (additive) |
+| `uring_unregister_buffers(loop i64) -> bool` | `io alloc` | Unregister/release fixed-buffer pool; false/`EAGAIN` while a pool buffer is busy or `EBADF` when none registered/unsupported. | stable (additive) |
+| `submit_read_fixed(loop, file_index u32, buf_index u32, len u64, offset u64, token u64, deadline_ms i64) -> i64` | `io alloc` | `IORING_OP_READ_FIXED` with fixed file and registered buffer; bytes via `ready_data`; result bytes read. | stable (additive) |
+| `submit_write_fixed(loop, file_index u32, buf_index u32, data string, offset u64, token u64, deadline_ms i64) -> i64` | `io alloc` | `IORING_OP_WRITE_FIXED` with fixed file and registered buffer (data copied into pool buffer); result bytes written. | stable (additive) |
+| `uring_registered_file_ops(loop i64) -> u64` | `io alloc` | Successful fixed-file raw submissions; `0` non-io_uring/invalid. | stable (additive) |
+| `uring_registered_buf_ops(loop i64) -> u64` | `io alloc` | Successful fixed-buffer raw submissions; `0` non-io_uring/invalid. | stable (additive) |
+| `uring_sqpoll_active(loop i64) -> bool` | `io alloc` | True when the loop's raw opt ring used `IORING_SETUP_SQPOLL`. | stable (additive) |
+| `submit_accept_multi(loop, fd i64, token u64, deadline_ms i64) -> i64` | `io alloc` | Multishot accept (`IORING_ACCEPT_MULTISHOT`): each accepted connection appends a ready entry (token, event_read, `ready_result` fd) while the op stays pending; terminal CQE/cancel completes it. | stable (additive) |
+| `uring_setup_buf_ring(loop, bgid u32, entries u32, buf_size u64) -> bool` | `io alloc` | Map/register provided buffer ring (entries power of two 1..64, buffer size 1..64 KiB) for multishot recv; false/errno on failure/unsupported/invalid/already active. | stable (additive) |
+| `submit_recv_multi(loop, fd i64, token u64, deadline_ms i64) -> i64` | `io alloc` | Multishot recv (`IOSQE_BUFFER_SELECT` + `IORING_RECV_MULTISHOT`): each chunk appends a ready entry (`ready_data`/`ready_result`) while op stays pending; provided buffers recycled. | stable (additive) |
+| `uring_multishot_accept_cqes(loop i64) -> u64` | `io alloc` | Delivered multishot accept CQEs (including terminal); `0` non-io_uring/invalid. | stable (additive) |
+| `uring_multishot_recv_cqes(loop i64) -> u64` | `io alloc` | Delivered multishot recv CQEs (including terminal); `0` non-io_uring/invalid. | stable (additive) |
+| `uring_async_cancels(loop i64) -> u64` | `io alloc` | `IORING_OP_ASYNC_CANCEL` SQEs queued for cancelled raw opt ops; `0` non-io_uring/invalid. | stable (additive) |
 | `op_begin(loop i64, kind u32, token u64, deadline_ms i64) -> i64` | `io alloc` | Begin a pending operation. `deadline_ms == 0` means no deadline; `> 0` stores `now + deadline_ms * 1_000_000` ns on the monotonic clock; `< 0` or overflow is rejected. Returns positive monotonic per-loop id, or `-1` on invalid/freed/stopped loop, bad deadline, id exhaustion (`2^31 - 1` ops) or table exhaustion (16384 slots). | stable |
 | `op_finish(loop i64, op i64, result i64, err i64) -> bool` | `io alloc` | Transition pending -> completed, store `result`/`err`, and append one completion record. `false` if not pending/known or the 4096-record completion queue is full (state stays pending). | stable |
 | `op_cancel(loop i64, op i64) -> bool` | `io alloc` | Transition pending -> cancelled without appending a completion. `false` if not pending/known (including completed/cancelled/cross-loop/forged/freed-loop ids). | stable |
@@ -432,7 +482,9 @@ without a TLS `close_notify` record (peer `close_notify` is recognized on read).
 
 Public facade for provider selection, probing, io_uring operations and
 completion-queue observability. Every function is `stable (additive)`; all are
-`(effects io alloc)` except `provider_*` constants `(effects)`.
+`(effects io alloc)` except `provider_*` constants `(effects)`. The Phase 2
+opt-in io_uring functions listed in the module `anio` table above are exported
+by module `anio` only.
 
 | Signature | Semantics and failure rules |
 | --- | --- |
@@ -940,11 +992,18 @@ module):
   no retention of arbitrarily old recycled op slots.
 - No thread-safe op submission or cross-thread completion; loop mutation stays
   single-threaded.
-- io_uring kernel async-cancel, multishot accept/recv, provided-buffer rings,
-  SQPOLL, registered files/buffers and direct file-operation acceleration are
-  not implemented in this slice; cancellation uses deterministic dead-letter
-  draining, and the io_uring provider is bounded by the `std.os` 128-request
-  table shared with internal wait timeouts and fd poll registrations.
+- The Phase 2 opt-in io_uring slice implements batched submit/harvest,
+  registered files/buffers, optional SQPOLL, multishot accept/recv with a
+  provided buffer ring, fixed-file/fixed-buffer operations and
+  `IORING_OP_ASYNC_CANCEL` for raw opt ops, with per-host capability probes
+  and explicit epoll fallback/reason. Not guaranteed/implemented yet:
+  `IOSQE_IO_LINK`, `IOSQE_CQE_SKIP_SUCCESS`, SQPOLL CPU affinity, provided
+  buffer incremental/bundle modes, adaptive busy polling, and kernel
+  async-cancel for legacy high-level ring requests (still dead-letter drained).
+  Raw opt resources are bounded (64 SQ entries, 128 shared request slots, 64
+  file slots, 64 registered buffers <= 1 MiB each, one provided buffer ring
+  <= 64 entries x 64 KiB); legacy high-level requests share the 128-request
+  table with internal wait timeouts/fd poll registrations.
 - No unified UDP operation API or thread-pool fallback yet; `anio.udp`
   provides connected-datagram helpers driven by `add_fd`, `anio.dns` adds one
   loop-owned connected-UDP receive action (`aux3 = 5`, kind 4101) for async DNS
@@ -1093,7 +1152,17 @@ closed-fd `EBADF` completion, raw `std.os` ring and loop request/fd-table
 `ANIO_IO_URING_DISABLE=1` `ENOSYS` probe/fallback/skip. The interpreter's fixed
 1,000,000-step budget keeps full-size counts native-only (matching
 `docs/BENCHMARKS.md`), while interpreter/native parity uses the reduced
-profile. `make bench-matrix-test` runs the benchmark drivers in quick
+profile. `make uring-opt-test` runs
+`tests/anio_uring_opt_smoke.py` in interpreter and native modes with identical
+output (capability probes with truthful SKIP lines, explicit epoll fallback
+with recorded reason/errno, batched NOP submit/harvest, fixed-file/fixed-buffer
+ops with caller-buffer copyback and `ready_data`, SQPOLL, multishot accept and
+multishot recv with provided buffer ring and async-cancel cleanup, plus the
+pure-AnLang `bench/anl/anio_uring_opt_bench.anl` schema-1 comparison JSON,
+lenient positive and strict negative gate output and an
+`ANIO_IO_URING_DISABLE=1` skip/fallback run); the committed measured sample is
+`bench/results/linux-uring-opt-2026-12-22-zwy-unbuntu26.json` and is
+summarised in [BENCHMARKS.md](BENCHMARKS.md). `make bench-matrix-test` runs the benchmark drivers in quick
 interpreter+native mode, then the full matrix (`bench/run.sh --matrix --reps 5`)
 and validates `bench/results/<date>-<host>.json`/`.md`: medians recomputed from
 raw runs, Phase 1 gate ratios/geomeans, Phase 2 target status and unverified

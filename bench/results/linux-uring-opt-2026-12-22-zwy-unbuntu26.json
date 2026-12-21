@@ -1,0 +1,395 @@
+{
+  "schema": 1,
+  "date": "2026-12-22",
+  "mode": "quick",
+  "exec_modes": [
+    "native"
+  ],
+  "host": "zwy-unbuntu26",
+  "kernel": "7.3.0-15-generic",
+  "arch": "x86_64",
+  "anlang_root": "/home/zwy/AnLangCode",
+  "command": "python3 tests/anio_uring_opt_smoke.py",
+  "probes": {
+    "available": true,
+    "capabilities": 63,
+    "capability_errors": {
+      "batch": {
+        "supported": true,
+        "errno": 0
+      },
+      "files": {
+        "supported": true,
+        "errno": 0
+      },
+      "buffers": {
+        "supported": true,
+        "errno": 0
+      },
+      "sqpoll": {
+        "supported": true,
+        "errno": 0
+      },
+      "multishot_accept": {
+        "supported": true,
+        "errno": 0
+      },
+      "multishot_recv": {
+        "supported": true,
+        "errno": 0
+      }
+    }
+  },
+  "results": [
+    {
+      "exec_mode": "native",
+      "backend": "epoll",
+      "workload": "op",
+      "status": "ok",
+      "metrics": {
+        "count": 8192,
+        "throughput_per_s": 29050263.48078328,
+        "p50_ns": 8755,
+        "p99_ns": 9995,
+        "max_ns": 9995,
+        "elapsed_ns": 281994,
+        "batch_latencies_ns": [
+          8738,
+          8739,
+          8741,
+          8741,
+          8741,
+          8743,
+          8744,
+          8747,
+          8748,
+          8748,
+          8749,
+          8750,
+          8752,
+          8752,
+          8753,
+          8755,
+          8755,
+          8758,
+          8759,
+          8763,
+          8764,
+          8764,
+          8767,
+          8767,
+          8767,
+          8768,
+          8768,
+          8769,
+          8769,
+          8769,
+          8774,
+          9995
+        ],
+        "batches": 32
+      }
+    },
+    {
+      "exec_mode": "native",
+      "backend": "io_uring",
+      "workload": "op",
+      "status": "ok",
+      "metrics": {
+        "count": 8192,
+        "throughput_per_s": 29085641.44987946,
+        "p50_ns": 8768,
+        "p99_ns": 9234,
+        "max_ns": 9234,
+        "elapsed_ns": 281651,
+        "batch_latencies_ns": [
+          8742,
+          8743,
+          8743,
+          8752,
+          8753,
+          8754,
+          8757,
+          8757,
+          8758,
+          8758,
+          8761,
+          8762,
+          8763,
+          8765,
+          8767,
+          8768,
+          8768,
+          8772,
+          8773,
+          8773,
+          8774,
+          8777,
+          8779,
+          8781,
+          8782,
+          8785,
+          8791,
+          8791,
+          8791,
+          8795,
+          8806,
+          9234
+        ],
+        "batches": 32
+      }
+    },
+    {
+      "exec_mode": "native",
+      "backend": "io_uring_batch1",
+      "workload": "nop_batch",
+      "status": "ok",
+      "metrics": {
+        "count": 512,
+        "throughput_per_s": 2269835.569919359,
+        "p50_ns": 6653,
+        "p99_ns": 15465,
+        "max_ns": 15465,
+        "elapsed_ns": 225567,
+        "batch_latencies_ns": [
+          6466,
+          6468,
+          6522,
+          6524,
+          6533,
+          6536,
+          6545,
+          6554,
+          6557,
+          6572,
+          6581,
+          6583,
+          6588,
+          6591,
+          6620,
+          6646,
+          6653,
+          6661,
+          6682,
+          6682,
+          6685,
+          6722,
+          6777,
+          6797,
+          6820,
+          6890,
+          6924,
+          6927,
+          7335,
+          7853,
+          8221,
+          15465
+        ],
+        "batches": 32
+      }
+    },
+    {
+      "exec_mode": "native",
+      "backend": "io_uring_batch16",
+      "workload": "nop_batch",
+      "status": "ok",
+      "metrics": {
+        "count": 512,
+        "throughput_per_s": 2718242.486342424,
+        "p50_ns": 5717,
+        "p99_ns": 9048,
+        "max_ns": 9048,
+        "elapsed_ns": 188357,
+        "batch_latencies_ns": [
+          5543,
+          5581,
+          5587,
+          5590,
+          5596,
+          5601,
+          5627,
+          5636,
+          5642,
+          5646,
+          5654,
+          5656,
+          5665,
+          5674,
+          5681,
+          5694,
+          5717,
+          5727,
+          5734,
+          5738,
+          5766,
+          5790,
+          5796,
+          5842,
+          5845,
+          5876,
+          6043,
+          6077,
+          6080,
+          6152,
+          6441,
+          9048
+        ],
+        "batches": 32
+      }
+    },
+    {
+      "exec_mode": "native",
+      "backend": "io_uring_fixed",
+      "workload": "fixed_io",
+      "status": "ok",
+      "metrics": {
+        "count": 256,
+        "throughput_per_s": 851825.6020177619,
+        "p50_ns": 9213,
+        "p99_ns": 12978,
+        "max_ns": 12978,
+        "elapsed_ns": 300531,
+        "batch_latencies_ns": [
+          8383,
+          8448,
+          8574,
+          8713,
+          8741,
+          8789,
+          8796,
+          8814,
+          8845,
+          8889,
+          8898,
+          8929,
+          8983,
+          9024,
+          9073,
+          9128,
+          9213,
+          9252,
+          9476,
+          9482,
+          9483,
+          9544,
+          9597,
+          9779,
+          9786,
+          9874,
+          9916,
+          9918,
+          9942,
+          9988,
+          10615,
+          12978
+        ],
+        "batches": 32
+      }
+    }
+  ],
+  "comparisons": [
+    {
+      "name": "op_io_uring_vs_epoll",
+      "exec_mode": "native",
+      "workload": "op",
+      "baseline": "epoll",
+      "candidate": "io_uring"
+    },
+    {
+      "name": "nop_batch16_vs_batch1",
+      "exec_mode": "native",
+      "workload": "nop_batch",
+      "baseline": "io_uring_batch1",
+      "candidate": "io_uring_batch16"
+    }
+  ],
+  "raw_outputs": [
+    "OPT_BENCH_CONFIG batches=32\nOPT_BENCH backend=epoll workload=op status=ok count=8192 elapsed_ns=281994 p50_ns=8755 p99_ns=9995 max_ns=9995 latencies_ns=8738,8739,8741,8741,8741,8743,8744,8747,8748,8748,8749,8750,8752,8752,8753,8755,8755,8758,8759,8763,8764,8764,8767,8767,8767,8768,8768,8769,8769,8769,8774,9995\nOPT_BENCH backend=io_uring workload=op status=ok count=8192 elapsed_ns=281651 p50_ns=8768 p99_ns=9234 max_ns=9234 latencies_ns=8742,8743,8743,8752,8753,8754,8757,8757,8758,8758,8761,8762,8763,8765,8767,8768,8768,8772,8773,8773,8774,8777,8779,8781,8782,8785,8791,8791,8791,8795,8806,9234\nOPT_BENCH backend=io_uring_batch1 workload=nop_batch status=ok count=512 elapsed_ns=225567 p50_ns=6653 p99_ns=15465 max_ns=15465 latencies_ns=6466,6468,6522,6524,6533,6536,6545,6554,6557,6572,6581,6583,6588,6591,6620,6646,6653,6661,6682,6682,6685,6722,6777,6797,6820,6890,6924,6927,7335,7853,8221,15465\nOPT_BENCH backend=io_uring_batch16 workload=nop_batch status=ok count=512 elapsed_ns=188357 p50_ns=5717 p99_ns=9048 max_ns=9048 latencies_ns=5543,5581,5587,5590,5596,5601,5627,5636,5642,5646,5654,5656,5665,5674,5681,5694,5717,5727,5734,5738,5766,5790,5796,5842,5845,5876,6043,6077,6080,6152,6441,9048\nOPT_BENCH backend=io_uring_fixed workload=fixed_io status=ok count=256 elapsed_ns=300531 p50_ns=9213 p99_ns=12978 max_ns=12978 latencies_ns=8383,8448,8574,8713,8741,8789,8796,8814,8845,8889,8898,8929,8983,9024,9073,9128,9213,9252,9476,9482,9483,9544,9597,9779,9786,9874,9916,9918,9942,9988,10615,12978\nOPT_BENCH_DONE\n"
+  ],
+  "gate": {
+    "status": "PASS",
+    "criteria": {
+      "min_throughput_ratio": 0.97,
+      "max_latency_ratio": 1.05
+    },
+    "rows": [
+      {
+        "exec_mode": "native",
+        "comparison": "op_io_uring_vs_epoll",
+        "baseline": "epoll",
+        "candidate": "io_uring",
+        "workload": "op",
+        "status": "pass",
+        "throughput_ratio": 1.00121781921598,
+        "p50_ratio": 1.0014848657909765,
+        "p99_ratio": 0.9238619309654827,
+        "baseline_throughput_per_s": 29050263.48078328,
+        "candidate_throughput_per_s": 29085641.44987946,
+        "baseline_p50_ns": 8755,
+        "candidate_p50_ns": 8768,
+        "baseline_p99_ns": 9995,
+        "candidate_p99_ns": 9234
+      },
+      {
+        "exec_mode": "native",
+        "comparison": "nop_batch16_vs_batch1",
+        "baseline": "io_uring_batch1",
+        "candidate": "io_uring_batch16",
+        "workload": "nop_batch",
+        "status": "pass",
+        "throughput_ratio": 1.1975503963218779,
+        "p50_ratio": 0.8593115887569518,
+        "p99_ratio": 0.5850630455868089,
+        "baseline_throughput_per_s": 2269835.569919359,
+        "candidate_throughput_per_s": 2718242.486342424,
+        "baseline_p50_ns": 6653,
+        "candidate_p50_ns": 5717,
+        "baseline_p99_ns": 15465,
+        "candidate_p99_ns": 9048
+      }
+    ]
+  },
+  "parity_gate": {
+    "status": "PASS",
+    "criteria": {
+      "min_throughput_ratio": 0.97,
+      "max_latency_ratio": 1.05
+    },
+    "rows": [
+      {
+        "exec_mode": "native",
+        "comparison": "op_io_uring_vs_epoll",
+        "baseline": "epoll",
+        "candidate": "io_uring",
+        "workload": "op",
+        "status": "pass",
+        "throughput_ratio": 1.00121781921598,
+        "p50_ratio": 1.0014848657909765,
+        "p99_ratio": 0.9238619309654827,
+        "baseline_throughput_per_s": 29050263.48078328,
+        "candidate_throughput_per_s": 29085641.44987946,
+        "baseline_p50_ns": 8755,
+        "candidate_p50_ns": 8768,
+        "baseline_p99_ns": 9995,
+        "candidate_p99_ns": 9234
+      },
+      {
+        "exec_mode": "native",
+        "comparison": "nop_batch16_vs_batch1",
+        "baseline": "io_uring_batch1",
+        "candidate": "io_uring_batch16",
+        "workload": "nop_batch",
+        "status": "pass",
+        "throughput_ratio": 1.1975503963218779,
+        "p50_ratio": 0.8593115887569518,
+        "p99_ratio": 0.5850630455868089,
+        "baseline_throughput_per_s": 2269835.569919359,
+        "candidate_throughput_per_s": 2718242.486342424,
+        "baseline_p50_ns": 6653,
+        "candidate_p50_ns": 5717,
+        "baseline_p99_ns": 15465,
+        "candidate_p99_ns": 9048
+      }
+    ]
+  }
+}

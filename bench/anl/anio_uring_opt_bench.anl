@@ -1,0 +1,297 @@
+(anl 1
+  (module anio_uring_opt_bench)
+
+  (import "../../src/anio.anl"
+    (only loop_new_with_backend loop_new_uring_opts loop_free loop_backend
+          loop_fallback_error loop_fallback_reason loop_opt_features
+          op_begin op_finish clear_completions completion_count poll
+          submit_nop uring_flush uring_register_file uring_register_buffers
+          uring_unregister_buffers submit_write_fixed submit_read_fixed))
+  (import "std/os.anl" (only file_open_rw fd_close))
+  (import "std/env.anl" (only (get env_get)))
+  (import "std/string.anl" (only println_string (parse_u64_or bench_parse_u64_or)))
+  (import "std/time.anl" (only monotonic_ns))
+
+  ; Reproducible Phase 2 opt-in io_uring benchmark driver (pure AnLang).
+  ; Prints machine-readable OPT_BENCH lines:
+  ;   backend=<epoll|io_uring|io_uring_batch1|io_uring_batch16|io_uring_fixed>
+  ;   workload=<op|nop_batch|fixed_io> status=<ok|skip> ...
+  ; When an io_uring loop falls back to epoll or a feature is unsupported the
+  ; row is status=skip with fallback_reason/fallback_errno (never fabricated
+  ; timings). Environment:
+  ;   ANIO_OPT_BENCH_BATCHES  batches per workload (default 16, clamped 1..64)
+  ;   ANIO_OPT_BENCH_FILE     temp file path for fixed_io (default /tmp/...)
+
+  (fn sort_u64
+    (private)
+    (params (h i64) (n u64)) (ret unit) (effects alloc)
+    (let i (const u64 0))
+    (while (lt i n) (do
+      (let mi i)
+      (let mv (bytes.load_u64_le h (mul i (const u64 8)) (const u64 0)))
+      (let j (add i (const u64 1)))
+      (while (lt j n) (do
+        (let v (bytes.load_u64_le h (mul j (const u64 8)) (const u64 0)))
+        (if (lt v mv)
+          (do (set mi j) (set mv v))
+          (do))
+        (set j (add j (const u64 1)))))
+      (if (ne mi i)
+        (do
+          (let a (bytes.load_u64_le h (mul i (const u64 8)) (const u64 0)))
+          (let sa (bytes.store_u64_le h (mul i (const u64 8)) mv))
+          (let sb (bytes.store_u64_le h (mul mi (const u64 8)) a)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const unit)))
+
+  (fn append_kv_u64
+    (private)
+    (params (line string) (key string) (v u64)) (ret string) (effects alloc)
+    (let out (str.concat line " "))
+    (set out (str.concat out key))
+    (set out (str.concat out "="))
+    (set out (str.concat out (str.from_u64 v)))
+    (return out))
+
+  (fn append_kv_i64
+    (private)
+    (params (line string) (key string) (v i64)) (ret string) (effects alloc)
+    (let out (str.concat line " "))
+    (set out (str.concat out key))
+    (set out (str.concat out "="))
+    (set out (str.concat out (str.from_i64 v)))
+    (return out))
+
+  (fn emit_skip
+    (private)
+    (params (backend string) (workload string) (reason string) (fr u64) (fe i64)) (ret unit) (effects io alloc)
+    (let line (str.concat "OPT_BENCH backend=" backend))
+    (set line (str.concat line " workload="))
+    (set line (str.concat line workload))
+    (set line (str.concat line " status=skip reason="))
+    (set line (str.concat line reason))
+    (set line (call append_kv_u64 line "fallback_reason" fr))
+    (set line (call append_kv_i64 line "fallback_errno" fe))
+    (call println_string line)
+    (return (const unit)))
+
+  (fn emit_ok
+    (private)
+    (params (backend string) (workload string) (count u64) (elapsed u64)
+            (h i64) (n u64)) (ret unit) (effects io alloc)
+    (call sort_u64 h n)
+    (let half (match (div n (const u64 2)) (ok hv) hv (err) (const u64 0)))
+    (let p50 (bytes.load_u64_le h (mul half (const u64 8)) (const u64 0)))
+    (let i99 (match (div (mul n (const u64 99)) (const u64 100)) (ok iv) iv (err) (const u64 0)))
+    (if (ge i99 n) (do (set i99 (sub n (const u64 1)))) (do))
+    (let p99 (bytes.load_u64_le h (mul i99 (const u64 8)) (const u64 0)))
+    (let mx (bytes.load_u64_le h (mul (sub n (const u64 1)) (const u64 8)) (const u64 0)))
+    (let line (str.concat "OPT_BENCH backend=" backend))
+    (set line (str.concat line " workload="))
+    (set line (str.concat line workload))
+    (set line (str.concat line " status=ok"))
+    (set line (call append_kv_u64 line "count" count))
+    (set line (call append_kv_u64 line "elapsed_ns" elapsed))
+    (set line (call append_kv_u64 line "p50_ns" p50))
+    (set line (call append_kv_u64 line "p99_ns" p99))
+    (set line (call append_kv_u64 line "max_ns" mx))
+    (set line (str.concat line " latencies_ns="))
+    (let i (const u64 0))
+    (while (lt i n) (do
+      (if (gt i (const u64 0))
+        (do (set line (str.concat line ",")))
+        (do))
+      (let v (bytes.load_u64_le h (mul i (const u64 8)) (const u64 0)))
+      (set line (str.concat line (str.from_u64 v)))
+      (set i (add i (const u64 1)))))
+    (call println_string line)
+    (return (const unit)))
+
+  (fn run_op_bench
+    (private)
+    (params (backend string) (is_uring u64) (batch_size u32) (batches u64))
+    (ret unit) (effects io alloc)
+    (let l (const i64 0))
+    (if (eq is_uring (const u64 0))
+      (do (set l (call loop_new_with_backend (const u32 1))))
+      (do (set l (call loop_new_uring_opts (const u32 1) batch_size))))
+    (if (le l (const i64 0))
+      (do
+        (call emit_skip backend "op" "SKIP:loop_create_failed" (const u64 0) (const i64 -1))
+        (return (const unit)))
+      (do))
+    (if (and (eq is_uring (const u64 1))
+             (ne (call loop_backend l) (const u32 3)))
+      (do
+        (call emit_skip backend "op" "SKIP:io_uring_fallback=epoll"
+              (cast wrap u64 (call loop_fallback_reason l))
+              (call loop_fallback_error l))
+        (call loop_free l)
+        (return (const unit)))
+      (do))
+    (let h (bytes.new (mul batches (const u64 8))))
+    (let hl (bytes.set_len h (mul batches (const u64 8))))
+    (let k (const u64 256))
+    (let start (call monotonic_ns))
+    (let b (const u64 0))
+    (while (lt b batches) (do
+      (let t0 (call monotonic_ns))
+      (let i (const u64 0))
+      (while (lt i k) (do
+        (let opid (call op_begin l (const u32 1) (add (mul b k) i) (const i64 0)))
+        (if (gt opid (const i64 0))
+          (do (let fin (call op_finish l opid (const i64 0) (const i64 0))))
+          (do))
+        (set i (add i (const u64 1)))))
+      (let cc (call clear_completions l))
+      (let t1 (call monotonic_ns))
+      (let st (bytes.store_u64_le h (mul b (const u64 8)) (sub t1 t0)))
+      (set b (add b (const u64 1)))))
+    (let end (call monotonic_ns))
+    (call emit_ok backend "op" (mul batches k) (sub end start) h batches)
+    (bytes.free h)
+    (call loop_free l)
+    (return (const unit)))
+
+  (fn run_nop_bench
+    (private)
+    (params (backend string) (batch_size u32) (batches u64))
+    (ret unit) (effects io alloc)
+    (let l (call loop_new_uring_opts (const u32 1) batch_size))
+    (if (le l (const i64 0))
+      (do
+        (call emit_skip backend "nop_batch" "SKIP:loop_create_failed" (const u64 0) (const i64 -1))
+        (return (const unit)))
+      (do))
+    (if (ne (call loop_backend l) (const u32 3))
+      (do
+        (call emit_skip backend "nop_batch" "SKIP:io_uring_fallback=epoll"
+              (cast wrap u64 (call loop_fallback_reason l))
+              (call loop_fallback_error l))
+        (call loop_free l)
+        (return (const unit)))
+      (do))
+    (let h (bytes.new (mul batches (const u64 8))))
+    (let hl (bytes.set_len h (mul batches (const u64 8))))
+    (let k (const u64 16))
+    (let start (call monotonic_ns))
+    (let b (const u64 0))
+    (while (lt b batches) (do
+      (let t0 (call monotonic_ns))
+      (let i (const u64 0))
+      (while (lt i k) (do
+        (let opid (call submit_nop l (add (mul b k) i) (const i64 5000)))
+        (set i (add i (const u64 1)))))
+      (let fl (call uring_flush l))
+      (let tries (const u64 0))
+      (while (and (lt (call completion_count l) k) (lt tries (const u64 200))) (do
+        (let pr (call poll l (const i64 100)))
+        (set tries (add tries (const u64 1)))))
+      (let ccc (call clear_completions l))
+      (let t1 (call monotonic_ns))
+      (let st (bytes.store_u64_le h (mul b (const u64 8)) (sub t1 t0)))
+      (set b (add b (const u64 1)))))
+    (let end (call monotonic_ns))
+    (call emit_ok backend "nop_batch" (mul batches k) (sub end start) h batches)
+    (bytes.free h)
+    (call loop_free l)
+    (return (const unit)))
+
+  (fn run_fixed_bench
+    (private)
+    (params (backend string) (batches u64) (path string)) (ret unit) (effects io alloc)
+    (let l (call loop_new_uring_opts (const u32 6) (const u32 16)))
+    (if (le l (const i64 0))
+      (do
+        (call emit_skip backend "fixed_io" "SKIP:loop_create_failed" (const u64 0) (const i64 -1))
+        (return (const unit)))
+      (do))
+    (if (ne (call loop_backend l) (const u32 3))
+      (do
+        (call emit_skip backend "fixed_io" "SKIP:io_uring_fallback=epoll"
+              (cast wrap u64 (call loop_fallback_reason l))
+              (call loop_fallback_error l))
+        (call loop_free l)
+        (return (const unit)))
+      (do))
+    (let k (const u64 8))
+    (let bsize (const u64 256))
+    (let len (const u64 16))
+    (let data "fixed-bench-data")
+    (let fd (call file_open_rw path))
+    (if (lt fd (const i64 0))
+      (do
+        (call emit_skip backend "fixed_io" "SKIP:file_open_failed" (const u64 0) (const i64 -1))
+        (call loop_free l)
+        (return (const unit)))
+      (do))
+    (let okfile (call uring_register_file l (const u32 0) fd))
+    (let okbuf (call uring_register_buffers l (const u32 8) bsize))
+    (if (or (not okfile) (not okbuf))
+      (do
+        (call emit_skip backend "fixed_io" "SKIP:fixed_registration_failed"
+              (const u64 0) (const i64 -1))
+        (let ubu (call uring_unregister_buffers l))
+        (let cfd0 (call fd_close fd))
+        (call loop_free l)
+        (return (const unit)))
+      (do))
+    ; prime K buffers/offsets once
+    (let pi (const u64 0))
+    (while (lt pi k) (do
+      (let opw (call submit_write_fixed l (const u32 0) (cast wrap u32 pi) data
+                    (mul pi bsize) (add (const u64 1000) pi) (const i64 5000)))
+      (set pi (add pi (const u64 1)))))
+    (let pfl (call uring_flush l))
+    (let ptries (const u64 0))
+    (while (and (lt (call completion_count l) k) (lt ptries (const u64 200))) (do
+      (let pp (call poll l (const i64 100)))
+      (set ptries (add ptries (const u64 1)))))
+    (let pcc (call clear_completions l))
+    (let h (bytes.new (mul batches (const u64 8))))
+    (let hl (bytes.set_len h (mul batches (const u64 8))))
+    (let start (call monotonic_ns))
+    (let b (const u64 0))
+    (while (lt b batches) (do
+      (let t0 (call monotonic_ns))
+      (let i (const u64 0))
+      (while (lt i k) (do
+        (let opr (call submit_read_fixed l (const u32 0) (cast wrap u32 i)
+                       len (mul i bsize)
+                       (add (const u64 2000) (add (mul b k) i)) (const i64 5000)))
+        (set i (add i (const u64 1)))))
+      (let fl (call uring_flush l))
+      (let tries (const u64 0))
+      (while (and (lt (call completion_count l) k) (lt tries (const u64 200))) (do
+        (let pr (call poll l (const i64 100)))
+        (set tries (add tries (const u64 1)))))
+      (let ccc (call clear_completions l))
+      (let t1 (call monotonic_ns))
+      (let st (bytes.store_u64_le h (mul b (const u64 8)) (sub t1 t0)))
+      (set b (add b (const u64 1)))))
+    (let end (call monotonic_ns))
+    (call emit_ok backend "fixed_io" (mul batches k) (sub end start) h batches)
+    (bytes.free h)
+    (let ubr (call uring_unregister_buffers l))
+    (let cfd2 (call fd_close fd))
+    (call loop_free l)
+    (return (const unit)))
+
+  (fn main
+    (params) (ret u32) (effects io alloc)
+    (let bs (call bench_parse_u64_or (call env_get "ANIO_OPT_BENCH_BATCHES") (const u64 16)))
+    (if (eq bs (const u64 0)) (do (set bs (const u64 1))) (do))
+    (if (gt bs (const u64 64)) (do (set bs (const u64 64))) (do))
+    (let path (call env_get "ANIO_OPT_BENCH_FILE"))
+    (if (eq (str.len path) (const u64 0))
+      (do (set path "/tmp/anio_uring_opt_bench.dat"))
+      (do))
+    (call println_string (str.concat "OPT_BENCH_CONFIG batches=" (str.from_u64 bs)))
+    (call run_op_bench "epoll" (const u64 0) (const u32 16) bs)
+    (call run_op_bench "io_uring" (const u64 1) (const u32 16) bs)
+    (call run_nop_bench "io_uring_batch1" (const u32 1) bs)
+    (call run_nop_bench "io_uring_batch16" (const u32 16) bs)
+    (call run_fixed_bench "io_uring_fixed" bs path)
+    (call println_string "OPT_BENCH_DONE")
+    (return (const u32 0))))
