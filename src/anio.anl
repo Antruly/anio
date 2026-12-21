@@ -39,8 +39,8 @@
   ; IOCP registrations are 32 bytes: fd, token, events, active, reserved x2.
   ; IOCP pending submissions are 96 bytes: fd, op_id, kind, token, state,
   ; result, error, data_off, data_len, order, reserved x2.
-  ; Op records are 128 bytes: state, kind, token, op_id, result, error,
-  ; deadline_ns, reuse link, aux0..aux3 (u64 each), four reserved words.
+  ; Op records are 96 bytes: state, kind, token, op_id, result, error,
+  ; deadline_ns, reuse link and aux0..aux3 (u64 each).
   ; Aux fields are used by event-driven op helpers: for action ops (aux3 != 0)
   ; aux0 is the fd, aux1 an owned bytes buffer handle, aux2 an argument/offset
   ; and aux3 the built-in action code (1 connect, 2 accept, 3 recv, 4 send).
@@ -556,7 +556,7 @@
         (call close_pair epfd wake)
         (return (const i64 0)))
       (do))
-    (let optab (call alloc_zeroed (const u64 8192)))
+    (let optab (call alloc_zeroed (const u64 6144)))
     (if (le optab (const i64 0))
       (do
         (bytes.free state)
@@ -625,7 +625,7 @@
         (let c2 (call iocp_close iocp))
         (return (const i64 0)))
       (do))
-    (let optab (call alloc_zeroed (const u64 8192)))
+    (let optab (call alloc_zeroed (const u64 6144)))
     (if (le optab (const i64 0))
       (do
         (bytes.free state)
@@ -803,7 +803,7 @@
       (do
         (let s (const u64 0))
         (while (lt s opused) (do
-          (let base (mul s (const u64 128)))
+          (let base (mul s (const u64 96)))
           (let act (bytes.load_u64_le optab (add base (const u64 88)) (const u64 0)))
           (if (ne act (const u64 0))
             (do
@@ -948,7 +948,7 @@
     (let i (const u64 0))
     (let found (const u64 18446744073709551615))
     (while (and (eq found (const u64 18446744073709551615)) (lt i used)) (do
-      (let base (mul i (const u64 128)))
+      (let base (mul i (const u64 96)))
       (let st (bytes.load_u64_le op_h base (const u64 0)))
       (if (and (ne st (const u64 0))
                (eq (bytes.load_u64_le op_h (add base (const u64 24)) (const u64 0)) idu))
@@ -962,7 +962,7 @@
     (params (loop i64) (slot u64)) (ret unit) (effects io alloc)
     (let op_h (cast wrap i64 (call load_field loop (const u64 80))))
     (let head (call load_field loop (const u64 144)))
-    (let base (mul slot (const u64 128)))
+    (let base (mul slot (const u64 96)))
     (let w (bytes.store_u64_le op_h (add base (const u64 56)) head))
     (call store_field loop (const u64 144) (add slot (const u64 1)))
     (return (const unit)))
@@ -977,7 +977,7 @@
     (if (and (ne head (const u64 0)) (le head used))
       (do
         (let slot (sub head (const u64 1)))
-        (let base (mul slot (const u64 128)))
+        (let base (mul slot (const u64 96)))
         (let next (bytes.load_u64_le op_h (add base (const u64 56)) (const u64 0)))
         (call store_field loop (const u64 144) next)
         (return slot))
@@ -991,7 +991,7 @@
       (do (return (const u64 18446744073709551615)))
       (do))
     (let newcap (add cap (const u64 64)))
-    (let total (mul newcap (const u64 128)))
+    (let total (mul newcap (const u64 96)))
     (if (not (bytes.reserve op_h total))
       (do (return (const u64 18446744073709551615)))
       (do))
@@ -1064,7 +1064,7 @@
     (params (loop i64) (slot u64) (result i64) (err i64) (keep_buf bool))
     (ret bool) (effects io alloc)
     (let op_h (cast wrap i64 (call load_field loop (const u64 80))))
-    (let base (mul slot (const u64 128)))
+    (let base (mul slot (const u64 96)))
     (let st (bytes.load_u64_le op_h base (const u64 0)))
     (if (ne st (const u64 1))
       (do (return (const bool false)))
@@ -1102,7 +1102,7 @@
     (let best (const u64 0))
     (let i (const u64 0))
     (while (lt i used) (do
-      (let base (mul i (const u64 128)))
+      (let base (mul i (const u64 96)))
       (let st (bytes.load_u64_le op_h base (const u64 0)))
       (if (eq st (const u64 1))
         (do
@@ -1125,7 +1125,7 @@
     (let best_id (const u64 18446744073709551615))
     (let i (const u64 0))
     (while (lt i cap) (do
-      (let base (mul i (const u64 128)))
+      (let base (mul i (const u64 96)))
       (let st (bytes.load_u64_le op_h base (const u64 0)))
       (if (eq st (const u64 1))
         (do
@@ -1161,7 +1161,7 @@
       (if (eq slot (const u64 18446744073709551615))
         (do (set looping (const bool false)))
         (do
-          (let base (mul slot (const u64 128)))
+          (let base (mul slot (const u64 96)))
           (let idu (bytes.load_u64_le op_h (add base (const u64 24)) (const u64 0)))
           (let ok (call op_finish_slot loop slot (const i64 0)
                     (call err_timeout) (const bool false)))
@@ -1212,7 +1212,7 @@
     (let op_h (cast wrap i64 (call load_field loop (const u64 80))))
     (let tag (call load_field loop (const u64 128)))
     (let idu (bor (shl next (const u64 32)) tag))
-    (let base (mul slot (const u64 128)))
+    (let base (mul slot (const u64 96)))
     (call op_free_buf op_h base)
     (let s1 (bytes.store_u64_le op_h base (const u64 1)))
     (let s2 (bytes.store_u64_le op_h (add base (const u64 8)) (cast wrap u64 kind)))
@@ -1262,7 +1262,7 @@
       (do (return (const bool false)))
       (do))
     (let op_h (cast wrap i64 (call load_field loop (const u64 80))))
-    (let base (mul slot (const u64 128)))
+    (let base (mul slot (const u64 96)))
     (let st (bytes.load_u64_le op_h base (const u64 0)))
     (if (ne st (const u64 1))
       (do (return (const bool false)))
@@ -1294,7 +1294,7 @@
       (do (return (const u32 0)))
       (do))
     (let op_h (cast wrap i64 (call load_field loop (const u64 80))))
-    (let st (bytes.load_u64_le op_h (mul slot (const u64 128)) (const u64 0)))
+    (let st (bytes.load_u64_le op_h (mul slot (const u64 96)) (const u64 0)))
     (return (cast wrap u32 st)))
 
   (fn op_token
@@ -1308,7 +1308,7 @@
       (do (return (const u64 0)))
       (do))
     (let op_h (cast wrap i64 (call load_field loop (const u64 80))))
-    (let base (mul slot (const u64 128)))
+    (let base (mul slot (const u64 96)))
     (return (bytes.load_u64_le op_h (add base (const u64 16)) (const u64 0))))
 
   (fn op_kind
@@ -1322,7 +1322,7 @@
       (do (return (const u32 0)))
       (do))
     (let op_h (cast wrap i64 (call load_field loop (const u64 80))))
-    (let base (mul slot (const u64 128)))
+    (let base (mul slot (const u64 96)))
     (let k (bytes.load_u64_le op_h (add base (const u64 8)) (const u64 0)))
     (return (cast wrap u32 k)))
 
@@ -1337,7 +1337,7 @@
       (do (return (const i64 0)))
       (do))
     (let op_h (cast wrap i64 (call load_field loop (const u64 80))))
-    (let base (mul slot (const u64 128)))
+    (let base (mul slot (const u64 96)))
     (let r (bytes.load_u64_le op_h (add base (const u64 32)) (const u64 0)))
     (return (cast wrap i64 r)))
 
@@ -1352,7 +1352,7 @@
       (do (return (const i64 0)))
       (do))
     (let op_h (cast wrap i64 (call load_field loop (const u64 80))))
-    (let base (mul slot (const u64 128)))
+    (let base (mul slot (const u64 96)))
     (let e (bytes.load_u64_le op_h (add base (const u64 40)) (const u64 0)))
     (return (cast wrap i64 e)))
 
@@ -1368,7 +1368,7 @@
       (do (return (const bool false)))
       (do))
     (let op_h (cast wrap i64 (call load_field loop (const u64 80))))
-    (let base (mul slot (const u64 128)))
+    (let base (mul slot (const u64 96)))
     (let st (bytes.load_u64_le op_h base (const u64 0)))
     (if (ne st (const u64 1))
       (do (return (const bool false)))
@@ -1393,7 +1393,7 @@
       (do (return (const u64 0)))
       (do))
     (let op_h (cast wrap i64 (call load_field loop (const u64 80))))
-    (let base (mul slot (const u64 128)))
+    (let base (mul slot (const u64 96)))
     (let off (add base (add (const u64 64) (mul idx (const u64 8)))))
     (return (bytes.load_u64_le op_h off (const u64 0))))
 
@@ -1628,7 +1628,7 @@
     (private)
     (params (loop i64) (slot u64) (fd i64)) (ret unit) (effects io alloc)
     (let op_h (cast wrap i64 (call load_field loop (const u64 80))))
-    (let base (mul slot (const u64 128)))
+    (let base (mul slot (const u64 96)))
     (let so (call os_socket_error fd))
     (if (eq so (const i64 0))
       (do
@@ -1648,7 +1648,7 @@
     (private)
     (params (loop i64) (slot u64) (fd i64)) (ret unit) (effects io alloc)
     (let op_h (cast wrap i64 (call load_field loop (const u64 80))))
-    (let base (mul slot (const u64 128)))
+    (let base (mul slot (const u64 96)))
     (let nfd (call os_accept fd))
     (if (ge nfd (const i64 0))
       (do
@@ -1666,7 +1666,7 @@
     (private)
     (params (loop i64) (slot u64) (fd i64) (buf i64) (arg u64)) (ret unit) (effects io alloc)
     (let op_h (cast wrap i64 (call load_field loop (const u64 80))))
-    (let base (mul slot (const u64 128)))
+    (let base (mul slot (const u64 96)))
     (if (or (le buf (const i64 0)) (eq arg (const u64 0)))
       (do
         (let err0 (call os_errno))
@@ -1697,7 +1697,7 @@
     (private)
     (params (loop i64) (slot u64) (fd i64) (buf i64) (arg u64)) (ret unit) (effects io alloc)
     (let op_h (cast wrap i64 (call load_field loop (const u64 80))))
-    (let base (mul slot (const u64 128)))
+    (let base (mul slot (const u64 96)))
     (if (le buf (const i64 0))
       (do
         (let err0 (call os_errno))
@@ -1736,7 +1736,7 @@
     (private)
     (params (loop i64) (slot u64)) (ret unit) (effects io alloc)
     (let op_h (cast wrap i64 (call load_field loop (const u64 80))))
-    (let base (mul slot (const u64 128)))
+    (let base (mul slot (const u64 96)))
     (let st (bytes.load_u64_le op_h base (const u64 0)))
     (if (ne st (const u64 1))
       (do (return (const unit)))
