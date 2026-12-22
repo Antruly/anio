@@ -4,12 +4,13 @@ Status: **stable, pre-1.0** — API version **0.1** plus the additive,
 unreleased operation-model, TCP-operation, Windows IOCP, DNS,
 network-advanced (worker/cross-thread post/shutdown), TLS-transport, Linux
 io_uring backend (including the Phase 2 opt-in batch/registered/SQPOLL/
-SINGLE_ISSUER/deferred-taskrun slice and the persistent multishot accept/recv
-+ provided-buffer ring slice), POSIX signal-wakeup and async-file surfaces —
-baseline snapshot `ecb4328` — 2026-12-21; DNS, network-advanced,
-TLS-transport, io_uring, Phase 2 opt-in io_uring, multishot/provided-buffer
-io_uring, SQPOLL/SINGLE_ISSUER/deferred-taskrun loop options, signal-wakeup
-and async-file surfaces added 2026-12-22.
+SINGLE_ISSUER/deferred-taskrun slice, the persistent multishot accept/recv
++ provided-buffer ring slice and the bounded user-space adaptive busy-poll
+window slice), POSIX signal-wakeup and async-file surfaces — baseline snapshot
+`ecb4328` — 2026-12-21; DNS, network-advanced, TLS-transport, io_uring, Phase 2
+opt-in io_uring, multishot/provided-buffer io_uring,
+SQPOLL/SINGLE_ISSUER/deferred-taskrun loop options, busy-poll io_uring,
+signal-wakeup and async-file surfaces added 2026-12-22.
 This document is the normative statement of the public surface `std.anio` and
 other AnLang callers may depend on. "Stable" means the module ids, exported
 function names, parameter and return types, effect sets, sentinel return
@@ -383,6 +384,13 @@ growth.
 | `io_uring_link_probe() -> i64` | `io alloc` | Probe raw ring, shutdown opcode `34` and silent skip-success NOP; `0` or positive errno (`ENOSYS`/`EOPNOTSUPP`). | stable (additive) |
 | `io_uring_link_capabilities() -> u64` | `io alloc` | Probe link/skip support mask `3` or `0`. | stable (additive) |
 | `io_uring_link_capability_error(feature u32) -> i64` | `io alloc` | Probe feature bit `1`/`2`; `0` supported, `EINVAL` invalid, else positive probe errno. | stable (additive) |
+| `uring_busy_poll_max_us() -> u32` | `(effects)` | Maximum effective user-space io_uring busy-poll window (`1000` microseconds); larger requested values are clamped and the raw requested value recorded. | stable (additive) |
+| `uring_set_busy_poll(loop i64, spin_us i64) -> bool` | `io alloc` | Configure the bounded user-space busy-poll window in microseconds before blocking `poll` waits: `0` disables; values above `uring_busy_poll_max_us()` are clamped and the requested value recorded; negative or `> 4294967295` -> `false`/`EINVAL`; invalid/freed/stale loop -> `false`/`EBADF`; valid epoll/IOCP loop -> `false`/`ENOSYS`. User-space adaptive polling only; no kernel busy-poll privilege or `IORING_SETUP_SQPOLL` claim. | stable (additive) |
+| `uring_busy_poll_window(loop i64) -> u32` | `io alloc` | Effective clamped busy-poll window in microseconds (`0` disabled/unset, non-io_uring, invalid/freed). | stable (additive) |
+| `uring_busy_poll_requested(loop i64) -> u32` | `io alloc` | Last requested busy-poll window in microseconds before clamping (`0` never set/non-io_uring/invalid/freed). | stable (additive) |
+| `uring_busy_poll_spins(loop i64) -> u64` | `io alloc` | Busy-poll windows attempted at `poll` entry (only when a nonzero window is set and the poll would block); `0` disabled/non-io_uring/invalid/freed. | stable (additive) |
+| `uring_busy_poll_hits(loop i64) -> u64` | `io alloc` | Busy-poll windows that observed a completion before expiry (skipping the blocking wait); `0` disabled/non-io_uring/invalid/freed. | stable (additive) |
+| `uring_busy_poll_misses(loop i64) -> u64` | `io alloc` | Busy-poll windows that expired without a completion and fell through to the normal blocking wait; `0` disabled/non-io_uring/invalid/freed. | stable (additive) |
 | `op_begin(loop i64, kind u32, token u64, deadline_ms i64) -> i64` | `io alloc` | Begin a pending operation. `deadline_ms == 0` means no deadline; `> 0` stores `now + deadline_ms * 1_000_000` ns on the monotonic clock; `< 0` or overflow is rejected. Returns positive monotonic per-loop id, or `-1` on invalid/freed/stopped loop, bad deadline, id exhaustion (`2^31 - 1` ops) or table exhaustion (16384 slots). | stable |
 | `op_finish(loop i64, op i64, result i64, err i64) -> bool` | `io alloc` | Transition pending -> completed, store `result`/`err`, and append one completion record. `false` if not pending/known or the 4096-record completion queue is full (state stays pending). | stable |
 | `op_cancel(loop i64, op i64) -> bool` | `io alloc` | Transition pending -> cancelled without appending a completion. `false` if not pending/known (including completed/cancelled/cross-loop/forged/freed-loop ids). | stable |
@@ -630,6 +638,8 @@ link-chain subsets under short names.
 | `submit_write_ex/submit_shutdown/submit_close_ex/submit_write_shutdown_close(...) -> i64` | Forwarders to module `anio` link/skip submission helpers (same signatures/semantics). |
 | `uring_chain_state/error/failed_index/ops/completed/cancelled/op_id(...)`, `uring_link_chains*`, `uring_skip_success_*` | Forwarders to module `anio` chain status and counter helpers. |
 | `io_uring_link_probe/capabilities/capability_error(...)` | Forwarders to module `anio` link/skip capability probes. |
+| `busy_poll_max_us() -> u32`, `set_busy_poll(loop, spin_us) -> bool` | Forwarders to `uring_busy_poll_max_us` / `uring_set_busy_poll` (bounded user-space busy-poll window; `false`/`EBADF` or `ENOSYS` on invalid/freed/non-io_uring loops). |
+| `busy_poll_window(loop) -> u32`, `busy_poll_requested(loop) -> u32`, `busy_poll_spins(loop) -> u64`, `busy_poll_hits(loop) -> u64`, `busy_poll_misses(loop) -> u64` | Forwarders to the matching module `anio` busy-poll queries/counters. |
 
 ### Module `anio.file` (`src/anio_file.anl`)
 
@@ -1289,6 +1299,7 @@ ANLANG_ROOT=/home/zwy/AnLangCode make uring-test    # tests/anio_uring_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make uring-stress-test # tests/anio_uring_stress_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make bench-matrix-test # tests/anio_bench_matrix_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make uring-bench-test # tests/anio_uring_bench_smoke.py
+ANLANG_ROOT=/home/zwy/AnLangCode make uring-busypoll-test # tests/anio_uring_busypoll_smoke.py
 ```
 
 `make test` builds and runs an interpreter and native AnLang program covering
@@ -1445,6 +1456,19 @@ The Windows IOCP slice uses the `std.os` builtins `iocp_post` / `iocp_cancel`
 exported by AnLangCode main (`9f9e3f0`); on non-Windows these compile to
 ENOSYS stubs and are covered by AnLangCode's `tests/iocp_stub_smoke.py`.
 
+`make uring-busypoll-test` runs `tests/anio_uring_busypoll_smoke.py` in
+interpreter and native modes with identical output: positive busy-poll hit
+skips the blocking wait (no internal timeout SQE), timeout miss expires and
+falls through to the normal blocking wait, window `0`/unset preserves existing
+behavior with zero spins, over-max requests clamp and record the requested
+value, negative/freed loops return `EINVAL`/`EBADF`, epoll and
+`ANIO_IO_URING_DISABLE=1` fallback loops return `ENOSYS` with zero counters and
+unchanged epoll semantics, facade forwarders are checked, pending requests
+return to zero, `/proc/self/fd` is unchanged and a native AddressSanitizer/
+LeakSanitizer pass runs when `libasan` is available. The window is bounded
+user-space adaptive polling only and does not enable or claim kernel busy-poll
+or `IORING_SETUP_SQPOLL` privileges.
+
 A future AnLangCode consumer test, `tests/anio_adapter_smoke.py` invoked by
 `make anio-adapter-test`, should exercise the vendored thin adapter
 (`anlang/lib/std/anio.anl`) through the same public names: import acyclic
@@ -1466,7 +1490,8 @@ Pre-vendor checklist for any standard-library vendor PR:
 5. `make test`, `make tcp-test`, `make op-test`, `make op-tcp-test`,
    `make dns-test`, `make dns-cache-test`, `make net-advanced-test`,
    `make signal-wakeup-test`, `make tls-transport-test`, `make uring-test`,
-   `make uring-bench-test`, `make uring-stress-test` and `make file-test` green
+   `make uring-bench-test`, `make uring-busypoll-test`, `make uring-stress-test`
+   and `make file-test` green
    here, and the AnLangCode
    adapter conformance test green after vendoring; both changelogs updated.
 ## 9. References

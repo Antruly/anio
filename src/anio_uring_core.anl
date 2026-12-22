@@ -569,6 +569,25 @@
       (do))
     (return (call io_uring_register fd opcode arg_addr nr_args)))
 
+  (fn raw_ring_cq_pending
+    (doc "number of CQEs currently available on the raw ring (cq tail - head); 0 for invalid/empty rings")
+    (params (state i64)) (ret u64) (effects io alloc)
+    (if (or (le state (const i64 0)) (not (bytes.is_live state)))
+      (do (return (const u64 0)))
+      (do))
+    (let cq_base (bytes.load_u64_le state (const u64 24) (const u64 0)))
+    (if (eq cq_base (const u64 0))
+      (do (return (const u64 0)))
+      (do))
+    (let head_o (bytes.load_u64_le state (const u64 104) (const u64 0)))
+    (let tail_o (bytes.load_u64_le state (const u64 112) (const u64 0)))
+    (if (or (eq head_o (const u64 0)) (eq tail_o (const u64 0)))
+      (do (return (const u64 0)))
+      (do))
+    (let head (call host_ld_u32 cq_base head_o))
+    (let tail (call host_ld_u32 cq_base tail_o))
+    (return (band (sub tail head) (const u64 4294967295))))
+
   (fn raw_ring_harvest
     (doc "drain up to max_events (clamped to 64) CQEs into out bytes at 24-byte records (ud u64, res i64, flags u64); advances CQ head; returns count or -1/errno")
     (params (state i64) (max_events u32) (out i64)) (ret i64) (effects io alloc)

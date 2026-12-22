@@ -389,7 +389,10 @@ see §8.
   state handle, registered-file/buffer/provided-buffer-ring metadata,
   `/dev/zero` host-fd/scratch-mapping addresses and raw CQE output buffer at
   `512..871`, provided-buffer mode `0/1/2` at `872`, multishot per-operation
-  fallback count at `880` and last fallback errno at `888`), a 64 x 64-byte fd
+  fallback count at `880` and last fallback errno at `888`, requested
+  busy-poll window at `896`, effective clamped window at `904`, busy-poll
+  window/spin/hit/miss counters at `912/920/928`, and a one-batch pre-peeked
+  CQE snapshot count marker at `944`), a 64 x 64-byte fd
   registration table in the arena (shared by
   user `add_fd` registrations plus the loop-owned post-queue pipe read end and
   lazily created signal self-pipe read end, all polled with token `0`), and a
@@ -1033,6 +1036,40 @@ setup, `IORING_REGISTER_PROBE` support for shutdown opcode `34`, and
 `io_uring_link_capabilities` and `io_uring_link_capability_error` expose the
 result (`ENOSYS` unavailable, `EOPNOTSUPP` unsupported, `EINVAL` bad feature).
 
+Adaptive busy-poll window (pure AnLang, additive): `uring_set_busy_poll(loop,
+spin_us)` configures a bounded **user-space** busy-poll window in microseconds
+for valid io_uring loops (`uring_busy_poll_max_us() == 1000`; larger requests
+are clamped and the raw requested value is stored and returned by
+`uring_busy_poll_requested(loop)`, while `uring_busy_poll_window(loop)` reports
+the effective clamped value; `0` or an unset window disables the feature and
+keeps the exact existing poll path). Negative or `> 4294967295` values return
+`false`/`EINVAL`; invalid/freed/stale loops return `false`/`EBADF` and all
+queries return `0`; valid epoll/IOCP loops return `false`/`ENOSYS` and keep
+their existing semantics and zero counters (including explicit epoll fallback
+loops created with `ANIO_IO_URING_DISABLE=1`). At `poll_io_uring` entry, once
+per poll call and only when the computed wait is nonzero (would block) and the
+window is nonzero, `uring_busy_poll_spin` runs for at most the effective
+window: on the raw ring it calls non-blocking
+`io_uring_enter(GETEVENTS, min_complete=0)` and checks the mapped CQ ring
+tail/head (`raw_ring_cq_pending`); on the high-level ring it performs a
+non-blocking `io_uring_submit(0, 0)` flush and an `io_uring_peek` snapshot
+(the snapshot is consumed by the normal harvest path via ctl `944`). A hit
+(any available completion before expiry) increments `uring_busy_poll_hits` and
+skips the blocking wait (no internal timeout SQE is queued); a window that
+expires with no completion increments `uring_busy_poll_misses` and falls
+through to the unchanged blocking wait. `uring_busy_poll_spins` counts windows
+attempted (`spins == hits + misses`); all three counters are zero for non-
+io_uring/invalid/freed loops. This is a user-space adaptive spin only: it never
+enables, requires or claims kernel busy-poll (`SO_BUSY_POLL`) privileges or
+`IORING_SETUP_SQPOLL` (bit `8` remains a separate opt-in feature with its own
+capability probe and explicit fallback), and it introduces no C/C++ engine
+code. Covered by `tests/anio_uring_busypoll_smoke.py`
+(`make uring-busypoll-test`): positive hit, timeout miss with blocking-wait
+fallback, window 0/unset behavior, clamp + recorded request value, negative
+validation, epoll and `ANIO_IO_URING_DISABLE=1` fallback, facade forwarders,
+fd leak/pending-zero checks, interpreter/native parity and ASan/LSan when
+available.
+
 Bounds and truthful limits: the raw ring has 64 SQ entries; raw operations
 share the 128-slot request table with the high-level ring; at most 64 fixed
 file slots and 64 registered buffers (<= 1 MiB each) exist per loop; one
@@ -1041,9 +1078,10 @@ provided buffer mechanism (PBUF_RING or legacy PROVIDE_BUFFERS; <= 64 entries,
 `loop_free` releases all of them. The raw opt ring/host buffer pool is a
 Phase 2 reuse path, not a replacement for the legacy zero-copy `submit_read`/
 `submit_write` path on the high-level ring, and it does not implement SQPOLL
-CPU affinity, provided-buffer incremental/bundle modes or adaptive busy
-polling; `IOSQE_IO_LINK` and `IOSQE_CQE_SKIP_SUCCESS` are implemented by the
-link/skip slice above, and SQPOLL/`SINGLE_ISSUER`/deferred-taskrun option
+CPU affinity, provided-buffer incremental/bundle modes or kernel busy-poll
+privileges; `IOSQE_IO_LINK`/`IOSQE_CQE_SKIP_SUCCESS` are implemented by the
+link/skip slice above, the bounded user-space adaptive busy-poll window by the
+busy-poll slice above, and SQPOLL/`SINGLE_ISSUER`/deferred-taskrun option
 support is covered by `tests/anio_uring_sqpoll_smoke.py`
 (`make uring-sqpoll-test`) in interpreter and native modes. Kernel support is
 host-dependent and always reported through the capability probe; the

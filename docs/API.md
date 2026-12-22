@@ -14,8 +14,9 @@ additive Phase 2 opt-in io_uring surface (capability probing, batched
 submit/harvest, registered files/buffers, optional SQPOLL with idle/fallback
 handling, SINGLE_ISSUER, deferred taskrun and persistent multishot accept/recv
 with provided buffer ring, truthful per-operation fallback and explicit epoll
-fallback) is exported by module `anio`; the multishot/provided-buffer subset is
-also forwarded by module `anio.uring`.
+fallback, and the bounded user-space adaptive busy-poll window) is exported by
+module `anio`; the multishot/provided-buffer and busy-poll subsets are also
+forwarded by module `anio.uring`.
 POSIX signal-to-loop integration lives in module `anio.signal`
 (`src/anio_signal.anl`, see the section below); it uses the thin AnLangCode
 `std.process.signal_watch`/`signal_unwatch` self-pipe primitive.
@@ -294,6 +295,46 @@ probing; no caller should assume a host supports them.
 | `uring_multishot_fallback_error(loop) -> i64` | Positive OS errno recorded for the last multishot-to-per-op fallback (`ENOSYS`/`EINVAL`/`EOPNOTSUPP`); `0` when none/invalid/freed. |
 | `uring_multishot_accept_cqes(loop) -> u64`, `uring_multishot_recv_cqes(loop) -> u64` | Delivered multishot CQEs (including terminal CQEs). |
 | `uring_async_cancels(loop) -> u64` | `IORING_OP_ASYNC_CANCEL` SQEs queued for cancelled raw opt operations. |
+
+### io_uring adaptive busy-poll window (Linux, additive)
+
+These additive helpers configure a bounded **user-space** busy-poll window for
+io_uring loops. Before a `poll` call that would block (`timeout_ms != 0` and a
+positive computed wait), a loop with a nonzero window spins for at most the
+effective window issuing non-blocking completion checks: on the raw ring
+`io_uring_enter(GETEVENTS, min_complete=0)` followed by the mapped CQ
+tail/head availability check; on the high-level ring non-blocking
+`io_uring_submit(0, 0)` plus an `io_uring_peek` snapshot. A hit skips the
+blocking wait and increments `hits`; a window that expires without a completion
+records a `misses` and falls through to the normal blocking wait unchanged.
+Window `0` or never configured keeps the exact existing behavior and never
+increments `spins`. This is user-space adaptive polling only: it does not
+enable, require or claim kernel `IORING_SETUP_SQPOLL` / `SO_BUSY_POLL`
+privileges or kernel busy polling (bit `8` SQPOLL remains a separate opt-in
+feature with its own probe/fallback), and no C/C++ engine code is involved.
+Requested values above `uring_busy_poll_max_us()` (`1000` microseconds) are
+clamped and the raw request is recorded; negative or > `u32` max values fail
+with `EINVAL`. Invalid/freed/stale loops fail the setter with `EBADF` and read
+`0` from every query; epoll/IOCP loops fail the setter with `ENOSYS`, read `0`
+from every query and otherwise keep their existing semantics, including
+explicit epoll fallback loops created with `ANIO_IO_URING_DISABLE=1`.
+
+| Function | Description |
+| --- | --- |
+| `uring_busy_poll_max_us() -> u32` | Maximum effective busy-poll window (`1000` microseconds); larger requested values are clamped and recorded. |
+| `uring_set_busy_poll(loop i64, spin_us i64) -> bool` | Configure the busy-poll window in microseconds. `0` disables; values above the max are clamped; negative or `> 4294967295` fail with `EINVAL`. Returns `false` with `EBADF` for invalid/freed/stale loops and `false` with `ENOSYS` for valid epoll/IOCP loops. |
+| `uring_busy_poll_window(loop) -> u32` | Effective clamped window in microseconds; `0` when disabled, non-io_uring, or invalid/freed. |
+| `uring_busy_poll_requested(loop) -> u32` | Last requested window in microseconds before clamping (the raw requested value, e.g. `5000000` when clamped to `1000`); `0` when never set, non-io_uring, or invalid/freed. |
+| `uring_busy_poll_spins(loop) -> u64` | Number of busy-poll windows attempted at `poll` entry (one per qualifying `poll`; equals `hits + misses`); `0` when disabled, non-io_uring, or invalid/freed. |
+| `uring_busy_poll_hits(loop) -> u64` | Busy-poll windows that observed a completion before expiry (the blocking wait was skipped). |
+| `uring_busy_poll_misses(loop) -> u64` | Busy-poll windows that expired without a completion and fell through to the normal blocking wait. |
+
+`tests/anio_uring_busypoll_smoke.py` (`make uring-busypoll-test`) covers
+positive hit and timeout miss, window `0`/unset behavior, clamping and recorded
+request value, invalid/freed loop and negative-window validation, epoll and
+`ANIO_IO_URING_DISABLE=1` fallback loops, `anio.uring` facade forwarders, fd
+leak and pending-request cleanup, interpreter/native parity and an
+ASan/LSan native pass when available.
 
 ### io_uring link chains and CQE_SKIP_SUCCESS (Linux, additive)
 
@@ -793,11 +834,12 @@ Provider facade and io_uring operation wrappers over module `anio` (the
 internal `src/anio_uring_core.anl` module probes raw setup/enter/register and
 provides raw ring/mmap helpers to `anio`). The additive Phase 2 opt-in surface
 (`loop_new_uring_opts`, capabilities, batching, registered files/buffers,
-SQPOLL, multishot accept/recv and fallback reason introspection) is exported by
-module `anio` (see the Phase 2 subsection above); this facade forwards the
-multishot/provided-buffer subset and the link-chain / `IOSQE_CQE_SKIP_SUCCESS`
-helpers listed below. All functions except `provider_*` constants have effects
-`io alloc`.
+SQPOLL, multishot accept/recv and fallback reason introspection, plus the bounded
+user-space adaptive busy-poll window) is exported by module `anio` (see the
+Phase 2 subsection above); this facade forwards the multishot/provided-buffer
+subset, the link-chain / `IOSQE_CQE_SKIP_SUCCESS` helpers and the busy-poll
+window helpers listed below. All functions except `provider_*` constants have
+effects `io alloc`.
 
 | Function | Description |
 | --- | --- |
@@ -815,6 +857,10 @@ helpers listed below. All functions except `provider_*` constants have effects
 | `setup_buf_ring(loop, bgid, entries, buf_size) -> bool`, `buf_ring_mode(loop) -> u32` | Forwarders to `uring_setup_buf_ring` / `uring_pbuf_mode`. |
 | `multishot_fallback_count(loop) -> u64`, `multishot_fallback_error(loop) -> i64` | Forwarders to the multishot fallback counters. |
 | `multishot_accept_cqes(loop) -> u64`, `multishot_recv_cqes(loop) -> u64`, `async_cancels(loop) -> u64` | Forwarders to the multishot/cancel counters. |
+| `busy_poll_max_us() -> u32` | Forwarder for `uring_busy_poll_max_us()` (`1000`). |
+| `set_busy_poll(loop i64, spin_us i64) -> bool` | Forwarder for `uring_set_busy_poll()`; bounded user-space busy-poll window, `false` with `EBADF` on invalid/freed loops or `ENOSYS` on epoll/IOCP. |
+| `busy_poll_window(loop i64) -> u32`, `busy_poll_requested(loop i64) -> u32` | Forwarders for `uring_busy_poll_window()` / `uring_busy_poll_requested()`. |
+| `busy_poll_spins(loop i64) -> u64`, `busy_poll_hits(loop i64) -> u64`, `busy_poll_misses(loop i64) -> u64` | Forwarders for the busy-poll window counters. |
 | `iosqe_io_link()/iosqe_cqe_skip_success() -> u32`, `err_chain_cancelled() -> i64` | Forwarders for the link/skip constants. |
 | `submit_write_ex/submit_shutdown/submit_close_ex/submit_write_shutdown_close(...) -> i64` | Forwarders to module `anio` link/skip submission helpers with identical signatures/semantics. |
 | `uring_chain_state/error/failed_index/ops/completed/cancelled/op_id(...)`, `uring_link_chains*`, `uring_skip_success_*` | Forwarders to module `anio` chain status/counter helpers. |

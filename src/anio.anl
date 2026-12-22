@@ -64,6 +64,7 @@
                                       (raw_ring_prep core_raw_ring_prep)
                                       (raw_ring_enter core_raw_ring_enter)
                                       (raw_ring_register core_raw_ring_register)
+                                      (raw_ring_cq_pending core_raw_ring_cq_pending)
                                       (raw_ring_harvest core_raw_ring_harvest)))
 
   ; Loop state and loop-owned tables live in one std.mem arena per loop:
@@ -4015,12 +4016,40 @@
     (call uring_ctl_set loop (const u64 64) (add harvested (const u64 1)))
     (return total))
 
+  (fn uring_harvest_snapshot_batch
+    (private)
+    (params (loop i64) (cnt u64) (total_in u64)) (ret u64) (effects io alloc)
+    (let ring (cast wrap i64 (call uring_ctl_get loop (const u64 0))))
+    (let total total_in)
+    (if (ge cnt (const u64 2))
+      (do
+        (call uring_ctl_set loop (const u64 544)
+              (add (call uring_ctl_get loop (const u64 544)) (const u64 1)))
+        (call uring_ctl_set loop (const u64 552)
+              (add (call uring_ctl_get loop (const u64 552)) cnt)))
+      (do))
+    (let j (const u64 0))
+    (while (lt j cnt) (do
+      (let ud (call io_uring_user_data ring j))
+      (let res (call io_uring_result ring j))
+      (set total (call uring_harvest_cqe loop ud res total))
+      (set j (add j (const u64 1)))))
+    (return total))
+
   (fn uring_harvest_available
     (private)
     (params (loop i64) (start_total u64)) (ret u64) (effects io alloc)
     (let ring (cast wrap i64 (call uring_ctl_get loop (const u64 0))))
     (let bs (call uring_opt_batch_size_of loop))
     (let total start_total)
+    ;; A busy-poll spin may have already peeked one batch into the thread-local
+    ;; CQE snapshot without consuming it; process that snapshot first.
+    (let pre (call uring_ctl_get loop (const u64 944)))
+    (if (gt pre (const u64 0))
+      (do
+        (call uring_ctl_set loop (const u64 944) (const u64 0))
+        (set total (call uring_harvest_snapshot_batch loop pre total)))
+      (do))
     (let rounds (const u64 0))
     (let more (const bool true))
     (while (and more (lt rounds (const u64 8))) (do
@@ -4032,21 +4061,151 @@
           (if (eq cnt (const u64 0))
             (do (set more (const bool false)))
             (do
-              (if (ge cnt (const u64 2))
-                (do
-                  (call uring_ctl_set loop (const u64 544)
-                        (add (call uring_ctl_get loop (const u64 544)) (const u64 1)))
-                  (call uring_ctl_set loop (const u64 552)
-                        (add (call uring_ctl_get loop (const u64 552)) cnt)))
-                (do))
-              (let j (const u64 0))
-              (while (lt j cnt) (do
-                (let ud (call io_uring_user_data ring j))
-                (let res (call io_uring_result ring j))
-                (set total (call uring_harvest_cqe loop ud res total))
-                (set j (add j (const u64 1)))))
+              (set total (call uring_harvest_snapshot_batch loop cnt total))
               (set rounds (add rounds (const u64 1)))))))))
     (return total))
+
+  ; --- Adaptive busy-poll slice (pure AnLang, raw/high io_uring rings) ---
+  ; Bounded user-space busy-poll window at poll entry: before blocking in the
+  ; kernel wait, a latency-sensitive loop spins for at most the configured
+  ; window issuing non-blocking completion polling (raw ring:
+  ; io_uring_enter(GETEVENTS, min_complete=0) plus mapped CQ tail/head check;
+  ; high-level ring: non-blocking submit + io_uring_peek snapshot). This is a
+  ; user-space adaptive spin only; it never enables or claims kernel
+  ; IORING_SETUP_SQPOLL/SO_BUSY_POLL privileges or kernel busy polling.
+  ; Window 0 or an unset window keeps the exact existing blocking path.
+
+  (fn uring_busy_poll_max_us
+    (doc "maximum effective busy-poll window in microseconds (1000); larger requested values are clamped and recorded")
+    (params) (ret u32) (effects)
+    (return (const u32 1000)))
+
+  (fn uring_busy_poll_spin
+    (private)
+    (params (loop i64) (window_us u64)) (ret bool) (effects io alloc)
+    (let ring (cast wrap i64 (call uring_ctl_get loop (const u64 0))))
+    (let st (cast wrap i64 (call uring_ctl_get loop (const u64 568))))
+    (let bs (call uring_opt_batch_size_of loop))
+    (let start (call monotonic_ns))
+    (let delta (mul.sat window_us (const u64 1000)))
+    (let deadline (add.sat start delta))
+    (let hit (const bool false))
+    (let iters (const u64 0))
+    (let looping (const bool true))
+    (while (and looping (not hit)) (do
+      (if (ne (call load_field loop (const u64 72)) (const u64 0))
+        (do (set looping (const bool false)))
+        (do
+          ;; Raw ring: non-blocking io_uring_enter(GETEVENTS, min_complete=0)
+          ;; progresses task work, then check the mapped CQ ring head/tail.
+          (if (gt st (const i64 0))
+            (do
+              (let er (call core_raw_ring_enter st (const u32 0) (const u32 0)
+                            (const u32 1)))
+              (let cq (call core_raw_ring_cq_pending st))
+              (if (gt cq (const u64 0))
+                (do (set hit (const bool true)))
+                (do)))
+            (do))
+          ;; High-level ring: non-blocking submit flush plus peek snapshot; the
+          ;; snapshot is consumed later by uring_harvest_available (ctl 944).
+          (if (and (not hit) (gt ring (const i64 0)))
+            (do
+              (let hb (call uring_ctl_get loop (const u64 832)))
+              (let hsub (call io_uring_submit ring (const i64 0) (const i64 0)))
+              (if (ge hsub (const i64 0))
+                (do (call uring_record_high_submit loop hb hsub))
+                (do))
+              (let n (call io_uring_peek ring (cast wrap u32 bs)))
+              (if (gt n (const i64 0))
+                (do
+                  (call uring_ctl_set loop (const u64 944) (cast wrap u64 n))
+                  (set hit (const bool true)))
+                (do)))
+            (do))
+          (if (not hit)
+            (do
+              (set iters (add iters (const u64 1)))
+              (let now (call monotonic_ns))
+              (if (or (ge now deadline) (ge iters (const u64 200000)))
+                (do (set looping (const bool false)))
+                (do)))
+            (do))))))
+    (return hit))
+
+  (fn uring_set_busy_poll
+    (doc "configure the bounded user-space io_uring busy-poll window in microseconds (negative or > u32 max -> false/EINVAL; values above uring_busy_poll_max_us() are clamped and the requested value recorded; 0 disables; false/EBADF for invalid/freed loops; false/ENOSYS for epoll/IOCP loops)")
+    (params (loop i64) (spin_us i64)) (ret bool) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (let se0 (call os_set_errno (call ebadf))) (return (const bool false)))
+      (do))
+    (if (ne (call load_field loop (const u64 184)) (const u64 3))
+      (do (let se1 (call os_set_errno (call enosys))) (return (const bool false)))
+      (do))
+    (if (or (lt spin_us (const i64 0)) (gt spin_us (const i64 4294967295)))
+      (do (let se2 (call os_set_errno (call einval))) (return (const bool false)))
+      (do))
+    (let req (cast wrap u64 spin_us))
+    (let maxu (cast wrap u64 (const u32 1000)))
+    (let eff (select (gt req maxu) maxu req))
+    (call uring_ctl_set loop (const u64 896) req)
+    (call uring_ctl_set loop (const u64 904) eff)
+    (return (const bool true)))
+
+  (fn uring_busy_poll_window
+    (doc "effective busy-poll window in microseconds (clamped to uring_busy_poll_max_us()); 0 when disabled, non-io_uring, or invalid/freed")
+    (params (loop i64)) (ret u32) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const u32 0)))
+      (do))
+    (if (ne (call load_field loop (const u64 184)) (const u64 3))
+      (do (return (const u32 0)))
+      (do))
+    (return (cast wrap u32 (call uring_ctl_get loop (const u64 904)))))
+
+  (fn uring_busy_poll_requested
+    (doc "last requested busy-poll window in microseconds before clamping; 0 when never set, non-io_uring, or invalid/freed")
+    (params (loop i64)) (ret u32) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const u32 0)))
+      (do))
+    (if (ne (call load_field loop (const u64 184)) (const u64 3))
+      (do (return (const u32 0)))
+      (do))
+    (return (cast wrap u32 (call uring_ctl_get loop (const u64 896)))))
+
+  (fn uring_busy_poll_spins
+    (doc "busy-poll windows attempted at poll entry; 0 when disabled, non-io_uring, or invalid/freed")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const u64 0)))
+      (do))
+    (if (ne (call load_field loop (const u64 184)) (const u64 3))
+      (do (return (const u64 0)))
+      (do))
+    (return (call uring_ctl_get loop (const u64 912))))
+
+  (fn uring_busy_poll_hits
+    (doc "busy-poll windows that observed a completion before expiry; 0 when disabled, non-io_uring, or invalid/freed")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const u64 0)))
+      (do))
+    (if (ne (call load_field loop (const u64 184)) (const u64 3))
+      (do (return (const u64 0)))
+      (do))
+    (return (call uring_ctl_get loop (const u64 920))))
+
+  (fn uring_busy_poll_misses
+    (doc "busy-poll windows that expired without a completion and fell through to the normal blocking wait; 0 when disabled, non-io_uring, or invalid/freed")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const u64 0)))
+      (do))
+    (if (ne (call load_field loop (const u64 184)) (const u64 3))
+      (do (return (const u64 0)))
+      (do))
+    (return (call uring_ctl_get loop (const u64 928))))
 
   (fn poll_io_uring
     (private)
@@ -4054,6 +4213,10 @@
     (let ring (cast wrap i64 (call uring_ctl_get loop (const u64 0))))
     (let has_def0 (call uring_has_deferred loop))
     (let rbuf (cast wrap i64 (call load_field loop (const u64 208))))
+    ;; Discard any unconsumed busy-poll snapshot marker from an aborted poll.
+    (call uring_ctl_set loop (const u64 944) (const u64 0))
+    (let bp_window (call uring_ctl_get loop (const u64 904)))
+    (let bp_done (const bool false))
     (if (not has_def0)
       (do (let tr0 (bytes.truncate rbuf (const u64 0))))
       (do (const unit)))
@@ -4115,6 +4278,24 @@
                 (do (set wait_i (const i64 1)))
                 (do)))
             (do))
+          ;; Bounded busy-poll window before a blocking wait: only when a
+          ;; non-zero window is configured and this poll would actually block.
+          (if (and (not bp_done)
+                   (and (gt bp_window (const u64 0))
+                        (ne wait_i (const i64 0))))
+            (do
+              (set bp_done (const bool true))
+              (call uring_ctl_set loop (const u64 912)
+                    (add (call uring_ctl_get loop (const u64 912)) (const u64 1)))
+              (if (call uring_busy_poll_spin loop bp_window)
+                (do
+                  (call uring_ctl_set loop (const u64 920)
+                        (add (call uring_ctl_get loop (const u64 920)) (const u64 1)))
+                  (set wait_i (const i64 0)))
+                (do
+                  (call uring_ctl_set loop (const u64 928)
+                        (add (call uring_ctl_get loop (const u64 928)) (const u64 1))))))
+            (do (const unit)))
           (let ring_rc (const i64 0))
           (if raw_only
             (do

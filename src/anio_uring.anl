@@ -57,7 +57,14 @@
           (uring_multishot_fallback_error anio_uring_multishot_fallback_error)
           (uring_multishot_accept_cqes anio_uring_multishot_accept_cqes)
           (uring_multishot_recv_cqes anio_uring_multishot_recv_cqes)
-          (uring_async_cancels anio_uring_async_cancels)))
+          (uring_async_cancels anio_uring_async_cancels)
+          (uring_busy_poll_max_us anio_uring_busy_poll_max_us)
+          (uring_set_busy_poll anio_uring_set_busy_poll)
+          (uring_busy_poll_window anio_uring_busy_poll_window)
+          (uring_busy_poll_requested anio_uring_busy_poll_requested)
+          (uring_busy_poll_spins anio_uring_busy_poll_spins)
+          (uring_busy_poll_hits anio_uring_busy_poll_hits)
+          (uring_busy_poll_misses anio_uring_busy_poll_misses)))
 
   ; Public io_uring provider facade. Loop/timer/fd/op compatibility lives in
   ; module anio (backend id 3); this module exposes provider probing/selection,
@@ -379,4 +386,39 @@
   (fn async_cancels
     (doc "IORING_OP_ASYNC_CANCEL SQEs queued for cancelled raw opt operations")
     (params (loop i64)) (ret u64) (effects io alloc)
-    (return (call anio_uring_async_cancels loop))))
+    (return (call anio_uring_async_cancels loop)))
+
+  (fn busy_poll_max_us
+    (doc "maximum effective busy-poll window in microseconds (1000)")
+    (params) (ret u32) (effects)
+    (return (call anio_uring_busy_poll_max_us)))
+
+  (fn set_busy_poll
+    (doc "configure the bounded user-space io_uring busy-poll window (microseconds; negative or > u32 max -> false/EINVAL; clamped to busy_poll_max_us; 0 disables; false/EBADF on invalid/freed loops; false/ENOSYS on epoll/IOCP)")
+    (params (loop i64) (spin_us i64)) (ret bool) (effects io alloc)
+    (return (call anio_uring_set_busy_poll loop spin_us)))
+
+  (fn busy_poll_window
+    (doc "effective busy-poll window in microseconds; 0 disabled/non-io_uring/invalid/freed")
+    (params (loop i64)) (ret u32) (effects io alloc)
+    (return (call anio_uring_busy_poll_window loop)))
+
+  (fn busy_poll_requested
+    (doc "last requested busy-poll window in microseconds before clamping; 0 never set/non-io_uring/invalid/freed")
+    (params (loop i64)) (ret u32) (effects io alloc)
+    (return (call anio_uring_busy_poll_requested loop)))
+
+  (fn busy_poll_spins
+    (doc "busy-poll windows attempted at poll entry")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_uring_busy_poll_spins loop)))
+
+  (fn busy_poll_hits
+    (doc "busy-poll windows that observed a completion before expiry")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_uring_busy_poll_hits loop)))
+
+  (fn busy_poll_misses
+    (doc "busy-poll windows that expired without a completion")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_uring_busy_poll_misses loop))))

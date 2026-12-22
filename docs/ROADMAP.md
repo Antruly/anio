@@ -121,6 +121,24 @@ keeps the functional/security gates green.
 - `IOSQE_IO_LINK` chains for write→shutdown→close; `IOSQE_CQE_SKIP_SUCCESS`.
 - File operations directly through io_uring (no thread pool in the common path).
 - Adaptive polling (busy-poll window when latency-sensitive and permitted).
+  Implemented as a pure-AnLang bounded user-space busy-poll window in the
+  io_uring loop (`uring_set_busy_poll` / `uring_busy_poll_max_us`,
+  `uring_busy_poll_window/requested/spins/hits/misses`, facade `anio.uring`
+  forwarders): before a blocking `poll` wait the loop spins for at most the
+  clamped window (<= 1000 us) using non-blocking
+  `io_uring_enter(GETEVENTS, min_complete=0)` plus mapped CQ tail/head checks on
+  the raw ring (and non-blocking submit + `io_uring_peek` on the high-level
+  ring), skips the blocking wait on a hit (incrementing `hits`) and falls
+  through unchanged on a miss (`misses`); window 0 or unset preserves the
+  existing path. This is user-space polling only — it does not enable, require
+  or claim kernel `IORING_SETUP_SQPOLL`/`SO_BUSY_POLL` privileges, which
+  remain a separate opt-in feature bit with their own probe and fallback. On
+  epoll/IOCP loops the setter returns `ENOSYS` (or `EBADF` for freed/stale
+  loops) and counters read 0; `ANIO_IO_URING_DISABLE=1` fallback loops keep
+  epoll semantics. Covered by `tests/anio_uring_busypoll_smoke.py`
+  (`make uring-busypoll-test`) in interpreter and native modes with
+  ASan/LSan when available. Full Phase 2 still requires the remaining bullets
+  and three workload classes.
 
 ### Windows / IOCP + WinAPI
 

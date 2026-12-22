@@ -47,6 +47,39 @@ Entries are generated from conventional commit subjects.
   checks). Updated `docs/STABLE_API.md`, `docs/API.md`, `docs/OP_MODEL.md`,
   `docs/ANLANG.md`, `docs/ROADMAP.md` and the opt-in smoke invalid-bit test
   for the new valid bits.
+- Pure-AnLang Linux io_uring adaptive busy-poll slice (no C/C++ engine code, no
+  new AnLangCode primitive): `uring_set_busy_poll(loop, spin_us)` configures a
+  bounded user-space busy-poll window (microseconds) for io_uring loops,
+  clamped to `uring_busy_poll_max_us()` (`1000`) with the raw requested value
+  recorded; `uring_busy_poll_window(loop)` and
+  `uring_busy_poll_requested(loop)` expose the effective/requested values and
+  `uring_busy_poll_spins/hits/misses(loop)` count windows attempted, windows
+  that observed a completion and windows that expired. At `poll_io_uring`
+  entry, before a blocking wait and only when a nonzero window is configured,
+  the loop spins for at most the window using non-blocking
+  `io_uring_enter(GETEVENTS, min_complete=0)` plus mapped CQ tail/head
+  availability checks on the raw ring (and non-blocking submit +
+  `io_uring_peek` snapshot on the high-level ring); a hit skips the blocking
+  wait (no internal timeout SQE), a miss falls through to the unchanged
+  blocking wait, and window `0`/unset keeps the exact existing behavior with
+  zero spins. Requested values above the max are clamped; negative or
+  `> u32` max fail with `EINVAL`; freed/stale/invalid loops return
+  `false`/`EBADF` and read zero from every query; epoll/IOCP loops return
+  `false`/`ENOSYS`, read zero counters and preserve existing semantics,
+  including explicit `ANIO_IO_URING_DISABLE=1` epoll fallback loops. This is
+  user-space adaptive polling only: it does not enable, require or claim
+  kernel busy-poll/`IORING_SETUP_SQPOLL` privileges (bit `8` SQPOLL remains a
+  separate opt-in feature with its own probe/fallback). `src/anio_uring.anl`
+  (`anio.uring`) forwards `busy_poll_max_us`, `set_busy_poll`,
+  `busy_poll_window/requested/spins/hits/misses`; the internal
+  `src/anio_uring_core.anl` adds the mapped CQ-availability helper
+  (`raw_ring_cq_pending`). Added `tests/anio_uring_busypoll_smoke.py` and
+  `make uring-busypoll-test` (positive hit/timeout miss, window `0`/unset,
+  clamp + requested recording, negative/freed validation, epoll and
+  `ANIO_IO_URING_DISABLE=1` fallback, facade forwarders, fd leak and pending
+  zero checks, interpreter/native output parity and native ASan/LSan when
+  available). Updated `docs/ROADMAP.md`, `docs/OP_MODEL.md`, `docs/API.md` and
+  `docs/STABLE_API.md`.
 - Pure-AnLang Linux io_uring persistent multishot accept/recv + provided-buffer
   slice (no C/C++ engine code, no new AnLangCode primitive): `src/anio.anl`
   extends the Phase 2 raw-opt path so one armed multishot accept/recv request
