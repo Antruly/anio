@@ -9,6 +9,29 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- Evidence refresh attempt 3 for the 2026-12-22 baseline
+  (`5922b27521c13f6d5200233f31e15d92ae93d779`, which includes the io_uring
+  expiry-vs-harvest fix `2262d84` and its documentation `2789fa4`; docs/evidence
+  and test scripts only, no engine or public API change):
+  `docs/evidence/ANIO_EVIDENCE.md` now records the `make uring-batch-test`
+  slice evidence (slice commit, command, exit code `0`, raw
+  `URING_BATCH_PASS case=...` / `URING_BATCH_OK` and `URING_BATCH_SKIP`
+  fallback markers, sanitizer line and raw log
+  `docs/evidence/linux-uring-batch.log`) and moves `make dns-cache-test` from
+  the attempt-2 `未验证（失败）` record to local-measured pass with the raw lines
+  `anio uring eval abort smoke ok (interpreter + native, backends=[1, 3],
+  backend runs=[1, 1, 3, 3], mock queries=4, silent queries=4)` and
+  `anio dns cache smoke ok (interpreter + native, backends=[1, 3], mock
+  queries=88, dropped=12, silent queries=8)`, the reproduction command and raw
+  log `docs/evidence/linux-dns-cache.log`; the historical 063d992 failure and
+  `E_CONTROL_FLOW [EVAL]` markers remain recorded for traceability.
+  `tests/anio_evidence_refresh_smoke.py` now requires the attempt-3 baseline
+  commit, the new raw logs/markers, the `uring-batch-test` slice entry and the
+  DNS pass lines, and no longer counts `dns-cache-test` as a failed slice
+  (`failed_slices=0`) without deleting existing assertions. Updated
+  `docs/ROADMAP.md`, `docs/API.md`, `docs/STABLE_API.md`, `docs/OP_MODEL.md`
+  and `CHANGELOG.md`.
+
 - Evidence refresh attempt 2 for the 2026-12-22 main baseline
   (`063d9926a3b059d27d2f8afb808386a019bdb6fc`, docs/evidence and test scripts
   only; no engine or public API change): `docs/evidence/ANIO_EVIDENCE.md` now

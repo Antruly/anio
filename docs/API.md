@@ -78,7 +78,11 @@ io_uring multishot/provided buffers, `IO_LINK` + `CQE_SKIP_SUCCESS`,
 wakeup, net-advanced, TLS transport, async file and the bench-matrix
 Phase 1 FAIL / Phase 2 NOT_MET conclusion, with explicit unverified items
 (macOS/BSD kqueue, Windows IOCP real paths for the new slices, Windows native
-codegen and the unrun benchmark/sanitizer paths). `make evidence-test` checks
+codegen and the unrun benchmark/sanitizer paths). Attempt 3 adds the
+`uring-batch-test` slice evidence (raw `URING_BATCH_PASS case=...` /
+`URING_BATCH_OK`, `docs/evidence/linux-uring-batch.log`) and records
+`dns-cache-test` as local-measured pass after the `2262d84` expiry-vs-harvest
+fix (`docs/evidence/linux-dns-cache.log`). `make evidence-test` checks
 those artifacts (including `tests/anio_evidence_refresh_smoke.py`).
 The benchmark acceptance matrix (`make bench-matrix-test`, see
 [BENCHMARKS.md](BENCHMARKS.md)) now covers 100k-timer storm, 10k timer

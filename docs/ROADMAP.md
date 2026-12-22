@@ -99,6 +99,16 @@ at the `063d992` snapshot with `E_CONTROL_FLOW [EVAL]` on the io_uring/
 interpreter path and is recorded as `未验证（失败）` for that snapshot; it is
 resolved on current main by `2262d84`/`2789fa4` (see the deadline-race fix
 below).
+Evidence refresh status (2026-12-22 attempt 3, baseline
+`5922b27521c13f6d5200233f31e15d92ae93d779`): `docs/evidence/ANIO_EVIDENCE.md`
+adds the `make uring-batch-test` slice evidence (`URING_BATCH_PASS case=...` /
+`URING_BATCH_OK`, raw log `docs/evidence/linux-uring-batch.log`) and moves
+`make dns-cache-test` from the attempt-2 failed record to local-measured pass
+(`anio dns cache smoke ok (interpreter + native, backends=[1, 3], mock
+queries=88, dropped=12, silent queries=8)`, raw log
+`docs/evidence/linux-dns-cache.log`); `tests/anio_evidence_refresh_smoke.py`
+now reports `failed_slices=0` while keeping the historical failure markers for
+traceability. Docs/evidence/test only; no engine or public API change.
 
 ### Platform backends
 

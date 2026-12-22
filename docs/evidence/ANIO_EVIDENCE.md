@@ -40,6 +40,19 @@ the deterministic op-model parity fuzz, and records the current-baseline
 `make dns-cache-test` failure as `未验证（失败...）` without modifying the
 engine. This refresh again changes docs, evidence and test scripts only.
 
+A third 2026-12-22 slice refresh (attempt 3) was collected from branch
+`feat/anio-evidence-refresh-3` at baseline commit
+`5922b27521c13f6d5200233f31e15d92ae93d779` (which includes the poll
+expiry-vs-harvest fix `2262d84bef9d35404e64f6b8bf1d0e428f8ae9f1`, its
+documentation commit `2789fa4c7e3a6e90e6e9dd1df1fd06682c4cd59d`, and the
+io_uring batch submit/harvest coalescing slice
+`5922b27521c13f6d5200233f31e15d92ae93d779`). It moves `dns-cache-test` from
+the attempt-2 `未验证（失败）` record to local-measured pass with raw output and
+reproduction command, adds the `uring-batch-test` slice evidence (raw log and
+markers) and keeps the historical attempt-2 failure note with
+`E_CONTROL_FLOW [EVAL]` for traceability. This refresh changes docs, evidence
+and test scripts only; it does not modify the engine or public API.
+
 ## Provenance and environment
 
 | Item | Value |
@@ -47,9 +60,13 @@ engine. This refresh again changes docs, evidence and test scripts only.
 | anio baseline engine commit | `b39852f92b27fcf8e05e834b19e4261a61d4123a` |
 | anio refresh snapshot commit | `4d98c0abc7b40a09df78175767d9dbd0d061d9e9` |
 | anio refresh-2 baseline commit (main) | `063d9926a3b059d27d2f8afb808386a019bdb6fc` |
+| anio refresh-3 baseline commit | `5922b27521c13f6d5200233f31e15d92ae93d779` |
 | anio `src/anio.anl` SHA-256 (baseline) | `a9c524bac5b9384b9761d27c8b92287bdc715e15f588e09751cf2ea076a10e50` |
 | anio `src/anio.anl` SHA-256 (refresh) | `6d02711370b57910e07bf42e7b04a89d6a901a0372c16ca894e8b05a4575a88a` |
 | anio `src/anio.anl` SHA-256 (refresh-2) | `2cbe5f6b6ea2dd46924c8d812de5551a841f9841b270014cd70303b6b0f164e6` |
+| anio `src/anio.anl` SHA-256 (refresh-3) | `8f60c52e173ef4d29a40c2e4dd117159a1806f62d5689e8e1587fb1eb04dc59b` |
+| anio `src/anio_uring.anl` SHA-256 (refresh-3) | `2bc8495abb0af6b3e11d91a1be3f7dd320b9197274cf09006253d6d6e7ab1b04` |
+| anio `src/anio_dns.anl` SHA-256 (refresh-3) | `b9381969d10e5fce9923970b65c323151540281421c8c774f127749e6755bf7d` |
 | anio `src/anio_udp.anl` SHA-256 (refresh-2) | `32fe4d7cd1ffee58a3d1645f9ed65c576d8af5ed5280ed67eb751fd9b39033ad` |
 | anio `src/anio_uring.anl` SHA-256 (refresh-2) | `2bc8495abb0af6b3e11d91a1be3f7dd320b9197274cf09006253d6d6e7ab1b04` |
 | anio `src/anio_file.anl` SHA-256 (refresh-2) | `697f151e5837051dc62adb7b771faf6348f0444b0abee59aff4679c8bed45270` |
@@ -58,6 +75,7 @@ engine. This refresh again changes docs, evidence and test scripts only.
 | Linux AnLang compiler | `/home/zwy/AnLangCode/build/anlangc`, `anlangc 0.1.0`, SHA-256 `4ca94a27a39e9bfd57e2652bfb8cbd9a0830dfe43dd60eb46b80da46cafcf47d` |
 | AnLangCode checkout at Linux collection | HEAD `3238b03` when the baseline log was written (the shared worktree moved during the session; the binary SHA-256 above is authoritative) |
 | AnLangCode root used for refresh | `/home/zwy/AnLangCode` (`ANLANG_ROOT=/home/zwy/AnLangCode`) |
+| AnLang compiler used for refresh-3 | `/home/zwy/AnLangCode/build/anlangc`, `anlangc 0.1.0`, SHA-256 `ed05822738abe82fe6a3481e923162e8f3cc21de4f7b01bd4a58c70a30b65996` |
 | Reference compilers | Ubuntu clang version 22.1.8 (`clang`, `clang++`) |
 | libuv | 1.51.0, tag `v1.51.0`, commit `5152db2` |
 | Asio | standalone `asio-1-30-2`, commit `12e0ce9` |
@@ -80,6 +98,8 @@ Raw provenance is repeated inside each log. Repository-root artifact paths:
 `docs/evidence/bench-2026-12-22-reps9.log`,
 `docs/evidence/bench-2026-12-22-reps9.json`,
 `docs/evidence/bench-2026-12-22-reps9.md`,
+`docs/evidence/linux-uring-batch.log`,
+`docs/evidence/linux-dns-cache.log`,
 `bench/results/2026-12-22-zwy-unbuntu26.json`,
 `bench/results/2026-12-22-zwy-unbuntu26.md` (the latter two hold the
 2026-12-22 expanded matrix result; the earlier reps9 run is archived under
@@ -98,6 +118,15 @@ Raw provenance is repeated inside each log. Repository-root artifact paths:
 - [win10-iocp-desktop.png](win10-iocp-desktop.png) — VNC screenshot of the
   guest console showing the same run (`backend 2`, all `CHECK ...=pass`,
   `PROBE_RC=0`, `IOCP_SMOKE_RC=0`).
+- [linux-uring-batch.log](linux-uring-batch.log) — attempt-3 raw run of
+  `ANLANG_ROOT=/home/zwy/AnLangCode make uring-batch-test`: provenance,
+  interpreter/native parity output (`URING_BATCH_PASS case=...`,
+  `URING_BATCH_OK`), `ANIO_IO_URING_DISABLE=1` fallback output, sanitizer
+  line and `rc=0`.
+- [linux-dns-cache.log](linux-dns-cache.log) — attempt-3 raw run of
+  `ANLANG_ROOT=/home/zwy/AnLangCode make dns-cache-test`: provenance,
+  `uring-eval-abort-test` prerequisite output, raw DNS cache pass line and
+  `rc=0`.
 
 ## Commands
 
@@ -140,6 +169,12 @@ make udp-unconnected-test
 make uring-file-fixed-test
 make negative-matrix-test
 make parity-fuzz-test
+make dns-cache-test
+make evidence-test
+
+# 2026-12-22 attempt-3 refresh (baseline 5922b27521c13f6d5200233f31e15d92ae93d779,
+# Linux x86_64, interpreter + native):
+make uring-batch-test
 make dns-cache-test
 make evidence-test
 ```
@@ -245,29 +280,28 @@ slice commit SHA and date. Labels use exactly one of:
 - 未验证（内核级 `SO_BUSY_POLL`/`IORING_SETUP_SQPOLL` 特权路径未启用也
   不在此 slice 声明；macOS/BSD kqueue 与 Windows IOCP 无此 path）.
 
-### 5. DNS cache / resolver fallback / wire hardening (当前基线: 未验证/失败)
+### 5. DNS cache / resolver fallback / wire hardening (当前基线: 本地实测 PASS)
 
-- 证据标记: 未验证（失败；本轮在当前 main 基线复跑 `make dns-cache-test` 失败，未修改引擎、未掩盖结果）
+- 证据标记: 本地实测（命令 + 原始输出摘要）
 - Commit: `d20ab6485078f9b7c9e06adabbd2824bab7fa700` (2026-12-22, original
-  DNS cache slice); 当前复跑基线 `063d9926a3b059d27d2f8afb808386a019bdb6fc`
-  (2026-12-22)
+  DNS cache slice); 当前基线 `5922b27521c13f6d5200233f31e15d92ae93d779`
+  (2026-12-22, includes the expiry-vs-harvest fix
+  `2262d84bef9d35404e64f6b8bf1d0e428f8ae9f1`)
 - 命令: `ANLANG_ROOT=/home/zwy/AnLangCode make dns-cache-test`
-  （本轮用 `timeout 180` 包裹）
-- 退出码: `2`（`make` 返回；`dns-cache-test` 子进程 rc=1；`timeout 180` 未触发超时）
-- 原始输出摘要（本轮当前基线复跑尾部行）:
-  - `async_core/io_uring/interpreter failed rc=1`
-  - `backend=3`
-  - `E_CONTROL_FLOW [EVAL] at 99863:11: program aborted`
-  - `make: *** [Makefile:47：dns-cache-test] 错误 1`
-- 复现: `ANLANG_ROOT=/home/zwy/AnLangCode timeout 180 make dns-cache-test`
-- 历史记录（非本轮当前基线）: commit `d20ab6485078f9b7c9e06adabbd2824bab7fa700`
-  上的历史记录曾以退出码 `0` 通过并输出
-  `anio dns cache smoke ok (interpreter + native, backends=[1, 3], mock queries=88, dropped=12, silent queries=8)`；
-  当前 main 基线在 io_uring/interpreter 路径回归报 `E_CONTROL_FLOW [EVAL]`，
-  本轮按失败登记，不将其计为通过。
-- 未验证（失败；当前基线 `make dns-cache-test` 在 io_uring/interpreter 报
-  `E_CONTROL_FLOW [EVAL]`，待后续修复；真实公网 DNS 未访问，macOS/BSD
-  kqueue 与 Windows IOCP 的 DNS 传输路径未跑）.
+- 退出码: `0`
+- 原始输出摘要:
+  - `anio uring eval abort smoke ok (interpreter + native, backends=[1, 3], backend runs=[1, 1, 3, 3], mock queries=4, silent queries=4)`
+  - `anio dns cache smoke ok (interpreter + native, backends=[1, 3], mock queries=88, dropped=12, silent queries=8)`
+  - raw log: `docs/evidence/linux-dns-cache.log`
+- 复现: `ANLANG_ROOT=/home/zwy/AnLangCode make dns-cache-test`
+- 历史记录: attempt-2 at main baseline
+  `063d9926a3b059d27d2f8afb808386a019bdb6fc` recorded `未验证（失败）` with
+  `E_CONTROL_FLOW [EVAL]` in the io_uring/interpreter path; that was the poll
+  expiry-vs-harvest race fixed in `2262d84` and documented in `2789fa4`; this
+  attempt re-ran the full target (including `make uring-eval-abort-test`) with
+  exit code `0`.
+- 未验证（真实公网 DNS 未访问，仅本机 mock resolver；macOS/BSD kqueue 与
+  Windows IOCP 的 DNS 传输路径未跑）.
 
 ### 6. POSIX signal wakeup + cross-thread wakeup
 
@@ -499,6 +533,35 @@ slice commit SHA and date. Labels use exactly one of:
 - 未验证（macOS/BSD kqueue 与 Windows IOCP 未跑；fuzz 为固定 seed 确定性
   corpus，不是无限随机搜索，也未覆盖 cross-backend kqueue/IOCP parity）.
 
+### 17. io_uring batch submit/harvest coalescing
+
+- 证据标记: 本地实测（命令 + 原始输出摘要）
+- Commit: `5922b27521c13f6d5200233f31e15d92ae93d779` (2026-12-22)
+- 命令: `ANLANG_ROOT=/home/zwy/AnLangCode make uring-batch-test`
+- 退出码: `0`
+- 原始输出摘要:
+  - `functional output (interpreter == native):`
+  - `URING_BATCH_PASS case=high_batch` / `URING_BATCH_PASS case=high_retry` /
+    `URING_BATCH_PASS case=raw_batch` / `URING_BATCH_PASS case=raw_partial_retry` /
+    `URING_BATCH_PASS case=linked_chain_batch`
+  - `epoll parity ok` / `uring-batch fallback parity ok` /
+    `URING_BATCH_PASS case=epoll_fallback_parity` /
+    `URING_BATCH_PASS case=boundaries_negatives` /
+    `URING_BATCH_PASS case=fd_leak`
+  - `URING_BATCH_OK`
+  - `ANIO_IO_URING_DISABLE=1 output (interpreter == native):`
+  - `URING_BATCH_SKIP case=high_batch errno=38` /
+    `URING_BATCH_SKIP case=high_retry errno=38` /
+    `URING_BATCH_SKIP case=raw_batch errno=38` /
+    `URING_BATCH_SKIP case=raw_partial_retry errno=38` /
+    `URING_BATCH_SKIP case=linked_chain_batch errno=38`
+  - `sanitizer check: LSan/ASan preload`
+  - `anio uring batch smoke ok`
+  - raw log: `docs/evidence/linux-uring-batch.log`
+- 未验证（macOS/BSD kqueue 与 Windows IOCP 无 batch submit/harvest coalescing
+  path；真实旧内核缺少批量提交/partial-submit 路径的独立主机未跑，仅本地
+  force-errno/partial/fallback 诊断路径）.
+
 ## Capability matrix
 
 Status vocabulary: `本地实测` (local command + raw output above),
@@ -517,7 +580,7 @@ evidence set; `未验证` means no real platform/path run exists.
 | UDP IPv4 multicast join/leave + loopback | 本地实测（`udp-multicast-test`, interpreter + native） | 本地实测（`udp-multicast-test` loopback） | 未验证（无 kqueue backend/host） | 未验证（无 overlapped UDP/multicast） |
 | Loop idle/prepare/check hooks + `run`/`run_once` | 本地实测（`loop-hooks-test`, interpreter + native, epoll/io_uring/forced fallback） | 本地实测（`loop-hooks-test` io_uring parity + fallback） | 未验证（无 kqueue backend/host） | 未验证（无 IOCP hook callback path） |
 | Anonymous pipes | 本地实测（interpreter + native） | 本地实测（`uring-test`/`uring-sqpoll-test`） | 未验证（无 kqueue backend/host） | 未验证（无 anio pipe path 实测） |
-| DNS wire codec, cache, resolver config, async UDP query | 未验证（失败：当前基线 `dns-cache-test` 在 io_uring/interpreter 报 `E_CONTROL_FLOW [EVAL]`；历史 d20ab64 本地实测） | 未验证（失败：当前基线复跑失败；历史 d20ab64 backend 3 本地实测） | 未验证（无 kqueue backend/host） | 未验证（DNS transport 未在 IOCP 映射） |
+| DNS wire codec, cache, resolver config, async UDP query | 本地实测（`dns-cache-test`, interpreter + native, backend 1） | 本地实测（`dns-cache-test`, interpreter + native, backend 3） | 未验证（无 kqueue backend/host） | 未验证（DNS transport 未在 IOCP 映射） |
 | Async file I/O | 本地实测（`file-test`, worker pool, interpreter + native + ASan + FIFO） | 本地实测（`uring-file-fixed-test` 64-slot fixed-file reuse + fallback；直接 io_uring file path 既有 `uring-file-test`） | 未验证（无 kqueue backend/host） | 未验证（无 overlapped 文件 I/O） |
 | io_uring registered fixed-file reuse (64 slots) | 本地实测（`uring-file-fixed-test` disable/fallback paths） | 本地实测（`uring-file-fixed-test`, interpreter + native + ASan/LSan） | 未验证（无 kqueue backend/host） | 未验证（无对应 IOCP path） |
 | Negative-case / error-code matrix | 本地实测（`negative-matrix-test`, interpreter + native） | 本地实测（`negative-matrix-test` epoll/io_uring probes） | 未验证（无 kqueue backend/host） | 未验证（无 IOCP negative matrix run） |
@@ -526,6 +589,7 @@ evidence set; `未验证` means no real platform/path run exists.
 | POSIX signal wakeup / cross-thread post | 本地实测（`signal-wakeup-test` + `net-advanced-test`） | 本地实测（`signal-wakeup-test` io_uring parity + `net-advanced-test`） | 未验证（无 kqueue backend/host） | 未验证（POSIX signal self-pipe 不适用；IOCP 仅 ready-post） |
 | io_uring multishot / provided buffers / IO_LINK / CQE_SKIP_SUCCESS | 本地实测（`uring-link-test` + `uring-multishot-test` epoll/fallback 路径） | 本地实测（`uring-multishot-test`, `uring-link-test`） | 未验证（无 kqueue backend/host） | 未验证（无对应 IOCP path） |
 | io_uring SQPOLL / SINGLE_ISSUER / deferred taskrun / busy-poll | 本地实测（epoll fallback 一致性路径） | 本地实测（`uring-sqpoll-test`, `uring-busypoll-test`） | 未验证（无 kqueue backend/host） | 未验证（无对应 IOCP path） |
+| io_uring batch submit/harvest coalescing | 本地实测（`uring-batch-test` epoll/fallback parity, interpreter + native） | 本地实测（`uring-batch-test`, interpreter + native + ASan/LSan） | 未验证（无 kqueue backend/host） | 未验证（无对应 IOCP path） |
 | Cross-backend behavior consistency probe | 本地实测（epoll backend 1，interpreter + native） | 本地实测（io_uring backend 3，interpreter + native） | 未验证（无 kqueue backend/host） | 本地实测（旧 VM 归档，IOCP backend 2 的 common 11 checks） |
 | Native binary mode on the platform | 本地实测（Linux native） | 本地实测（Linux native） | 未验证（无 host） | 未验证（无 Windows native codegen） |
 | Sanitizer (ASan/UBSan/TSan) gate | 部分本地实测（link/busypoll/file/signal smoke 的 LSan/ASan preload）；TSan/UBSan 未验证 | 部分本地实测（上述 native ASan/LSan pass）；TSan/UBSan 未验证 | 未验证（无 host） | 未验证（无 Windows sanitizer run） |
@@ -535,8 +599,8 @@ Backend-level summary:
 
 | Backend | Status | Why |
 | --- | --- | --- |
-| Linux epoll + eventfd | 本地实测 | `linux-epoll.log`: baseline probe interpreter + native, backend id 1; refreshed slice smoke results above add DNS cache, signal, net-advanced, TLS, file, loop hooks, UDP unconnected/multicast, negative matrix and parity fuzz epoll/fallback paths. Current-baseline `dns-cache-test` regression is recorded as failure above. |
-| Linux io_uring | 本地实测 | `uring-test`, `uring-opt-test`, `uring-multishot-test`, `uring-link-test`, `uring-sqpoll-test`, `uring-busypoll-test`, `uring-file-fixed-test`, `loop-hooks-test`, `udp-unconnected-test`, `udp-multicast-test`, `negative-matrix-test` and `parity-fuzz-test` on real kernel in interpreter + native; current-baseline `dns-cache-test` fails with `E_CONTROL_FLOW [EVAL]`; older `linux-epoll.log` predates the backend and is historical. |
+| Linux epoll + eventfd | 本地实测 | `linux-epoll.log`: baseline probe interpreter + native, backend id 1; refreshed slice smoke results above add DNS cache, signal, net-advanced, TLS, file, loop hooks, UDP unconnected/multicast, negative matrix, parity fuzz and `uring-batch-test` epoll/fallback paths. The attempt-3 `dns-cache-test` run passes on epoll (raw log `linux-dns-cache.log`). |
+| Linux io_uring | 本地实测 | `uring-test`, `uring-opt-test`, `uring-multishot-test`, `uring-link-test`, `uring-sqpoll-test`, `uring-busypoll-test`, `uring-batch-test`, `uring-file-fixed-test`, `loop-hooks-test`, `udp-unconnected-test`, `udp-multicast-test`, `negative-matrix-test` and `parity-fuzz-test` on real kernel in interpreter + native; attempt-3 `dns-cache-test` passes with backend run `3` (`linux-dns-cache.log`); older `linux-epoll.log` predates the backend and is historical. |
 | macOS/BSD kqueue | 未验证 | No kqueue backend or macOS/BSD host was available; no result is claimed. |
 | Windows 10 IOCP | 本地实测（仅 interpreter 重叠子集） | `win10-iocp.log` + screenshot: backend id 2, timers/wake/op model/TCP overlapped echo/deadline/cancel, existing IOCP smoke. Native Windows codegen, UDP/file overlapped I/O, TLS/DNS/signal paths and portable readiness are not verified. |
 
@@ -647,14 +711,13 @@ mean pass）** and must not be cited as local-measured:
 - 未验证（Windows IOCP 真实路径：新 slice 的 DNS cache、TLS transport、
   多线程 worker/cross-thread cancel/stop、POSIX signal、loop idle/prepare/
   check hooks、unconnected UDP、UDP multicast、io_uring generated fixed-file
-  reuse、negative matrix 与 parity fuzz 均无 IOCP 实现/实测；Windows native
-  codegen 未跑，只有旧 VM interpreter overlapped 子集证据）.
-- 未验证（失败：当前 main 基线 `063d9926a3b059d27d2f8afb808386a019bdb6fc`
-  上 `make dns-cache-test` 在 io_uring/interpreter 报 `E_CONTROL_FLOW [EVAL]`；
-  本轮未修复引擎，按失败登记，不作为通过或性能证据）.
+  reuse、io_uring batch submit/harvest coalescing、negative matrix 与 parity
+  fuzz 均无 IOCP 实现/实测；Windows native codegen 未跑，只有旧 VM
+  interpreter overlapped 子集证据）.
 - 未验证（Linux 上 TLS transport 的 io_uring loop 路径、async file 的真实
   io_uring 直接文件完成路径、真实旧内核缺少 `IORING_REGISTER_FILES`/
-  multishot/PBUF_RING 的 fallback 路径、及多主机/跨网段 UDP multicast）.
+  multishot/PBUF_RING 的 fallback 路径、io_uring batch partial-submit/retry
+  在旧内核或受限容器上的真实拒绝路径、及多主机/跨网段 UDP multicast）.
 - 未验证（TSan/UBSan 全量门禁、Windows sanitizer、quiet-host/隔离 CPU
   多次中位数 benchmark，以及矩阵中 pipelined request/response、file I/O、
   repeating timers、4096-connection/64 KiB TCP、DNS warm-cache）.
@@ -665,10 +728,11 @@ mean pass）** and must not be cited as local-measured:
 
 - **io_uring**: remaining gaps are real old-kernel multishot/PBUF_RING
   fallback (only forced legacy/per-op fallback paths were run locally),
-  direct io_uring file-completion path, and parity of the newer slices on
-  restricted kernels. The base backend and all 2026-12-22 opt-in/multishot/
-  link/SQPOLL/busy-poll slices are locally measured on this host (outputs
-  above); no macOS/BSD/Windows io_uring claim exists.
+  direct io_uring file-completion path, real old-kernel batch partial-submit
+  rejection paths, and parity of the newer slices on restricted kernels. The
+  base backend and all 2026-12-22 opt-in/multishot/link/SQPOLL/busy-poll/
+  batch-coalescing slices are locally measured on this host (outputs above);
+  no macOS/BSD/Windows io_uring claim exists.
 - **kqueue**: no backend and no macOS/BSD host, so every kqueue cell is
   unverified.
 - **Windows native codegen**: `anlangc build` on the VM is not ported; all
@@ -689,18 +753,24 @@ mean pass）** and must not be cited as local-measured:
 - **Sanitizers**: no full ASan/UBSan/TSan job was run for this evidence set;
   only the native smoke scripts' LSan/ASan preload passes are recorded.
 - **DNS/UDP/file/TLS on Windows**: not implemented/verified; see the matrix.
-- **DNS cache baseline regression**: at the current main baseline
-  (`063d9926a3b059d27d2f8afb808386a019bdb6fc`), `make dns-cache-test` fails in
-  the io_uring/interpreter path with `E_CONTROL_FLOW [EVAL]`. The earlier
-  d20ab64 pass is historical only; the failure is not hidden and no engine fix
-  was made in this evidence-only change.
+- **DNS cache baseline history (resolved)**: the attempt-2 snapshot
+  (`063d9926a3b059d27d2f8afb808386a019bdb6fc`) `make dns-cache-test` failed in
+  the io_uring/interpreter path with `E_CONTROL_FLOW [EVAL]` and was recorded
+  as `未验证（失败）`. The root cause was the poll expiry-vs-harvest race fixed
+  in `2262d84bef9d35404e64f6b8bf1d0e428f8ae9f1` and documented in
+  `2789fa4c7e3a6e90e6e9dd1df1fd06682c4cd59d`. On baseline
+  `5922b27521c13f6d5200233f31e15d92ae93d779` the full target passes locally
+  (`anio dns cache smoke ok (interpreter + native, backends=[1, 3], mock
+  queries=88, dropped=12, silent queries=8)`, raw log
+  `docs/evidence/linux-dns-cache.log`); no current-baseline failure remains.
 - **Test timing sensitivity**: `dns-cache-test` (mock resolver timing) and
   `tls-transport-test` (loopback backpressure partial-write counters) have
-  timing-sensitive assertions on this fast host; the historical exit-0 runs
-  above are recorded without weakening any test or changing engine behavior.
-  The current baseline `dns-cache-test` failure must be diagnosed separately
-  from the historical timing-margin note; widening margins / making the peer
-  deterministic is follow-up test work.
+  timing-sensitive assertions on this fast host; the exit-0 runs above are
+  recorded without weakening any test or changing engine behavior. The
+  `063d992` DNS failure was diagnosed as the expiry-vs-harvest race fixed in
+  `2262d84`, not the timing-margin note, and the current baseline target
+  passes; widening margins / making the peer deterministic remains follow-up
+  test work.
 
 ## Next tasks
 
@@ -719,25 +789,26 @@ mean pass）** and must not be cited as local-measured:
 5. Re-run the local IO/POSIX `--vm` evidence capture after replacing the pinned
    `win-port` stdlib workaround, and keep the VM agent loop alive for
    unattended runs.
-6. Fix the current-baseline `dns-cache-test` `E_CONTROL_FLOW [EVAL]` regression
-   in the io_uring/interpreter path (or document the engine defect with a
-   targeted fix/test), then harden the timing-sensitive DNS-cache/
-   TLS-transport smoke assertions while keeping their existing coverage and
-   assertions intact.
+6. The `dns-cache-test` `E_CONTROL_FLOW [EVAL]` regression is resolved by
+   `2262d84`/`2789fa4` and re-verified locally in attempt 3; harden the
+   timing-sensitive DNS-cache/TLS-transport smoke assertions as follow-up
+   while keeping their existing coverage and assertions intact.
 
 ## Reproduce the evidence checks
 
 ```sh
-cd /home/zwy/dev/anio-wt/anio-evidence-refresh-2
+cd /home/zwy/dev/anio-wt/anio-evidence-refresh-3
 ANLANG_ROOT=/home/zwy/AnLangCode make test
+ANLANG_ROOT=/home/zwy/AnLangCode make uring-batch-test
+ANLANG_ROOT=/home/zwy/AnLangCode make dns-cache-test
 ANLANG_ROOT=/home/zwy/AnLangCode make evidence-test
 ```
 
 `make evidence-test` fails if any referenced raw log, benchmark JSON/Markdown,
 screenshot or key marker is missing, if a claimed `本地实测` artifact is not
 present, if a cited Makefile target is missing, if a cited commit SHA is not in
-`git log`, if a failed slice (current-baseline `dns-cache-test`) is labeled as
-local-measured or lacks its raw failure marker, or if the unverified checklist
-is empty/ambiguous. It also re-runs the local epoll probe in both AnLang modes
+`git log`, if a slice entry lacks its raw markers or explicit
+local-measured/unverified labels, or if the unverified checklist is
+empty/ambiguous. It also re-runs the local epoll probe in both AnLang modes
 and prints `ANIO_EVIDENCE_REFRESH_OK` plus the refreshed evidence summary line
 after the checks pass.

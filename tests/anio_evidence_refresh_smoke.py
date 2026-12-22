@@ -12,6 +12,9 @@ Checks (pure documentation/evidence validation; no engine execution):
   - the unverified checklist is non-empty and uses explicit wording covering
     macOS/BSD kqueue, Windows IOCP and other unrun paths;
   - no scratch/temporary directory paths appear in the evidence document;
+  - attempt-3 state: `dns-cache-test` is local-measured (not a failed slice),
+    its raw pass line and log are present, and the `uring-batch-test` slice
+    exposes its raw log and markers;
   - prints ANIO_EVIDENCE_REFRESH_OK and an evidence summary line on success.
 
 Run from the repository root:
@@ -48,6 +51,8 @@ REQUIRED_ARTIFACT_MARKERS = (
     "docs/evidence/win10-iocp-desktop.png",
     "docs/evidence/bench-2026-12-22.log",
     "bench/results/2026-12-22-zwy-unbuntu26.json",
+    "docs/evidence/linux-uring-batch.log",
+    "docs/evidence/linux-dns-cache.log",
 )
 
 # (slice label, slice commit, Makefile target, raw marker(s))
@@ -121,14 +126,21 @@ REQUIRED_SLICES = (
      "7521fc7ef867d5b6ea7f50919e7beb70996431d3",
      "parity-fuzz-test",
      ("PARITY_FUZZ seeds=", "mismatches=0", "anio parity fuzz smoke ok")),
+    ("io_uring batch submit/harvest coalescing",
+     "5922b27521c13f6d5200233f31e15d92ae93d779",
+     "uring-batch-test",
+     ("URING_BATCH_PASS case=high_batch",
+      "URING_BATCH_PASS case=raw_partial_retry",
+      "URING_BATCH_PASS case=linked_chain_batch",
+      "URING_BATCH_PASS case=epoll_fallback_parity",
+      "URING_BATCH_OK")),
 )
 
-# Slices whose latest local run failed at the current baseline. Their doc
-# block must carry the failure label and raw failure marker instead of the
-# local-measured label.
-FAILED_SLICE_TARGETS = {
-    "dns-cache-test",
-}
+# Slices whose latest local run failed at the current baseline. Attempt 3
+# re-ran dns-cache-test after the 2262d84 expiry-vs-harvest fix and it passes,
+# so no required slice is counted as failed any more; the historical failure
+# markers stay mandatory in the document for traceability.
+FAILED_SLICE_TARGETS = set()
 
 REQUIRED_FAILURE_MARKERS = (
     "未验证（失败",
@@ -136,6 +148,19 @@ REQUIRED_FAILURE_MARKERS = (
 )
 
 REFRESH2_SNAPSHOT = "063d9926a3b059d27d2f8afb808386a019bdb6fc"
+REFRESH3_SNAPSHOT = "5922b27521c13f6d5200233f31e15d92ae93d779"
+DNS_CACHE_PASS_MARKER = (
+    "anio dns cache smoke ok (interpreter + native, backends=[1, 3], "
+    "mock queries=88, dropped=12, silent queries=8)"
+)
+EVAL_ABORT_PASS_MARKER = (
+    "anio uring eval abort smoke ok (interpreter + native, backends=[1, 3], "
+    "backend runs=[1, 1, 3, 3], mock queries=4, silent queries=4)"
+)
+REQUIRED_SLICE_LOGS = {
+    "uring-batch-test": "docs/evidence/linux-uring-batch.log",
+    "dns-cache-test": "docs/evidence/linux-dns-cache.log",
+}
 
 REQUIRED_TARGETS = {
     "test",
@@ -155,6 +180,7 @@ REQUIRED_TARGETS = {
     "uring-file-fixed-test",
     "negative-matrix-test",
     "parity-fuzz-test",
+    "uring-batch-test",
     "evidence-test",
 }
 
@@ -238,9 +264,33 @@ def main():
         fail(f"{DOC} missing snapshot commit {SNAPSHOT}")
     if REFRESH2_SNAPSHOT not in doc_text:
         fail(f"{DOC} missing refresh-2 baseline commit {REFRESH2_SNAPSHOT}")
+    if REFRESH3_SNAPSHOT not in doc_text:
+        fail(f"{DOC} missing refresh-3 baseline commit {REFRESH3_SNAPSHOT}")
     for marker in REQUIRED_FAILURE_MARKERS:
         if marker not in doc_text:
             fail(f"{DOC} missing required failure marker: {marker}")
+    if "dns-cache-test" in FAILED_SLICE_TARGETS:
+        fail("attempt-3 state: dns-cache-test must no longer be counted "
+             "as a failed slice")
+    for marker in (DNS_CACHE_PASS_MARKER, EVAL_ABORT_PASS_MARKER):
+        if marker not in doc_text:
+            fail(f"{DOC} missing raw attempt-3 pass marker: {marker!r}")
+    for target, rel_log in REQUIRED_SLICE_LOGS.items():
+        log_path = REPO / rel_log
+        if not log_path.is_file():
+            fail(f"missing slice raw log for {target}: {rel_log}")
+        log_text = log_path.read_text(encoding="utf-8")
+        if target == "uring-batch-test":
+            for marker in ("URING_BATCH_OK", "URING_BATCH_PASS case=high_batch",
+                           "URING_BATCH_PASS case=linked_chain_batch",
+                           "anio uring batch smoke ok"):
+                if marker not in log_text:
+                    fail(f"{rel_log} missing marker: {marker!r}")
+        elif target == "dns-cache-test":
+            for marker in (DNS_CACHE_PASS_MARKER, EVAL_ABORT_PASS_MARKER,
+                           "rc=0"):
+                if marker not in log_text:
+                    fail(f"{rel_log} missing marker: {marker!r}")
     if "2026-12-22" not in doc_text:
         fail(f"{DOC} missing 2026-12-22 date marker")
     for required in ("本地实测", "未验证", "unverified", "Phase 1", "Phase 2"):
@@ -352,7 +402,8 @@ def main():
           f"commits_checked={len(shas)} "
           f"unverified_items={len(checklist_lines)}")
     print(f"  doc={DOC.relative_to(REPO)} snapshot={SNAPSHOT[:12]} "
-          f"baseline={REFRESH2_SNAPSHOT[:12]}")
+          f"baseline={REFRESH2_SNAPSHOT[:12]} "
+          f"refresh3={REFRESH3_SNAPSHOT[:12]}")
     print("ANIO_EVIDENCE_REFRESH_OK")
 
 

@@ -1,0 +1,21 @@
+== ANIO EVIDENCE LINUX DNS CACHE ==
+collected_utc: 2026-12-22T06:20:48Z
+host: zwy-unbuntu26
+kernel: Linux 7.3.0-15-generic #15-Ubuntu SMP PREEMPT_DYNAMIC Mon Nov 30 18:49:54 UTC 2026 x86_64
+anio_commit: 5922b27521c13f6d5200233f31e15d92ae93d779
+anio_worktree_status: clean
+anio_src_anio_sha256: 8f60c52e173ef4d29a40c2e4dd117159a1806f62d5689e8e1587fb1eb04dc59b
+anio_src_dns_sha256: b9381969d10e5fce9923970b65c323151540281421c8c774f127749e6755bf7d
+anlangc: /home/zwy/AnLangCode/build/anlangc
+anlangc_version: anlangc 0.1.0
+anlangc_sha256: ed05822738abe82fe6a3481e923162e8f3cc21de4f7b01bd4a58c70a30b65996
+anlangcode_root: /home/zwy/AnLangCode
+anlangcode_commit: 0a2a9619e57180ba87005bbcde68a1090f3fed08
+command: ANLANG_ROOT=/home/zwy/AnLangCode make dns-cache-test
+== raw output ==
+ANLANG_ROOT="/home/zwy/AnLangCode" python3 tests/anio_uring_eval_abort_smoke.py
+anio uring eval abort smoke ok (interpreter + native, backends=[1, 3], backend runs=[1, 1, 3, 3], mock queries=4, silent queries=4)
+ANLANG_ROOT="/home/zwy/AnLangCode" python3 tests/anio_dns_cache_smoke.py
+anio dns cache smoke ok (interpreter + native, backends=[1, 3], mock queries=88, dropped=12, silent queries=8)
+rc=0
+== END LINUX DNS CACHE ==
