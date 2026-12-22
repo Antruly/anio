@@ -397,8 +397,11 @@ see §8.
   `512..871`, provided-buffer mode `0/1/2` at `872`, multishot per-operation
   fallback count at `880` and last fallback errno at `888`, requested
   busy-poll window at `896`, effective clamped window at `904`, busy-poll
-  window/spin/hit/miss counters at `912/920/928`, and a one-batch pre-peeked
-  CQE snapshot count marker at `944`), a 64 x 64-byte fd
+  window/spin/hit/miss counters at `912/920/928`, a one-batch pre-peeked CQE
+  snapshot count marker at `944`, regular-file fixed-SQE count at `952`, last
+  file submit fallback hint at `960`, fixed-table setup attempted/errno at
+  `968/976`, fixed-slot high-water mark at `984`, last fixed fd at `992` and
+  cached fixed slot+1 at `1000`), a 64 x 64-byte fd
   registration table in the arena (shared by
   user `add_fd` registrations plus the loop-owned post-queue pipe read end and
   lazily created signal self-pipe read end, all polled with token `0`), and a
@@ -1124,7 +1127,38 @@ disabled) and recording fallback accounting. Every fallback increments
 `uring_file_fallback_reason(loop)` (`1` non-io_uring backend, `2` capability
 probe failed, `3` raw ring setup failed, `4` `ANIO_IO_URING_FILE_DISABLE`,
 `5` raw submission rejected, `6` composed whole-file helper uses the worker
-pool); `uring_file_ops(loop)` reports the file ops routed through the raw ring.
-The `uring-file-test` smoke covers epoll, io_uring, `ANIO_IO_URING_DISABLE=1`
-and `ANIO_IO_URING_FILE_DISABLE` fallback paths on interpreter and native with
-fd-leak checks (raw `URING_FILE_CAP`/`URING_FILE_PASS` markers).
+pool, `7` fixed-file registration unsupported/disabled, `8` fixed-file slots
+full, `9` fixed-file slot update failed); `uring_file_ops(loop)` reports the
+file ops routed through the raw ring.
+
+Registered fixed-file reuse (pure AnLang, default on io_uring loops): the file
+route preflight ensures a 64-slot `IORING_REGISTER_FILES` table on the raw opt
+ring (reusing the `uring_register_file`/`uring_opt_stop` lifecycle, slot
+`0..63` cap and loop teardown unregister; `ANIO_IO_URING_FILE_FIXED_DISABLE=1`
+is a diagnostic disable returning `EOPNOTSUPP`/reason `7`).
+`io_uring_file_fixed_probe()` probes raw registration support and
+`uring_file_fixed_slots()` returns `64`. Read/write submissions bind the
+target fd to a free slot (reusing an existing slot for the same fd; a small
+last-slot cache and high-water scan avoid full-table scans) and submit
+`IORING_OP_READ`/`WRITE` with `IOSQE_FIXED_FILE`, continuing multi-chunk
+transfers through the same slot; `uring_file_fixed_ops(loop)` and the existing
+`uring_registered_file_ops(loop)` count these submissions, while
+`uring_file_fixed_active(loop)`/`uring_file_fixed_slots_used(loop)` expose
+table state. Successful close completion clears every slot referencing that fd
+(`IORING_REGISTER_FILES_UPDATE` with `-1`) before the completion is delivered,
+so the kernel table reference is dropped and the fd is closed exactly as in
+the non-fixed path; open/stat stay direct raw SQEs. Slots full (`EMFILE`,
+reason `8`) and slot update failures (actual errno, reason `9`) explicitly
+fall back that read/write to the worker pool with recorded
+`uring_file_fallback_*`/pool fallback counters (reason surfaced via
+`uring_file_last_submit_reason(loop)`); a bad target fd (`EBADF`) keeps the
+ordinary non-fixed SQE error path so existing negative-case counters remain
+zero. Epoll, `ANIO_IO_URING_DISABLE=1` and `ANIO_IO_URING_FILE_DISABLE` keep
+their prior reason `1`/`4` semantics. The `uring-file-test` smoke covers epoll,
+io_uring, `ANIO_IO_URING_DISABLE=1` and `ANIO_IO_URING_FILE_DISABLE` fallback
+paths on interpreter and native with fd-leak checks (raw
+`URING_FILE_CAP`/`URING_FILE_PASS` markers); `make uring-file-fixed-test`
+(`tests/anio_uring_file_fixed_smoke.py`) covers fixed read/write reuse,
+`slots_full_fallback`, `file_disable`, `ring_disable`, `fixed_unsupported`,
+fd leaks and interpreter/native parity (raw
+`URING_FILE_FIXED_CAP`/`URING_FILE_FIXED_PASS` markers).

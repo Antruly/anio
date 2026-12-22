@@ -29,7 +29,7 @@
                               shutdown
                               (errno os_errno)))
   (import "std/errno.anl" (only eagain ewouldblock eintr enosys einval ebadf enomem
-                                eopnotsupp eoverflow ebusy eio))
+                                eopnotsupp eoverflow ebusy eio emfile))
   (import "std/time.anl" (only monotonic_ns))
   (import "std/mem.anl" (only arena_new arena_alloc arena_free (valid mem_valid)))
   (import "std/env.anl" (only (get env_get)))
@@ -5435,6 +5435,11 @@
   ;   896 opt-setup fallback count        904 last opt-setup fallback errno
   ;   912 sqpoll fallback errno           920 single-issuer fallback errno
   ;   928 defer-taskrun fallback errno    936 degraded option bitmask
+  ;   944 pre-peeked CQE snapshot count
+  ;   952 regular-file fixed-file ops    960 last file submit fallback hint
+  ;   968 file fixed setup attempted     976 file fixed setup errno
+  ;   984 fixed-file high-water slots    992 fixed-file cache fd
+  ;   1000 fixed-file cache slot+1 (0 none)
   ; Reserved raw user_data ids: 0xfffffffffffffffb PROVIDE_BUFFERS CQE,
   ; 0xfffffffffffffffc async cancel CQE, 0xfffffffffffffffd wake poll CQE,
   ; 0xfffffffffffffffe internal timeout CQE.
@@ -6960,6 +6965,11 @@
         (if (and (eq kind (const u64 25)) (ge res (const i64 0)))
           (do (let clfd (call fd_close res)))
           (do (const unit)))
+        (if (and (eq kind (const u64 28)) (ge res (const i64 0)))
+          (do
+            (let fdcl (cast wrap i64 (call uring_req_get loop rs (const u64 40))))
+            (call uring_file_fixed_release_fd loop fdcl))
+          (do (const unit)))
         (let dc (call uring_ctl_get loop (const u64 72)))
         (call uring_ctl_set loop (const u64 72) (add dc (const u64 1)))
         (call uring_req_free_owned loop rs)
@@ -7170,7 +7180,7 @@
     (return found))
 
   (fn uring_register_file
-    (doc "register or remove (fd < 0) one fixed-file slot (0..63) in the loop's registered file table; true on success, false with errno on unsupported/invalid/update failure")
+    (doc "register or remove (fd < 0) one fixed-file slot (0..63) in the loop's 64-slot registered file table (enabled by default for io_uring loops and reused by the regular-file SQE path); true on success, false with errno on unsupported/invalid/update failure")
     (params (loop i64) (slot u32) (fd i64)) (ret bool) (effects io alloc)
     (if (not (call valid_loop loop))
       (do (let se0 (call os_set_errno (call ebadf))) (return (const bool false)))
@@ -7178,8 +7188,9 @@
     (if (ne (call load_field loop (const u64 184)) (const u64 3))
       (do (let se1 (call os_set_errno (call enosys))) (return (const bool false)))
       (do))
-    (if (not (call uring_opt_has_bit loop (const u64 2)))
-      (do (let se2 (call os_set_errno (call enosys))) (return (const bool false)))
+    (let fe (call uring_file_fixed_ensure loop))
+    (if (ne fe (const i64 0))
+      (do (let se2 (call os_set_errno fe)) (return (const bool false)))
       (do))
     (if (eq (call uring_ctl_get loop (const u64 600)) (const u64 0))
       (do (let se3 (call os_set_errno (call ebadf))) (return (const bool false)))
@@ -7190,27 +7201,16 @@
     (if (lt fd (const i64 -1))
       (do (let se5 (call os_set_errno (call ebadf))) (return (const bool false)))
       (do))
-    (let st (call uring_opt_state loop))
-    (let sc (call uring_ctl_get loop (const u64 768)))
-    (let fb (call uring_ctl_get loop (const u64 576)))
-    (if (or (le st (const i64 0)) (or (eq sc (const u64 0)) (eq fb (const u64 0))))
-      (do (let se6 (call os_set_errno (call ebadf))) (return (const bool false)))
+    (let e (call uring_fixed_slot_update loop (cast wrap u64 slot) fd))
+    (if (ne e (const i64 0))
+      (do (let se6 (call os_set_errno e)) (return (const bool false)))
       (do))
-    (let slotu (cast wrap u64 slot))
-    (let old (call core_host_ld_i32 fb (mul slotu (const u64 4))))
-    (call core_host_st_i32 fb (mul slotu (const u64 4)) fd)
-    (call core_host_st_u32 sc (const u64 256) slotu)
-    (call core_host_st_u32 sc (const u64 260) (const u64 0))
-    (call core_host_st_u64 sc (const u64 264) fb)
-    (let rr (call core_raw_ring_register st (const u32 6)
-                   (add sc (const u64 256)) (const u32 1)))
-    (if (lt rr (const i64 0))
-      (do
-        (let e0 (call uring_errno_pos))
-        (call core_host_st_i32 fb (mul slotu (const u64 4)) old)
-        (let se7 (call os_set_errno e0))
-        (return (const bool false)))
-      (do))
+    (let su (cast wrap u64 slot))
+    (let hi (call uring_ctl_get loop (const u64 984)))
+    (if (and (ge fd (const i64 0)) (gt (add su (const u64 1)) hi))
+      (do (call uring_ctl_set loop (const u64 984) (add su (const u64 1))))
+      (do (const unit)))
+    (call uring_ctl_set loop (const u64 1000) (const u64 0))
     (return (const bool true)))
 
   (fn uring_register_buffers
@@ -7507,6 +7507,366 @@
     (return (and (ne (str.len v) (const u64 0))
                  (not (str.eq v "0")))))
 
+  (fn uring_file_fixed_env_disabled
+    (private)
+    (params) (ret bool) (effects io alloc)
+    (let v (call env_get "ANIO_IO_URING_FILE_FIXED_DISABLE"))
+    (return (and (ne (str.len v) (const u64 0))
+                 (not (str.eq v "0")))))
+
+  (fn uring_file_fixed_slots
+    (doc "fixed-file slot capacity (64) of the loop's IORING_REGISTER_FILES table reused by the regular-file SQE route")
+    (params) (ret u32) (effects)
+    (return (const u32 64)))
+
+  (fn uring_file_fixed_probe_impl
+    (private)
+    (params) (ret i64) (effects io alloc)
+    (if (call uring_file_env_disabled)
+      (do (return (call eopnotsupp)))
+      (do))
+    (if (call uring_file_fixed_env_disabled)
+      (do (return (call eopnotsupp)))
+      (do))
+    (let base (call uring_core_probe))
+    (if (ne base (const i64 0))
+      (do (return base))
+      (do))
+    (let st (call alloc_zeroed (const u64 256)))
+    (if (le st (const i64 0))
+      (do (return (call enomem)))
+      (do))
+    (let rc (call core_raw_ring_init st (const u32 16) (const u32 4096)
+                                 (const u32 0) (const u32 0)))
+    (if (ne rc (const i64 0))
+      (do
+        (let rc2 (call core_raw_ring_init st (const u32 16) (const u32 0)
+                       (const u32 0) (const u32 0)))
+        (set rc rc2))
+      (do))
+    (if (ne rc (const i64 0))
+      (do
+        (bytes.free st)
+        (return (select (gt rc (const i64 0)) rc (call einval))))
+      (do))
+    (let hb (call core_host_map (const u64 256)))
+    (if (eq hb (const u64 0))
+      (do
+        (let e0 (call uring_errno_pos))
+        (let d0 (call core_raw_ring_destroy st))
+        (bytes.free st)
+        (return e0))
+      (do))
+    (let i (const u64 0))
+    (while (lt i (const u64 64)) (do
+      (call core_host_st_i32 hb (mul i (const u64 4)) (const i64 -1))
+      (set i (add i (const u64 1)))))
+    (let ret (const i64 0))
+    (let rr (call core_raw_ring_register st (const u32 2) hb (const u32 64)))
+    (if (lt rr (const i64 0))
+      (do (set ret (call uring_errno_pos)))
+      (do
+        (let ur (call core_raw_ring_register st (const u32 3)
+                      (const u64 0) (const u32 0)))
+        (do (const unit))))
+    (let dd (call core_raw_ring_destroy st))
+    (let uu (call core_host_unmap hb (const u64 256)))
+    (bytes.free st)
+    (return ret))
+
+  (fn io_uring_file_fixed_probe
+    (doc "probe raw IORING_REGISTER_FILES fixed-file slot support (64-entry table); 0 available or positive errno (ENOSYS when io_uring disabled, EOPNOTSUPP when ANIO_IO_URING_FILE_DISABLE or ANIO_IO_URING_FILE_FIXED_DISABLE is set)")
+    (params) (ret i64) (effects io alloc)
+    (return (call uring_file_fixed_probe_impl)))
+
+  (fn uring_fixed_slot_update
+    (private)
+    (params (loop i64) (slot u64) (fd i64)) (ret i64) (effects io alloc)
+    ; requires an active fixed-file table; returns 0 or positive errno
+    (let st (call uring_opt_state loop))
+    (let sc (call uring_ctl_get loop (const u64 768)))
+    (let fb (call uring_ctl_get loop (const u64 576)))
+    (if (or (le st (const i64 0))
+            (or (eq sc (const u64 0)) (eq fb (const u64 0))))
+      (do (return (call ebadf)))
+      (do))
+    (let old (call core_host_ld_i32 fb (mul slot (const u64 4))))
+    (call core_host_st_i32 fb (mul slot (const u64 4)) fd)
+    (call core_host_st_u32 sc (const u64 256) slot)
+    (call core_host_st_u32 sc (const u64 260) (const u64 0))
+    (call core_host_st_u64 sc (const u64 264) fb)
+    (let rr (call core_raw_ring_register st (const u32 6)
+                   (add sc (const u64 256)) (const u32 1)))
+    (if (lt rr (const i64 0))
+      (do
+        (let e (call uring_errno_pos))
+        (call core_host_st_i32 fb (mul slot (const u64 4)) old)
+        (return e))
+      (do))
+    (return (const i64 0)))
+
+  (fn uring_file_fixed_ensure
+    (private)
+    (params (loop i64)) (ret i64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (call ebadf)))
+      (do))
+    (if (ne (call load_field loop (const u64 184)) (const u64 3))
+      (do (return (call enosys)))
+      (do))
+    (if (call uring_file_fixed_env_disabled)
+      (do (return (call eopnotsupp)))
+      (do))
+    (if (eq (call uring_ctl_get loop (const u64 600)) (const u64 1))
+      (do (return (const i64 0)))
+      (do))
+    (if (eq (call uring_ctl_get loop (const u64 968)) (const u64 1))
+      (do
+        (let cached (cast wrap i64 (call uring_ctl_get loop (const u64 976))))
+        (return (select (gt cached (const i64 0)) cached (const i64 0))))
+      (do))
+    (let st (call uring_opt_state loop))
+    (if (le st (const i64 0))
+      (do (set st (call uring_raw_ensure loop)))
+      (do))
+    (if (le st (const i64 0))
+      (do
+        (let e0 (call uring_errno_pos))
+        (call uring_ctl_set loop (const u64 968) (const u64 1))
+        (call uring_ctl_set loop (const u64 976) (cast wrap u64 e0))
+        (return e0))
+      (do))
+    (let hfd (cast wrap i64 (call uring_ctl_get loop (const u64 784))))
+    (let sc (call uring_ctl_get loop (const u64 768)))
+    (if (or (lt hfd (const i64 0)) (eq sc (const u64 0)))
+      (do
+        (call uring_ctl_set loop (const u64 968) (const u64 1))
+        (call uring_ctl_set loop (const u64 976) (cast wrap u64 (call ebadf)))
+        (return (call ebadf)))
+      (do))
+    (let fb (call core_host_map_fd hfd (const u64 256)))
+    (if (eq fb (const u64 0))
+      (do
+        (let e1 (call uring_errno_pos))
+        (call uring_ctl_set loop (const u64 968) (const u64 1))
+        (call uring_ctl_set loop (const u64 976) (cast wrap u64 e1))
+        (return e1))
+      (do))
+    (let i (const u64 0))
+    (while (lt i (const u64 64)) (do
+      (call core_host_st_i32 fb (mul i (const u64 4)) (const i64 -1))
+      (set i (add i (const u64 1)))))
+    (let rr (call core_raw_ring_register st (const u32 2) fb (const u32 64)))
+    (if (lt rr (const i64 0))
+      (do
+        (let e2 (call uring_errno_pos))
+        (let uf (call core_host_unmap fb (const u64 256)))
+        (call uring_ctl_set loop (const u64 968) (const u64 1))
+        (call uring_ctl_set loop (const u64 976) (cast wrap u64 e2))
+        (return e2))
+      (do))
+    (call uring_ctl_set loop (const u64 576) fb)
+    (call uring_ctl_set loop (const u64 584) (const u64 256))
+    (call uring_ctl_set loop (const u64 592) (const u64 64))
+    (call uring_ctl_set loop (const u64 600) (const u64 1))
+    (call uring_ctl_set loop (const u64 968) (const u64 1))
+    (call uring_ctl_set loop (const u64 976) (const u64 0))
+    (return (const i64 0)))
+
+  (fn uring_file_fixed_active
+    (doc "true when the loop's 64-slot IORING_REGISTER_FILES table is active (io_uring backend only; false for epoll/IOCP/invalid/freed or before first use)")
+    (params (loop i64)) (ret bool) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const bool false)))
+      (do))
+    (if (ne (call load_field loop (const u64 184)) (const u64 3))
+      (do (return (const bool false)))
+      (do))
+    (return (eq (call uring_ctl_get loop (const u64 600)) (const u64 1))))
+
+  (fn uring_file_fixed_slots_used
+    (doc "number of occupied slots (0..64) in the loop's fixed-file table; 0 for inactive/non-io_uring/invalid/freed loops")
+    (params (loop i64)) (ret u32) (effects io alloc)
+    (if (not (call uring_file_fixed_active loop))
+      (do (return (const u32 0)))
+      (do))
+    (let fb (call uring_ctl_get loop (const u64 576)))
+    (if (eq fb (const u64 0))
+      (do (return (const u32 0)))
+      (do))
+    (let i (const u64 0))
+    (let used (const u64 0))
+    (while (lt i (const u64 64)) (do
+      (let v (call core_host_ld_i32 fb (mul i (const u64 4))))
+      (if (ge v (const i64 0))
+        (do (set used (add used (const u64 1))))
+        (do (const unit)))
+      (set i (add i (const u64 1)))))
+    (return (cast wrap u32 used)))
+
+  (fn uring_file_fixed_ops
+    (doc "regular-file read/write SQEs submitted with IOSQE_FIXED_FILE using the loop's registered file table; 0 for non-io_uring/invalid/freed loops")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const u64 0)))
+      (do))
+    (if (ne (call load_field loop (const u64 184)) (const u64 3))
+      (do (return (const u64 0)))
+      (do))
+    (return (call uring_ctl_get loop (const u64 952))))
+
+  (fn uring_file_last_submit_reason
+    (doc "reason hint recorded by the last failed regular-file SQE submission on loop (0 none/1..6 generic or preflight reasons, 7 fixed-file registration unsupported, 8 fixed-file slots full, 9 fixed-file slot update failed); 0 for invalid/freed loops")
+    (params (loop i64)) (ret u32) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const u32 0)))
+      (do))
+    (if (ne (call load_field loop (const u64 184)) (const u64 3))
+      (do (return (const u32 0)))
+      (do))
+    (return (cast wrap u32 (call uring_ctl_get loop (const u64 960)))))
+
+  (fn uring_file_clear_hint
+    (private)
+    (params (loop i64)) (ret unit) (effects io alloc)
+    (if (call valid_loop loop)
+      (do
+        (if (eq (call load_field loop (const u64 184)) (const u64 3))
+          (do (call uring_ctl_set loop (const u64 960) (const u64 0)))
+          (do (const unit))))
+      (do (const unit)))
+    (return (const unit)))
+
+  (fn uring_file_fixed_bind
+    (private)
+    (params (loop i64) (fd i64)) (ret i64) (effects io alloc)
+    ; returns registered slot >= 0 (reusing an existing slot for fd), or -1
+    ; with errno preserved and ctl 960 fallback hint set (7 unsupported,
+    ; 8 slots full, 9 slot update failed); a bad target fd (EBADF) is left for
+    ; the ordinary non-fixed SQE path so no fallback is recorded.
+    (if (call uring_file_fixed_env_disabled)
+      (do
+        (call uring_ctl_set loop (const u64 960) (const u64 7))
+        (let se0 (call os_set_errno (call eopnotsupp)))
+        (return (const i64 -1)))
+      (do))
+    (if (not (call uring_file_fixed_active loop))
+      (do
+        (call uring_ctl_set loop (const u64 960) (const u64 7))
+        (let se1 (call os_set_errno (call eopnotsupp)))
+        (return (const i64 -1)))
+      (do))
+    (let fb (call uring_ctl_get loop (const u64 576)))
+    (let sc (call uring_ctl_get loop (const u64 768)))
+    (if (or (eq fb (const u64 0)) (eq sc (const u64 0)))
+      (do
+        (call uring_ctl_set loop (const u64 960) (const u64 7))
+        (let se2 (call os_set_errno (call eopnotsupp)))
+        (return (const i64 -1)))
+      (do))
+    (let cs (call uring_ctl_get loop (const u64 1000)))
+    (if (ne cs (const u64 0))
+      (do
+        (let cslot (sub cs (const u64 1)))
+        (if (eq (call core_host_ld_i32 fb (mul cslot (const u64 4))) fd)
+          (do (return (cast wrap i64 cslot)))
+          (do (call uring_ctl_set loop (const u64 1000) (const u64 0)))))
+      (do (const unit)))
+    (let hi (call uring_ctl_get loop (const u64 984)))
+    (let i (const u64 0))
+    (let found (const u64 18446744073709551615))
+    (let free (const u64 18446744073709551615))
+    (while (and (eq found (const u64 18446744073709551615)) (lt i hi)) (do
+      (let v (call core_host_ld_i32 fb (mul i (const u64 4))))
+      (if (eq v fd)
+        (do (set found i))
+        (do
+          (if (and (eq free (const u64 18446744073709551615))
+                   (eq v (const i64 -1)))
+            (do (set free i))
+            (do (const unit)))))
+      (set i (add i (const u64 1)))))
+    (if (ne found (const u64 18446744073709551615))
+      (do
+        (call uring_ctl_set loop (const u64 992) (cast wrap u64 fd))
+        (call uring_ctl_set loop (const u64 1000) (add found (const u64 1)))
+        (return (cast wrap i64 found)))
+      (do))
+    (if (eq free (const u64 18446744073709551615))
+      (do
+        (if (lt hi (const u64 64))
+          (do
+            (set free hi)
+            (call uring_ctl_set loop (const u64 984) (add hi (const u64 1))))
+          (do
+            (call uring_ctl_set loop (const u64 960) (const u64 8))
+            (let se3 (call os_set_errno (call emfile)))
+            (return (const i64 -1)))))
+      (do))
+    (let e (call uring_fixed_slot_update loop free fd))
+    (if (ne e (const i64 0))
+      (do
+        (if (eq e (call ebadf))
+          (do
+            (let se4 (call os_set_errno e))
+            (return (const i64 -1)))
+          (do
+            (call uring_ctl_set loop (const u64 960) (const u64 9))
+            (let se5 (call os_set_errno e))
+            (return (const i64 -1)))))
+      (do))
+    (call uring_ctl_set loop (const u64 992) (cast wrap u64 fd))
+    (call uring_ctl_set loop (const u64 1000) (add free (const u64 1)))
+    (return (cast wrap i64 free)))
+
+  (fn uring_file_fixed_release_fd
+    (private)
+    (params (loop i64) (fd i64)) (ret unit) (effects io alloc)
+    (if (not (call uring_file_fixed_active loop))
+      (do (return (const unit)))
+      (do))
+    (let fb (call uring_ctl_get loop (const u64 576)))
+    (if (eq fb (const u64 0))
+      (do (return (const unit)))
+      (do))
+    (let hi (call uring_ctl_get loop (const u64 984)))
+    (let cs (call uring_ctl_get loop (const u64 1000)))
+    (let i (const u64 0))
+    (let touched (const bool false))
+    (if (and (ne cs (const u64 0))
+             (eq (call core_host_ld_i32 fb
+                   (mul (sub cs (const u64 1)) (const u64 4))) fd))
+      (do
+        (let e0 (call uring_fixed_slot_update loop (sub cs (const u64 1))
+                      (const i64 -1)))
+        (call uring_ctl_set loop (const u64 1000) (const u64 0))
+        (set touched (const bool true)))
+      (do (const unit)))
+    (while (lt i hi) (do
+      (let v (call core_host_ld_i32 fb (mul i (const u64 4))))
+      (if (eq v fd)
+        (do
+          (let e1 (call uring_fixed_slot_update loop i (const i64 -1)))
+          (if (eq (add i (const u64 1)) cs)
+            (do (call uring_ctl_set loop (const u64 1000) (const u64 0)))
+            (do (const unit)))
+          (set touched (const bool true)))
+        (do (const unit)))
+      (set i (add i (const u64 1)))))
+    (if touched
+      (do
+        (let n (const u64 0))
+        (let cont (const bool true))
+        (while (and cont (gt hi (const u64 0))) (do
+          (let vtop (call core_host_ld_i32 fb
+                       (mul (sub hi (const u64 1)) (const u64 4))))
+          (if (eq vtop (const i64 -1))
+            (do (set hi (sub hi (const u64 1))))
+            (do (set cont (const bool false))))))
+        (call uring_ctl_set loop (const u64 984) hi))
+      (do (const unit)))
+    (return (const unit)))
+
   (fn uring_file_probe_impl
     (private)
     (params) (ret i64) (effects io alloc)
@@ -7651,9 +8011,16 @@
     (if (call uring_file_env_disabled)
       (do (return (const u64 4)))
       (do))
+    (if (call uring_file_fixed_env_disabled)
+      (do (return (const u64 7)))
+      (do))
     (if (and (ne (call load_field loop (const u64 400)) (const u64 0))
              (ne (call load_field loop (const u64 408)) (const u64 0)))
       (do (return (const u64 2)))
+      (do))
+    (if (and (eq (call uring_ctl_get loop (const u64 968)) (const u64 1))
+             (ne (call uring_ctl_get loop (const u64 976)) (const u64 0)))
+      (do (return (const u64 7)))
       (do))
     (return (const u64 3)))
 
@@ -7683,10 +8050,14 @@
     (if (le st (const i64 0))
       (do (return (call uring_errno_pos)))
       (do))
+    (let fe (call uring_file_fixed_ensure loop))
+    (if (ne fe (const i64 0))
+      (do (return (select (gt fe (const i64 0)) fe (call einval))))
+      (do))
     (return (const i64 0)))
 
   (fn uring_file_check
-    (doc "check the io_uring file SQE route for loop: returns 0 when usable, else positive errno (ENOSYS on non-io_uring backends, EOPNOTSUPP when disabled by ANIO_IO_URING_FILE_DISABLE, probe/ring setup errno) and records loop file fallback count/error/reason")
+    (doc "check the io_uring file SQE route for loop: returns 0 when usable, else positive errno (ENOSYS on non-io_uring backends, EOPNOTSUPP when disabled by ANIO_IO_URING_FILE_DISABLE or the fixed-file table is disabled, probe/ring/fixed-registration errno) and records loop file fallback count/error/reason")
     (params (loop i64)) (ret i64) (effects io alloc)
     (if (not (call valid_loop loop))
       (do (return (call ebadf)))
@@ -7701,7 +8072,7 @@
     (return e))
 
   (fn uring_file_record_fallback
-    (doc "record a file worker-pool fallback on loop with reason (1 non-io_uring backend, 2 capability probe failed, 3 raw ring setup failed, 4 ANIO_IO_URING_FILE_DISABLE, 5 raw submission rejected, 6 composed whole-file helper uses worker pool) and positive errno; true for valid loops")
+    (doc "record a file worker-pool fallback on loop with reason (1 non-io_uring backend, 2 capability probe failed, 3 raw ring setup failed, 4 ANIO_IO_URING_FILE_DISABLE, 5 raw submission rejected, 6 composed whole-file helper uses worker pool, 7 fixed-file registration unsupported, 8 fixed-file slots full, 9 fixed-file slot update failed) and positive errno; true for valid loops")
     (params (loop i64) (reason u32) (err i64)) (ret bool) (effects io alloc)
     (if (not (call valid_loop loop))
       (do (return (const bool false)))
@@ -7735,7 +8106,7 @@
     (return (cast wrap i64 (call load_field loop (const u64 384)))))
 
   (fn uring_file_fallback_reason
-    (doc "recorded regular-file fallback reason (0 none, 1 non-io_uring backend, 2 capability probe failed, 3 raw opt ring setup failed, 4 ANIO_IO_URING_FILE_DISABLE, 5 raw submission rejected, 6 composed whole-file worker helper); 0 invalid/freed loop")
+    (doc "recorded regular-file fallback reason (0 none, 1 non-io_uring backend, 2 capability probe failed, 3 raw opt ring setup failed, 4 ANIO_IO_URING_FILE_DISABLE, 5 raw submission rejected, 6 composed whole-file worker helper, 7 fixed-file registration unsupported, 8 fixed-file slots full, 9 fixed-file slot update failed); 0 invalid/freed loop")
     (params (loop i64)) (ret u32) (effects io alloc)
     (if (not (call valid_loop loop))
       (do (return (const u32 0)))
@@ -7865,6 +8236,7 @@
     (doc "submit a raw io_uring file open (IORING_OP_OPENAT, AT_FDCWD) as an io_uring.file open op; mode 0 r, 1 w/truncate, 2 append; returns op id or -1 with errno")
     (params (loop i64) (path string) (mode u64) (token u64) (deadline_ms i64))
     (ret i64) (effects io alloc)
+    (call uring_file_clear_hint loop)
     (let pf (call uring_file_preflight_impl loop))
     (if (ne pf (const i64 0))
       (do
@@ -7927,9 +8299,10 @@
     (return opid))
 
   (fn uring_file_submit_read
-    (doc "submit a raw io_uring file read (chunked IORING_OP_READ into caller bytes buffer at buf_off, preserving logical length) as an io_uring.file read op; returns op id or -1 with errno")
+    (doc "submit a raw io_uring file read (chunked IORING_OP_READ into caller bytes buffer at buf_off, preserving logical length) as an io_uring.file read op; binds/reuses a registered fixed-file slot with IOSQE_FIXED_FILE when available; returns op id or -1 with errno")
     (params (loop i64) (fd i64) (buf i64) (buf_off u64) (max_len u64)
             (token u64) (deadline_ms i64)) (ret i64) (effects io alloc)
+    (call uring_file_clear_hint loop)
     (let pf (call uring_file_preflight_impl loop))
     (if (ne pf (const i64 0))
       (do
@@ -7954,6 +8327,14 @@
         (return (call uring_file_immediate loop (const u64 8194) token
                       deadline_ms (const i64 0) (const i64 0))))
       (do))
+    (let fixslot (const i64 -1))
+    (let fixtry (call uring_file_fixed_bind loop fd))
+    (if (ge fixtry (const i64 0))
+      (do (set fixslot fixtry))
+      (do
+        (if (not (eq (call os_errno) (call ebadf)))
+          (do (return (const i64 -1)))
+          (do))))
     (let chunk0 (select (gt max_len (const u64 1048576))
                         (const u64 1048576) max_len))
     (let stage (call uring_file_map_stage loop chunk0))
@@ -7975,6 +8356,7 @@
         (let se2 (call os_set_errno (call eagain)))
         (return (const i64 -1)))
       (do))
+    (let use_fixed (ge fixslot (const i64 0)))
     (call uring_req_set loop slot (const u64 40) (cast wrap u64 fd))
     (call uring_req_set loop slot (const u64 64) max_len)
     (call uring_req_set loop slot (const u64 72) (const u64 0))
@@ -7984,9 +8366,13 @@
     (call uring_req_set loop slot (const u64 176) (cast wrap u64 buf))
     (call uring_req_set loop slot (const u64 184) chunk0)
     (call uring_req_set loop slot (const u64 160) (const u64 8))
+    (call uring_req_set loop slot (const u64 168)
+          (select use_fixed (cast wrap u64 (add fixslot (const i64 1))) (const u64 0)))
     (let ud (call uring_opt_next_ud loop))
-    (let ok (call uring_raw_prep_retry loop (const u32 22) (const u32 0)
-                  (const u32 0) fd (const u64 18446744073709551615) stage
+    (let sqef (select use_fixed (const u32 1) (const u32 0)))
+    (let fdarg (select use_fixed fixslot fd))
+    (let ok (call uring_raw_prep_retry loop (const u32 22) sqef
+                  (const u32 0) fdarg (const u64 18446744073709551615) stage
                   (cast wrap u32 chunk0) (const u32 0) ud
                   (const u32 0) (const u32 0)))
     (if (not ok)
@@ -7997,14 +8383,22 @@
         (return (const i64 -1)))
       (do))
     (call uring_req_set loop slot (const u64 32) ud)
+    (if use_fixed
+      (do
+        (call uring_ctl_set loop (const u64 792)
+              (add (call uring_ctl_get loop (const u64 792)) (const u64 1)))
+        (call uring_ctl_set loop (const u64 952)
+              (add (call uring_ctl_get loop (const u64 952)) (const u64 1))))
+      (do (const unit)))
     (call store_field loop (const u64 368)
           (add (call load_field loop (const u64 368)) (const u64 1)))
     (return opid))
 
   (fn uring_file_submit_write
-    (doc "submit a raw io_uring file write (chunked IORING_OP_WRITE from copied data, current file offset) as an io_uring.file write op; returns op id or -1 with errno")
+    (doc "submit a raw io_uring file write (chunked IORING_OP_WRITE from copied data, current file offset) as an io_uring.file write op; binds/reuses a registered fixed-file slot with IOSQE_FIXED_FILE when available; returns op id or -1 with errno")
     (params (loop i64) (fd i64) (data string) (token u64) (deadline_ms i64))
     (ret i64) (effects io alloc)
+    (call uring_file_clear_hint loop)
     (let pf (call uring_file_preflight_impl loop))
     (if (ne pf (const i64 0))
       (do
@@ -8022,6 +8416,14 @@
         (return (call uring_file_immediate loop (const u64 8195) token
                       deadline_ms (const i64 0) (const i64 0))))
       (do))
+    (let fixslot (const i64 -1))
+    (let fixtry (call uring_file_fixed_bind loop fd))
+    (if (ge fixtry (const i64 0))
+      (do (set fixslot fixtry))
+      (do
+        (if (not (eq (call os_errno) (call ebadf)))
+          (do (return (const i64 -1)))
+          (do))))
     (let h (bytes.new dlen))
     (if (le h (const i64 0))
       (do
@@ -8067,6 +8469,7 @@
         (let se4 (call os_set_errno (call eagain)))
         (return (const i64 -1)))
       (do))
+    (let use_fixed (ge fixslot (const i64 0)))
     (call uring_req_set loop slot (const u64 40) (cast wrap u64 fd))
     (call uring_req_set loop slot (const u64 48) (cast wrap u64 h))
     (call uring_req_set loop slot (const u64 128) (const u64 1))
@@ -8077,9 +8480,13 @@
     (call uring_req_set loop slot (const u64 152) (const u64 0))
     (call uring_req_set loop slot (const u64 184) chunk0)
     (call uring_req_set loop slot (const u64 160) (const u64 8))
+    (call uring_req_set loop slot (const u64 168)
+          (select use_fixed (cast wrap u64 (add fixslot (const i64 1))) (const u64 0)))
     (let ud (call uring_opt_next_ud loop))
-    (let ok (call uring_raw_prep_retry loop (const u32 23) (const u32 0)
-                  (const u32 0) fd (const u64 18446744073709551615) stage0
+    (let sqef (select use_fixed (const u32 1) (const u32 0)))
+    (let fdarg (select use_fixed fixslot fd))
+    (let ok (call uring_raw_prep_retry loop (const u32 23) sqef
+                  (const u32 0) fdarg (const u64 18446744073709551615) stage0
                   (cast wrap u32 chunk0) (const u32 0) ud
                   (const u32 0) (const u32 0)))
     (if (not ok)
@@ -8090,14 +8497,22 @@
         (return (const i64 -1)))
       (do))
     (call uring_req_set loop slot (const u64 32) ud)
+    (if use_fixed
+      (do
+        (call uring_ctl_set loop (const u64 792)
+              (add (call uring_ctl_get loop (const u64 792)) (const u64 1)))
+        (call uring_ctl_set loop (const u64 952)
+              (add (call uring_ctl_get loop (const u64 952)) (const u64 1))))
+      (do (const unit)))
     (call store_field loop (const u64 368)
           (add (call load_field loop (const u64 368)) (const u64 1)))
     (return opid))
 
   (fn uring_file_submit_close
-    (doc "submit a raw io_uring file close (IORING_OP_CLOSE) as an io_uring.file close op; fd ownership transfers on successful submission; returns op id or -1 with errno")
+    (doc "submit a raw io_uring file close (IORING_OP_CLOSE) as an io_uring.file close op; releases fixed-file slots bound to fd on successful close; fd ownership transfers on successful submission; returns op id or -1 with errno")
     (params (loop i64) (fd i64) (token u64) (deadline_ms i64))
     (ret i64) (effects io alloc)
+    (call uring_file_clear_hint loop)
     (let pf (call uring_file_preflight_impl loop))
     (if (ne pf (const i64 0))
       (do
@@ -8144,6 +8559,7 @@
     (doc "submit a raw io_uring file stat (IORING_OP_STATX, STATX_BASIC_STATS, follows symlinks) as an io_uring.file stat op; result is st_size and mode/mtime/kind are stored in op aux0/aux1/aux2; returns op id or -1 with errno")
     (params (loop i64) (path string) (token u64) (deadline_ms i64))
     (ret i64) (effects io alloc)
+    (call uring_file_clear_hint loop)
     (let pf (call uring_file_preflight_impl loop))
     (if (ne pf (const i64 0))
       (do
@@ -8251,10 +8667,15 @@
         (let chunk26 (select (gt rem26 (const u64 1048576))
                              (const u64 1048576) rem26))
         (call uring_req_set loop rs (const u64 80) chunk26)
+        (let fxm26 (call uring_req_get loop rs (const u64 168)))
         (let fdu26 (call uring_req_get loop rs (const u64 40)))
+        (let sqef26 (select (ne fxm26 (const u64 0)) (const u32 1) (const u32 0)))
+        (let fdarg26 (select (ne fxm26 (const u64 0))
+                       (cast wrap i64 (sub fxm26 (const u64 1)))
+                       (cast wrap i64 fdu26)))
         (let ud26 (call uring_req_get loop rs (const u64 32)))
-        (let ok26 (call uring_raw_prep_retry loop (const u32 22) (const u32 0)
-                       (const u32 0) (cast wrap i64 fdu26)
+        (let ok26 (call uring_raw_prep_retry loop (const u32 22) sqef26
+                       (const u32 0) fdarg26
                        (const u64 18446744073709551615) stage26
                        (cast wrap u32 chunk26) (const u32 0) ud26
                        (const u32 0) (const u32 0)))
@@ -8308,10 +8729,15 @@
                           (const u64 18446744073709551615) (const u64 12)
                           (const u64 0) (const u64 0) total)))
           (do))
+        (let fxm27 (call uring_req_get loop rs (const u64 168)))
         (let fdu27 (call uring_req_get loop rs (const u64 40)))
+        (let sqef27 (select (ne fxm27 (const u64 0)) (const u32 1) (const u32 0)))
+        (let fdarg27 (select (ne fxm27 (const u64 0))
+                       (cast wrap i64 (sub fxm27 (const u64 1)))
+                       (cast wrap i64 fdu27)))
         (let ud27 (call uring_req_get loop rs (const u64 32)))
-        (let ok27 (call uring_raw_prep_retry loop (const u32 23) (const u32 0)
-                       (const u32 0) (cast wrap i64 fdu27)
+        (let ok27 (call uring_raw_prep_retry loop (const u32 23) sqef27
+                       (const u32 0) fdarg27
                        (const u64 18446744073709551615) stage27
                        (cast wrap u32 chunk27) (const u32 0) ud27
                        (const u32 0) (const u32 0)))
@@ -8342,6 +8768,8 @@
       (do
         (if (ge res (const i64 0))
           (do
+            (let fdc (cast wrap i64 (call uring_req_get loop rs (const u64 40))))
+            (call uring_file_fixed_release_fd loop fdc)
             (return (call uring_raw_finish loop rs opu kind token
                           (const u64 0) (const u64 0)
                           (const u64 0) (const u64 0) total)))

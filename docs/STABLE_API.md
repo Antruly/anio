@@ -10,7 +10,7 @@ window slice), POSIX signal-wakeup and async-file surfaces — baseline snapshot
 `ecb4328` — 2026-12-21; DNS, network-advanced, TLS-transport, io_uring, Phase 2
 opt-in io_uring, multishot/provided-buffer io_uring,
 SQPOLL/SINGLE_ISSUER/deferred-taskrun loop options, busy-poll io_uring
-and regular-file io_uring operations, signal-wakeup and async-file surfaces
+regular-file io_uring operations (including registered fixed-file slot reuse), signal-wakeup and async-file surfaces
 added 2026-12-22; the negative-case and
 error-code matrix evidence slice (`tests/anio_negative_matrix_smoke.py`,
 `make negative-matrix-test`) is a test/evidence addition with no engine or
@@ -363,7 +363,13 @@ growth.
 | `uring_batch_harvests(loop i64) -> u64` | `io alloc` | Count of harvest calls returning >= 2 CQEs; `0` non-io_uring/invalid. | stable (additive) |
 | `uring_batch_cqes(loop i64) -> u64` | `io alloc` | Total CQEs received in batched harvests (>= 2); `0` non-io_uring/invalid. | stable (additive) |
 | `submit_nop(loop, token u64, deadline_ms i64) -> i64` | `io alloc` | Submit `IORING_OP_NOP` on io_uring loop (raw opt ring or high-level ring); completion result/error 0, ready event mask 2; `-1`/`ENOSYS` on epoll/IOCP. | stable (additive) |
-| `uring_register_file(loop, slot u32, fd i64) -> bool` | `io alloc` | Register/update fixed-file slot `0..63` (`fd < 0` clears) via `IORING_REGISTER_FILES_UPDATE`; false/errno when unsupported/invalid/failed. | stable (additive) |
+| `uring_register_file(loop, slot u32, fd i64) -> bool` | `io alloc` | Register/update fixed-file slot `0..63` (`fd < 0` clears) via `IORING_REGISTER_FILES_UPDATE`; the 64-slot table is enabled by default for io_uring loops and reused by the regular-file SQE route; false/errno when unsupported/invalid/failed. | stable (additive) |
+| `io_uring_file_fixed_probe() -> i64` | `io alloc` | Probe `IORING_REGISTER_FILES` 64-slot fixed-file support; `0` available or positive errno (`ENOSYS` io_uring disabled, `EOPNOTSUPP` `ANIO_IO_URING_FILE_DISABLE`/`ANIO_IO_URING_FILE_FIXED_DISABLE` or register rejection). | stable (additive) |
+| `uring_file_fixed_slots() -> u32` | `(effects)` | Fixed-file slot capacity constant `64`. | stable (additive) |
+| `uring_file_fixed_active(loop i64) -> bool` | `io alloc` | True when the loop's 64-slot registered fixed-file table is active; false for non-io_uring/invalid/freed. | stable (additive) |
+| `uring_file_fixed_slots_used(loop i64) -> u32` | `io alloc` | Occupied slots `0..64` in the loop's fixed-file table; `0` inactive/non-io_uring/invalid/freed. | stable (additive) |
+| `uring_file_fixed_ops(loop i64) -> u64` | `io alloc` | Regular-file read/write SQEs submitted with `IOSQE_FIXED_FILE`; `0` non-io_uring/invalid/freed. | stable (additive) |
+| `uring_file_last_submit_reason(loop i64) -> u32` | `io alloc` | Reason hint of the last failed regular-file SQE submission (`0` none/generic, `7` fixed unsupported, `8` fixed slots full, `9` fixed slot update failed); `0` invalid/freed. | stable (additive) |
 | `submit_read_file_fixed(loop, file_index u32, buf i64, len u64, offset u64, token u64, deadline_ms i64) -> i64` | `io alloc` | `IORING_OP_READ` + `IOSQE_FIXED_FILE` with loop-owned staging mapping copied back into caller `bytes` buffer (length restored); result bytes written to buffer; `-1` on failure. | stable (additive) |
 | `submit_write_file_fixed(loop, file_index u32, buf i64, len u64, offset u64, token u64, deadline_ms i64) -> i64` | `io alloc` | `IORING_OP_WRITE` + `IOSQE_FIXED_FILE`, copying caller `bytes` range into loop-owned staging mapping; result bytes written. | stable (additive) |
 | `uring_register_buffers(loop, count u32, buf_size u64) -> bool` | `io alloc` | Register fixed-buffer pool (`count` 1..64, `buf_size` 1..1 MiB); false/errno on unsupported/invalid/already-registered/failure. | stable (additive) |
@@ -1259,7 +1265,20 @@ module):
   `io_uring_file_capability_error`, `uring_file_check` preflight and
   `uring_file_fallback_count`/`error`/`reason` accounting plus
   `ANIO_IO_URING_FILE_DISABLE`), with per-host capability probes and explicit
-  epoll fallback/reason.
+  epoll fallback/reason. On io_uring loops the regular-file route enables its
+  64-slot `IORING_REGISTER_FILES` table by default (reusing
+  `uring_register_file`'s slot lifecycle/teardown), submits read/write SQEs
+  with `IOSQE_FIXED_FILE` bound to a reused slot per fd, and releases slots on
+  successful close completion before the close returns; fixed fallback reasons
+  `7` (registration unsupported/disabled), `8` (slots full, `EMFILE`) and `9`
+  (slot update failed) route that operation through the worker pool with the
+  existing counter/error/reason and fd lifecycle semantics. New probes/counters
+  are `io_uring_file_fixed_probe`, `uring_file_fixed_slots`,
+  `uring_file_fixed_active`, `uring_file_fixed_slots_used`,
+  `uring_file_fixed_ops` and `uring_file_last_submit_reason`; diagnostic
+  `ANIO_IO_URING_FILE_FIXED_DISABLE=1` simulates fixed-file unavailability.
+  Covered by `make uring-file-fixed-test`
+  (`tests/anio_uring_file_fixed_smoke.py`).
   Not guaranteed/implemented yet: SQPOLL CPU affinity, provided buffer
   incremental/bundle modes, adaptive busy polling, and kernel async-cancel for
   legacy high-level ring requests (still dead-letter drained).

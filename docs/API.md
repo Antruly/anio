@@ -15,22 +15,42 @@ submit/harvest, registered files/buffers, optional SQPOLL with idle/fallback
 handling, SINGLE_ISSUER, deferred taskrun and persistent multishot accept/recv
 with provided buffer ring, truthful per-operation fallback and explicit epoll
 fallback, and the bounded user-space adaptive busy-poll window) is exported by
-module `anio`; the multishot/provided-buffer and busy-poll subsets are also
-forwarded by module `anio.uring`. Regular-file async operations
-(`anio.file`) additionally route `open`/`read`/`write`/`close`/`stat` through
-the raw opt ring (request kinds `25..29`, `IORING_OP_OPENAT`/`READ`/`WRITE`/
-`CLOSE`/`STATX`) when the loop backend is io_uring, with
-`io_uring_file_probe()`/`io_uring_file_capabilities()`/
+module `anio`; the multishot/provided-buffer, busy-poll and regular-file
+fixed-file subsets are also forwarded by module `anio.uring`. Regular-file
+async operations (`anio.file`) additionally route `open`/`read`/`write`/
+`close`/`stat` through the raw opt ring (request kinds `25..29`,
+`IORING_OP_OPENAT`/`READ`/`WRITE`/`CLOSE`/`STATX`) when the loop backend is
+io_uring, with `io_uring_file_probe()`/`io_uring_file_capabilities()`/
 `io_uring_file_capability_error(feature)` probing (bits `1`/`2`/`4`/`8`/`16`,
 `uring_file_feature_*`/`uring_file_all()`), `uring_file_check(loop)` preflight,
 explicit epoll/worker-pool fallback accounting through
 `uring_file_fallback_count`/`uring_file_fallback_error`/
 `uring_file_fallback_reason` (reasons `1` non-io_uring backend, `2` capability
 probe failed, `3` raw ring setup failed, `4` `ANIO_IO_URING_FILE_DISABLE`,
-`5` raw submission rejected, `6` composed whole-file helper), and
-`ANIO_IO_URING_DISABLE=1` fallback; `make uring-file-test`
+`5` raw submission rejected, `6` composed whole-file helper, `7` fixed-file
+registration unsupported/disabled, `8` fixed-file slots full, `9` fixed-file
+slot update failed), and `ANIO_IO_URING_DISABLE=1` fallback. On io_uring loops
+the file route enables a 64-slot `IORING_REGISTER_FILES` table by default
+(reusing `uring_register_file`'s slot lifecycle and teardown unregister):
+read/write SQEs bind the target fd to a free slot (reusing an existing slot
+for the same fd) and submit with `IOSQE_FIXED_FILE`, while successful close
+completion releases the slots bound to that fd before dropping the table
+reference and closing the fd. `io_uring_file_fixed_probe()` and
+`uring_file_fixed_slots()` report raw support and the `64` slot capacity;
+`uring_file_fixed_active`/`uring_file_fixed_slots_used`/`uring_file_fixed_ops`
+expose table state and fixed-SQE counts on a loop, and
+`ANIO_IO_URING_FILE_FIXED_DISABLE=1` is a diagnostic switch simulating
+fixed-file unavailable (reason `7`/`EOPNOTSUPP` worker-pool fallback). Slot
+full (`8`/`EMFILE`) and slot update failures (`9`) explicitly fall back that
+operation to the worker pool without changing `anio.file` results, fd
+lifecycle or epoll/disable semantics; a bad target fd (`EBADF`) keeps the
+ordinary non-fixed SQE error path. `make uring-file-test`
 (`tests/anio_uring_file_smoke.py`) covers interpreter+native parity, epoll and
-io_uring backends, fallback, fd leak and boundary/negative cases.
+io_uring backends, fallback, fd leak and boundary/negative cases;
+`make uring-file-fixed-test` (`tests/anio_uring_file_fixed_smoke.py`) covers
+fixed read/write slot reuse, `slots_full_fallback`, `file_disable`,
+`ring_disable`, `fixed_unsupported`, fd leaks and interpreter/native parity
+with raw `URING_FILE_FIXED_CAP`/`URING_FILE_FIXED_PASS` markers.
 POSIX signal-to-loop integration lives in module `anio.signal`
 (`src/anio_signal.anl`, see the section below); it uses the thin AnLangCode
 `std.process.signal_watch`/`signal_unwatch` self-pipe primitive.
@@ -325,7 +345,13 @@ probing; no caller should assume a host supports them.
 | `uring_batch_submits(loop) -> u64` | Count of batched submit calls flushing >= 2 queued SQEs. |
 | `uring_batch_harvests(loop) -> u64`, `uring_batch_cqes(loop) -> u64` | Count of harvest calls returning >= 2 CQEs and total CQEs from those batched harvests. |
 | `submit_nop(loop, token u64, deadline_ms i64) -> i64` | Submit an `IORING_OP_NOP` (raw opt ring when present, otherwise high-level ring); completion result/error 0 and ready event mask 2. Returns op id or `-1`. |
-| `uring_register_file(loop, slot u32, fd i64) -> bool` | Register/update fixed-file slot 0..63 in the loop's 64-entry table (`fd < 0` clears); false/errno on unsupported/invalid/update failure. |
+| `uring_register_file(loop, slot u32, fd i64) -> bool` | Register/update fixed-file slot 0..63 in the loop's 64-entry table (`fd < 0` clears; the table is enabled by default for io_uring loops and reused by the regular-file SQE path); false/errno on unsupported/invalid/update failure. |
+| `io_uring_file_fixed_probe() -> i64` | Probe raw `IORING_REGISTER_FILES` 64-slot fixed-file support; `0` available or positive errno (`ENOSYS` io_uring disabled, `EOPNOTSUPP` file/fixed route disabled or registration unsupported). |
+| `uring_file_fixed_slots() -> u32` | Fixed-file slot capacity constant (`64`) reused by the regular-file SQE route. |
+| `uring_file_fixed_active(loop) -> bool` | True when the loop's registered fixed-file table is active (io_uring backend only). |
+| `uring_file_fixed_slots_used(loop) -> u32` | Occupied slots (`0..64`) in the loop's fixed-file table; `0` for inactive/non-io_uring/invalid/freed loops. |
+| `uring_file_fixed_ops(loop) -> u64` | Regular-file read/write SQEs submitted with `IOSQE_FIXED_FILE`; `0` for non-io_uring/invalid/freed loops. |
+| `uring_file_last_submit_reason(loop) -> u32` | Reason hint of the last failed regular-file SQE submission (`0` none or generic `1..6`, `7` fixed unsupported, `8` fixed slots full, `9` fixed slot update failed); `0` for invalid/freed loops. |
 | `submit_read_file_fixed(loop, file_index u32, buf i64, len u64, offset u64, token u64, deadline_ms i64) -> i64` | Submit `IORING_OP_READ` with `IOSQE_FIXED_FILE`; bytes are staged in a loop-owned host mapping and copied back into caller `bytes` buffer `buf` on completion (length restored). Returns op id or `-1`. |
 | `submit_write_file_fixed(loop, file_index u32, buf i64, len u64, offset u64, token u64, deadline_ms i64) -> i64` | Submit `IORING_OP_WRITE` with `IOSQE_FIXED_FILE`, copying caller `bytes` range into a loop-owned staging mapping before submission. |
 | `uring_register_buffers(loop, count u32, buf_size u64) -> bool` | Allocate/register `count` (1..64) fixed buffers of `buf_size` (1..1 MiB) for `READ_FIXED`/`WRITE_FIXED`; false/errno on unsupported/invalid/already-registered/failure. |
@@ -580,7 +606,14 @@ remaining unharvested result handles. The pool is single-loop; cross-loop
 submission/harvest is rejected. `std.thread.spawn` in the AnLangCode
 interpreter executes workers synchronously at this snapshot (so blocking file
 calls in workers block interpreter runs); native builds run true worker
-threads. The module does not implement stat/rename/unlink/mkdir yet.
+threads. On io_uring loops the `open`/`read`/`write`/`close`/`stat` submissions
+route through the raw opt ring (kinds `25..29`); `read`/`write` bind the fd to
+the loop's default 64-slot `IORING_REGISTER_FILES` table (reusing a slot per
+fd and submitting `IOSQE_FIXED_FILE`), successful `close` releases that fd's
+slots before the completion is delivered, and unsupported registration/slot
+full/slot-update failure fall back that operation to the worker pool with
+recorded `uring_file_fallback_*` reason `7`/`8`/`9`. The module does not
+implement stat/rename/unlink/mkdir yet.
 
 ## Module `anio.worker` (source `src/anio_worker.anl`)
 
@@ -887,9 +920,9 @@ provides raw ring/mmap helpers to `anio`). The additive Phase 2 opt-in surface
 SQPOLL, multishot accept/recv and fallback reason introspection, plus the bounded
 user-space adaptive busy-poll window) is exported by module `anio` (see the
 Phase 2 subsection above); this facade forwards the multishot/provided-buffer
-subset, the link-chain / `IOSQE_CQE_SKIP_SUCCESS` helpers and the busy-poll
-window helpers listed below. All functions except `provider_*` constants have
-effects `io alloc`.
+subset, the link-chain / `IOSQE_CQE_SKIP_SUCCESS` helpers, the regular-file
+fixed-file probe/counter forwarders and the busy-poll window helpers listed
+below. All functions except `provider_*` constants have effects `io alloc`.
 
 | Function | Description |
 | --- | --- |
@@ -915,6 +948,8 @@ effects `io alloc`.
 | `submit_write_ex/submit_shutdown/submit_close_ex/submit_write_shutdown_close(...) -> i64` | Forwarders to module `anio` link/skip submission helpers with identical signatures/semantics. |
 | `uring_chain_state/error/failed_index/ops/completed/cancelled/op_id(...)`, `uring_link_chains*`, `uring_skip_success_*` | Forwarders to module `anio` chain status/counter helpers. |
 | `io_uring_link_probe/capabilities/capability_error(...)` | Forwarders to module `anio` link/skip capability probes. |
+| `io_uring_file_fixed_probe() -> i64`, `uring_file_fixed_slots() -> u32` | Forwarders to the regular-file fixed-file capability probe and 64-slot capacity constant. |
+| `uring_file_fixed_active(loop) -> bool`, `uring_file_fixed_slots_used(loop) -> u32`, `uring_file_fixed_ops(loop) -> u64`, `uring_file_last_submit_reason(loop) -> u32` | Forwarders to the regular-file fixed-file table state/counters and last-submit reason hint. |
 
 io_uring backend notes: `loop_new`/`loop_new_with_backend` verify availability
 with raw `io_uring_setup`/`io_uring_enter`/`io_uring_register` (personality)
@@ -922,7 +957,11 @@ and create the ring through `std.os` `io_uring_init`; high-level ring
 operations use the `std.os` `io_uring_prep_*`/`io_uring_submit`/
 `io_uring_peek` helpers so interpreter simulated-pointer buffer translation and
 native execution stay in parity, and the Phase 2 opt-in path maps a second raw
-ring via `std.os` `io_uring_setup` + `mmap_shared`/`munmap` in the internal
+ring via `std.os` `io_uring_setup` + `mmap_shared`/`munmap` (and the
+regular-file route enables its 64-slot `IORING_REGISTER_FILES` table by
+default, releasing slots on successful close and unregistering the table at
+`loop_free`; `ANIO_IO_URING_FILE_FIXED_DISABLE=1` simulates fixed-file
+unavailability) in the internal
 `anio.uring_core` module (raw SQE/CQE pointer access stays inside `unsafe`
 helpers; identical in interpreter and native). Wait deadlines are served by
 tracked internal `IORING_OP_TIMEOUT` SQEs on the high-level ring (reused while

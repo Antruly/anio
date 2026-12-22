@@ -9,6 +9,29 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- Pure-AnLang Linux io_uring registered fixed-file reuse for the regular-file
+  SQE slice (no C/C++ engine code, no new AnLangCode primitive): `anio.file`
+  read/write ops on io_uring loops now enable a 64-slot
+  `IORING_REGISTER_FILES` table by default (reusing
+  `uring_register_file`/teardown lifecycle and slot `0..63` cap), bind each fd
+  to a reused fixed slot and submit `IOSQE_FIXED_FILE` SQEs (chunk
+  continuations keep the slot), and release slots on successful close
+  completion before the completion is delivered; open/stat stay direct raw
+  SQEs. New probes/exports: `io_uring_file_fixed_probe()`,
+  `uring_file_fixed_slots()` (`64`), `uring_file_fixed_active(loop)`,
+  `uring_file_fixed_slots_used(loop)`, `uring_file_fixed_ops(loop)` and
+  `uring_file_last_submit_reason(loop)` (also forwarded by `anio.uring`).
+  Kernel-unsupported/disabled, slots-full (`EMFILE`) and slot-update failures
+  explicitly fall back that operation to the worker pool using recorded
+  `uring_file_fallback_count`/`error`/`reason` with new reason codes `7`
+  fixed registration unsupported, `8` fixed slots full, `9` fixed slot update
+  failed (existing reasons `1..6` and `anio.file` API/fd lifecycle/epoll/
+  `ANIO_IO_URING_DISABLE=1`/`ANIO_IO_URING_FILE_DISABLE` semantics unchanged;
+  diagnostic `ANIO_IO_URING_FILE_FIXED_DISABLE=1` simulates fixed
+  unavailability); covered by `make uring-file-fixed-test`
+  (`tests/anio_uring_file_fixed_smoke.py`, raw `URING_FILE_FIXED_CAP`/
+  `URING_FILE_FIXED_PASS` markers for fixed read/write, slots-full fallback,
+  file/ring disable, fixed unsupported, fd leak and interpreter/native parity).
 - Pure-AnLang Linux io_uring regular-file slice (no C/C++ engine code, no new
   AnLangCode primitive): `io_uring_file_probe()`/`io_uring_file_capabilities()`/
   `io_uring_file_capability_error(feature)` probe raw `OPENAT`/`READ`/`WRITE`/

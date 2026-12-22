@@ -72,7 +72,13 @@
           (uring_file_ops anio_uring_file_ops)
           (uring_file_fallback_count anio_uring_file_fallback_count)
           (uring_file_fallback_error anio_uring_file_fallback_error)
-          (uring_file_fallback_reason anio_uring_file_fallback_reason)))
+          (uring_file_fallback_reason anio_uring_file_fallback_reason)
+          (io_uring_file_fixed_probe anio_io_uring_file_fixed_probe)
+          (uring_file_fixed_slots anio_uring_file_fixed_slots)
+          (uring_file_fixed_active anio_uring_file_fixed_active)
+          (uring_file_fixed_slots_used anio_uring_file_fixed_slots_used)
+          (uring_file_fixed_ops anio_uring_file_fixed_ops)
+          (uring_file_last_submit_reason anio_uring_file_last_submit_reason)))
 
   ; Public io_uring provider facade. Loop/timer/fd/op compatibility lives in
   ; module anio (backend id 3); this module exposes provider probing/selection,
@@ -469,4 +475,34 @@
   (fn uring_file_fallback_reason
     (doc "recorded regular-file fallback reason code")
     (params (loop i64)) (ret u32) (effects io alloc)
-    (return (call anio_uring_file_fallback_reason loop))))
+    (return (call anio_uring_file_fallback_reason loop)))
+
+  (fn io_uring_file_fixed_probe
+    (doc "probe IORING_REGISTER_FILES 64-slot fixed-file table support; 0 available or positive errno")
+    (params) (ret i64) (effects io alloc)
+    (return (call anio_io_uring_file_fixed_probe)))
+
+  (fn uring_file_fixed_slots
+    (doc "fixed-file table slot capacity (64) reused by the regular-file SQE route")
+    (params) (ret u32) (effects)
+    (return (call anio_uring_file_fixed_slots)))
+
+  (fn uring_file_fixed_active
+    (doc "true when the loop's registered fixed-file table is active")
+    (params (loop i64)) (ret bool) (effects io alloc)
+    (return (call anio_uring_file_fixed_active loop)))
+
+  (fn uring_file_fixed_slots_used
+    (doc "occupied fixed-file slots (0..64) on the loop")
+    (params (loop i64)) (ret u32) (effects io alloc)
+    (return (call anio_uring_file_fixed_slots_used loop)))
+
+  (fn uring_file_fixed_ops
+    (doc "regular-file SQEs submitted with IOSQE_FIXED_FILE")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_uring_file_fixed_ops loop)))
+
+  (fn uring_file_last_submit_reason
+    (doc "last failed regular-file SQE submission fallback reason hint")
+    (params (loop i64)) (ret u32) (effects io alloc)
+    (return (call anio_uring_file_last_submit_reason loop))))

@@ -126,8 +126,14 @@ keeps the functional/security gates green.
   `io_uring_file_capabilities`/`io_uring_file_capability_error`), explicit
   epoll/worker-pool fallback counters (`uring_file_fallback_count`/`error`/
   `reason`, `ANIO_IO_URING_FILE_DISABLE`), covered by `make uring-file-test`.
-  Registered-file fixed-file reuse for these ops and full Phase 2 benchmark
-  parity remain future work.
+  Registered-file fixed-file reuse (`IORING_REGISTER_FILES`, 64 slots,
+  `IOSQE_FIXED_FILE` read/write with slot reuse, close-time slot release,
+  default enabled on io_uring loops, kernel-unsupported/slots-full/update-
+  failure worker fallback reasons `7`/`8`/`9`, probes `io_uring_file_fixed_probe`/
+  `uring_file_fixed_slots` and `uring_file_fixed_*` counters, diagnostic
+  `ANIO_IO_URING_FILE_FIXED_DISABLE`) is implemented in the regular-file fixed
+  slice and covered by `make uring-file-fixed-test`. Full Phase 2 benchmark
+  parity remains future work.
 - Adaptive polling (busy-poll window when latency-sensitive and permitted).
   Implemented as a pure-AnLang bounded user-space busy-poll window in the
   io_uring loop (`uring_set_busy_poll` / `uring_busy_poll_max_us`,

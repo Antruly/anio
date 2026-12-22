@@ -6,6 +6,7 @@
           uring_file_submit_open uring_file_submit_read
           uring_file_submit_write uring_file_submit_close
           uring_file_submit_stat uring_file_fallback_reason
+          uring_file_last_submit_reason
           (poll anio_poll) op_begin op_finish op_cancel
           op_state op_kind op_result op_error op_set_aux op_aux))
   (import "std/os.anl"
@@ -1273,7 +1274,7 @@
     (return (cast wrap i64 (call get st (const u64 160)))))
 
   (fn pool_file_fallback_reason
-    (doc "recorded worker-pool file fallback reason on pool (0 none, 1 non-io_uring backend, 2 capability probe failed, 3 raw ring setup failed, 4 ANIO_IO_URING_FILE_DISABLE, 5 raw submission rejected, 6 composed whole-file worker helper)")
+    (doc "recorded worker-pool file fallback reason on pool (0 none, 1 non-io_uring backend, 2 capability probe failed, 3 raw ring setup failed, 4 ANIO_IO_URING_FILE_DISABLE, 5 raw submission rejected, 6 composed whole-file worker helper, 7 fixed-file registration unsupported, 8 fixed-file slots full, 9 fixed-file slot update failed)")
     (params (pool i64)) (ret u32) (effects alloc task)
     (let st (call pool_state pool))
     (if (eq st (const i64 0))
@@ -1339,12 +1340,14 @@
     (private)
     (params (loop i64) (pool i64)) (ret unit) (effects io alloc task)
     (let err (call last_errno_or (call eio)))
-    (let nr (call uring_file_record_fallback loop (const u32 5) err))
+    (let hint (call uring_file_last_submit_reason loop))
+    (let reason (select (ne hint (const u32 0)) hint (const u32 5)))
+    (let nr (call uring_file_record_fallback loop reason err))
     (let st (call pool_state pool))
     (if (gt st (const i64 0))
       (do
         (call put st (const u64 136) (const u64 1))
-        (call pool_record_fallback_priv st (const u64 5) err))
+        (call pool_record_fallback_priv st (cast wrap u64 reason) err))
       (do (const unit)))
     (return (const unit)))
 
