@@ -1138,6 +1138,70 @@ while native runs the full high-count profile and also runs it under
 AddressSanitizer/LeakSanitizer when `libasan` is present. No public API is
 changed by this test slice.
 
+## Module `anio.simd` (source `src/anio_simd.anl`)
+
+Pure-AnLang scan/copy helpers for buffering, framing, UTF-8 validation and
+checksum/hash work used by anio and the AnLang stdlib adapters. The module is
+stateless (no loop handles, op kinds, action codes, fds or hidden global
+state); it imports only AnLangCode `std.env` (`env_get`) and `std.bit`
+(`ctz_u32`/`popcount_u32`) and uses Core `simd.*` `u8x32`/`u8x16` primitives
+through AnLang's normal lowering. Each accelerated operation has a public
+`scalar_*` reference (or `byte_in_class`) and a runtime capability check:
+`ANIO_SIMD_DISABLE=1` (or any nonzero value) forces the scalar reference
+paths, while unset/`"0"` selects the SIMD paths. The lowering follows the
+compiler target (`--cpu baseline` legalizes vectors to SSE2/scalar helpers,
+`--cpu x86-64-v3|native` emits AVX2, the interpreter evaluates the same
+semantics); no host CPUID probe is performed, so interpreter and native results
+are identical and no platform-specific AVX2/NEON claim is made here.
+
+Feature-bit constants: `feature_none() = 0`, `feature_scalar() = 1`,
+`feature_u8x16() = 2`, `feature_u8x32() = 4`. `features()` returns the active
+runtime mask (`1` when scalar-forced, otherwise `7`), `available()` is true
+when a SIMD path is active, `vector_width()` returns `32` when active and `0`
+when scalar-forced, `path()` returns `1` for SIMD and `0` for scalar, and
+`scalar_forced()` reports the environment override. Dispatch functions have
+effects `io alloc` (they read `ANIO_SIMD_DISABLE`); scalar reference functions
+use `alloc`, pure constants and `byte_in_class` use `(effects)`, and
+`scalar_find_header_end`/`find_header_end` use `io alloc`.
+
+| Function | Description |
+| --- | --- |
+| `find_byte(s string, b u32, from u64) -> u64` | First index `>= from` equal to `b & 0xFF` using `u8x32` blocks and a scalar tail; `U64_MAX` when absent/out of range. |
+| `scalar_find_byte(s, b, from) -> u64` | Scalar reference with identical semantics. |
+| `find_any(s string, set string, from u64) -> u64` | First index `>= from` whose byte is in `set` (sets longer than 8 bytes fall back to scalar); `U64_MAX` when absent/empty/out of range. |
+| `scalar_find_any(s, set, from) -> u64` | Scalar reference with identical semantics. |
+| `count_byte(s string, b u32) -> u64`, `scalar_count_byte(s, b) -> u64` | Count occurrences of `b & 0xFF` using `u8x32` + popcount / scalar reference. |
+| `find_newline(s string, from u64) -> u64` | First CR (`13`) or LF (`10`) index at or after `from` using `u8x32`; `U64_MAX` when absent. |
+| `scalar_find_newline(s, from) -> u64` | Scalar reference with identical semantics. |
+| `find_header_end(s string, from u64) -> u64` | Offset immediately after the first blank line (CRLF or LF line ending followed by another CRLF/LF line ending) at or after `from`, using SIMD newline scanning; `U64_MAX` when absent/out of range. |
+| `scalar_find_header_end(s, from) -> u64` | Scalar-reference blank-line scan with identical semantics. |
+| `class_control()/class_space()/class_digit()/class_alpha()/class_non_ascii() -> u32` | Classification kind constants `1` (C0 controls + DEL), `2` (ASCII whitespace 9..13 and 32), `3` (digits), `4` (letters), `5` (bytes >= 0x80). |
+| `byte_in_class(b u32, kind u32) -> bool` | Scalar reference single-byte classification; false for unknown kinds. |
+| `classify_mask(s string, off u64, kind u32) -> u32` | Bit `i` set when byte `off+i` (`i < min(32, len-off)`) is in `kind`, computed with `u8x32` comparisons; tail blocks use safe padded loads with padding bits clipped. `0` for invalid kind/offset. |
+| `scalar_classify_mask(s, off, kind) -> u32` | Scalar reference with identical mask semantics. |
+| `find_class(s string, kind u32, from u64) -> u64` | First index `>= from` whose byte is in `kind` using `u8x32`; `U64_MAX` when absent/unknown kind. |
+| `scalar_find_class(s, kind, from) -> u64` | Scalar reference with identical semantics. |
+| `utf8_valid(s string) -> bool` | Strict UTF-8 validation (rejects overlongs, surrogates, > U+10FFFF, truncation, bad continuation bytes) using `u8x32` ASCII fast blocks and scalar sequence checks. |
+| `scalar_utf8_valid(s) -> bool` | Scalar reference with identical semantics. |
+| `utf8_invalid_index(s string) -> u64` | Start index of the first invalid UTF-8 sequence, or `U64_MAX` when valid (SIMD ASCII fast blocks). |
+| `scalar_utf8_invalid_index(s) -> u64` | Scalar reference with identical semantics. |
+| `copy_bytes(dst i64, dst_off u64, src string, src_off u64, len u64) -> bool` | Copy `src[src_off:src_off+len]` into live `bytes` `dst` at `dst_off` in 32-byte batches with a scalar tail. Requires live handle and in-range offsets; returns `false` without modifying `dst` otherwise. |
+| `scalar_copy_bytes(dst, dst_off, src, src_off, len) -> bool` | Scalar reference byte-by-byte copy with identical validation/result. |
+| `fill_bytes(dst i64, off u64, len u64, b u32) -> bool` | Fill live `bytes` `dst[off:off+len]` with `b & 0xFF` using 32-byte-unrolled 8-byte stores and a scalar tail; false without modification on invalid handle/range. |
+| `scalar_fill_bytes(dst, off, len, b) -> bool` | Scalar reference byte-by-byte fill with identical validation/result. |
+| `fnv1a64(s string) -> u64` | FNV-1a 64-bit hash processing 8-byte loaded blocks with a scalar tail. |
+| `scalar_fnv1a64(s) -> u64` | Scalar reference with identical output. |
+| `adler32(s string) -> u32` | Standard Adler-32 checksum processing 8-byte loaded blocks with a scalar tail. |
+| `scalar_adler32(s) -> u32` | Scalar reference with identical output. |
+
+`make simd-scan-test` (`tests/anio_simd_scan_smoke.py`) covers capability
+bits + runtime `ANIO_SIMD_DISABLE` toggling, scan/classification/header/UTF-8
+vectors and scalar-vs-SIMD parity, copy/fill validation, checksum parity with
+AnLangCode `std.hash`, fd-leak and interpreter/native/ASan/`--cpu native`/
+scalar-forced parity with `SIMD_SCAN_PASS case=<name>`, `SIMD_SCAN_CAPS`,
+`SIMD_SCAN_DIGEST` and `SIMD_SCAN_OK` markers. No performance speedup is
+claimed by this functional slice.
+
 ## `std.os` primitives used (AnLangCode)
 
 `epoll_create`, `epoll_add`, `epoll_mod`, `epoll_del`, `epoll_wait`,
@@ -1183,6 +1247,8 @@ Windows IOCP uses `iocp_create`, `iocp_associate`, `iocp_wait`,
 `iocp_recv_data` (the post/cancel builtins are exported by AnLangCode main).
 They validate fds/handles and preserve errno; epoll ready events are
 thread-local in the runtime. See [IOCP.md](IOCP.md).
+`anio.simd` adds no `std.os` primitives; it uses Core `simd.*` builtins and
+AnLangCode `std.env`/`std.bit` only.
 
 ## Negative-case and error-code matrix
 

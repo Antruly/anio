@@ -260,6 +260,19 @@ keeps the functional/security gates green.
   framing scans, small-buffer copy/fill, UTF-8 validation and newline/header
   boundary search used by the AnLang stdlib adapters; batched checksum/hash
   helpers. Each SIMD path has a scalar reference and a runtime feature check.
+  Implemented in the pure-AnLang `anio.simd` slice (`src/anio_simd.anl`):
+  `find_byte`/`find_any`/`count_byte`, `find_newline`/`find_header_end`,
+  class masks / `find_class`, strict UTF-8 validation, `copy_bytes`/
+  `fill_bytes`, and `fnv1a64`/`adler32`, each with a public `scalar_*`
+  reference (or `byte_in_class`) and the `ANIO_SIMD_DISABLE` runtime feature
+  check (`features()`/`available()`/`vector_width()`/`path()`). Acceleration
+  uses AnLang Core `simd.*` `u8x32` primitives, lowered according to `--cpu`
+  (baseline legalizes to SSE2/scalar helpers, `x86-64-v3`/`native` emits
+  AVX2; interpreter evaluates identical semantics); no host CPUID probe or
+  platform speedup is claimed. Covered by `make simd-scan-test`
+  (`tests/anio_simd_scan_smoke.py`, interpreter/native/`--cpu native`/
+  ASan/LSan/scalar-forced parity); anio-specific before/after benchmark
+  numbers and the Phase 2 gain remain unverified until measured.
 - Profile-guided measurements before/after each change; reject changes that
   trade latency for throughput unless the benchmark class explicitly targets it.
 

@@ -14,8 +14,12 @@ window slice), POSIX signal-wakeup and async-file surfaces — baseline snapshot
 opt-in io_uring, multishot/provided-buffer io_uring,
 SQPOLL/SINGLE_ISSUER/deferred-taskrun loop options, busy-poll io_uring,
 batch/coalesced io_uring submit/harvest with retry counters,
-regular-file io_uring operations (including registered fixed-file slot reuse), signal-wakeup, async-file and loop idle/prepare/check hook (`run`/`run_once`) surfaces
-added 2026-12-22; the batch submit/harvest slice
+regular-file io_uring operations (including registered fixed-file slot reuse), signal-wakeup, async-file, loop idle/prepare/check hook (`run`/`run_once`) and pure-AnLang SIMD scan/copy (`anio.simd`) surfaces
+added 2026-12-22; the SIMD scan/copy slice
+(`tests/anio_simd_scan_smoke.py`, `make simd-scan-test`) adds stateless
+buffer classification, newline/header boundary, UTF-8 validation,
+small-buffer copy/fill and FNV-1a/Adler-32 helpers with public scalar
+references and the `ANIO_SIMD_DISABLE` runtime feature check; the batch submit/harvest slice
 (`tests/anio_uring_batch_smoke.py`, `make uring-batch-test`) adds the batch
 enter/submitted/coalesced/rejected counters and partial/`EINTR`/`EBUSY` retry
 semantics; the negative-case and
@@ -66,8 +70,8 @@ on top of that snapshot and should be included in the next vendored snapshot.
 This document describes the exported surface currently in `src/anio.anl`,
 `src/anio_signal.anl`, `src/anio_tcp.anl`, `src/anio_op_tcp.anl`,
 `src/anio_worker.anl`, `src/anio_dns.anl`, `src/anio_tls.anl`,
-`src/anio_uring.anl` and `src/anio_file.anl` (plus internal
-`src/anio_uring_core.anl`), not planned additions. The benchmark-matrix slice
+`src/anio_uring.anl`, `src/anio_file.anl` and `src/anio_simd.anl` (plus
+internal `src/anio_uring_core.anl`), not planned additions. The benchmark-matrix slice
 (`bench/`, `make bench-matrix-test`, `tests/anio_bench_matrix_smoke.py`) adds
 no exported API; its 2026-12-22 result records Phase 1 gate FAIL (the 1k
 concurrent DNS burst cell; timer, cancellation, TCP, UDP and RSS cells pass in
@@ -120,6 +124,10 @@ Module ids:
 - `anio.file` — source `src/anio_file.anl`; imports `anio.anl`,
   `std/os.anl`, `std/errno.anl`, `std/sync.anl`, `std/thread.anl` and
   `std/time.anl` (all AnLang).
+- `anio.simd` — source `src/anio_simd.anl`; stateless pure-AnLang scan/copy
+  helpers importing only AnLangCode `std/env.anl` (`env_get`) and
+  `std/bit.anl` (`ctz_u32`/`popcount_u32`), using Core `simd.*` `u8x32`/`u8x16`
+  primitives. It owns no loop handles, op kinds, fds or global state.
 
 Handle and value conventions:
 
@@ -295,15 +303,17 @@ Exported count in the current source (baseline snapshot `ecb4328` plus the
 unreleased op model, TCP-op helpers, IOCP slice, DNS surface,
 network-advanced/worker surface, TLS-transport surface, io_uring surface,
 Phase 2 hot-path slice, Phase 2 opt-in io_uring surface, signal-wakeup surface,
-async-file surface and loop idle/prepare/check hook surface):
+async-file surface, loop idle/prepare/check hook surface and SIMD scan/copy
+surface):
 **200** functions in module `anio` (plus **226** private helpers), **10**
 functions in module `anio.signal`, **10** functions in module `anio.tcp`,
 **21** functions in module `anio.udp` (plus **3** private helpers), **9**
 functions in module `anio.op_tcp` (plus **6** private helpers), **3** functions
 in module `anio.worker`, **83** functions in module `anio.dns`
 (plus **55** private helpers), **51** functions in module `anio.tls` (plus
-**27** private helpers), **83** functions in module `anio.uring` and **28**
-functions in module `anio.file` (plus **47** private helpers). Every row below
+**27** private helpers), **83** functions in module `anio.uring`, **28**
+functions in module `anio.file` (plus **47** private helpers) and **41**
+functions in module `anio.simd` (plus **8** private helpers). Every row below
 is `stable`.
 Effects note for `anio.dns`: pure constants (`qtype_*`, `qclass_in`,
 `rcode_*`, `kind_query`, `max_udp_packet`, `resolver_max_*`,
@@ -780,6 +790,62 @@ the loop thread; worker threads never touch loop state. See [OP_MODEL.md](OP_MOD
 | `kind_read_file() -> u32` | `(effects)` | Kind `8198`. | stable (additive) |
 | `kind_write_file() -> u32` | `(effects)` | Kind `8199`. | stable (additive) |
 
+### Module `anio.simd` (`src/anio_simd.anl`)
+
+Stateless pure-AnLang buffer classification, framing/newline/header scans,
+UTF-8 validation, small-buffer copy/fill and checksum/hash helpers. Every
+accelerated operation has a public scalar reference and a runtime feature
+check; `ANIO_SIMD_DISABLE=1` (or any nonzero value) forces scalar reference
+paths, while unset/`"0"` selects the SIMD `u8x32` paths. The semantics are
+identical on both paths and in interpreter/native builds; lowering follows
+the compiler `--cpu` target (baseline legalizes vectors, `x86-64-v3`/`native`
+uses AVX2) and no host CPUID probe or platform-specific speedup is promised.
+No loop state, op kinds, action codes, fds or `std.os` primitives are added.
+
+| Signature | Effects | Semantics and failure rules | Stability |
+| --- | --- | --- | --- |
+| `feature_none() -> u32` | `(effects)` | Feature mask constant `0`. | stable (additive) |
+| `feature_scalar() -> u32` | `(effects)` | Feature mask bit `1`: scalar reference path. | stable (additive) |
+| `feature_u8x16() -> u32` | `(effects)` | Feature mask bit `2`: 16-byte vector path. | stable (additive) |
+| `feature_u8x32() -> u32` | `(effects)` | Feature mask bit `4`: 32-byte vector path. | stable (additive) |
+| `scalar_forced() -> bool` | `io alloc` | True when `ANIO_SIMD_DISABLE` is set to a nonempty value other than `"0"`. | stable (additive) |
+| `features() -> u32` | `io alloc` | Active runtime feature mask: `1` when scalar-forced, otherwise `7`. | stable (additive) |
+| `available() -> bool` | `io alloc` | True when `features()` contains `feature_u8x16()` or `feature_u8x32()`. | stable (additive) |
+| `vector_width() -> u32` | `io alloc` | Preferred block width: `32` when SIMD is active, `0` when scalar-forced. | stable (additive) |
+| `path() -> u32` | `io alloc` | Active dispatch path: `0` scalar reference, `1` SIMD. | stable (additive) |
+| `find_byte(s string, b u32, from u64) -> u64` | `io alloc` | First index `>= from` equal to `b & 0xFF` (SIMD blocks + scalar tail); `U64_MAX` when absent/out of range. | stable (additive) |
+| `scalar_find_byte(s string, b u32, from u64) -> u64` | `alloc` | Scalar reference with identical semantics. | stable (additive) |
+| `find_any(s string, set string, from u64) -> u64` | `io alloc` | First index `>= from` whose byte is in `set`; sets longer than 8 bytes use the scalar reference; `U64_MAX` when absent/empty/out of range. | stable (additive) |
+| `scalar_find_any(s string, set string, from u64) -> u64` | `alloc` | Scalar reference with identical semantics. | stable (additive) |
+| `count_byte(s string, b u32) -> u64` | `io alloc` | Count occurrences of `b & 0xFF` (SIMD + popcount, scalar tail). | stable (additive) |
+| `scalar_count_byte(s string, b u32) -> u64` | `alloc` | Scalar reference with identical result. | stable (additive) |
+| `find_newline(s string, from u64) -> u64` | `io alloc` | First CR (`13`) or LF (`10`) index at or after `from`; `U64_MAX` when absent/out of range. | stable (additive) |
+| `scalar_find_newline(s string, from u64) -> u64` | `alloc` | Scalar reference with identical semantics. | stable (additive) |
+| `find_header_end(s string, from u64) -> u64` | `io alloc` | Offset immediately after the first blank line (CRLF or LF line ending followed by another CRLF/LF line ending) at or after `from`; `U64_MAX` when absent/out of range. | stable (additive) |
+| `scalar_find_header_end(s string, from u64) -> u64` | `io alloc` | Scalar-reference blank-line scan with identical semantics. | stable (additive) |
+| `class_control() -> u32` | `(effects)` | Classification kind `1`: C0 controls `0x00..0x1F` and DEL `0x7F`. | stable (additive) |
+| `class_space() -> u32` | `(effects)` | Classification kind `2`: ASCII whitespace `0x09..0x0D` and space `0x20`. | stable (additive) |
+| `class_digit() -> u32` | `(effects)` | Classification kind `3`: ASCII digits `0x30..0x39`. | stable (additive) |
+| `class_alpha() -> u32` | `(effects)` | Classification kind `4`: ASCII letters `A-Z`/`a-z`. | stable (additive) |
+| `class_non_ascii() -> u32` | `(effects)` | Classification kind `5`: bytes `>= 0x80`. | stable (additive) |
+| `byte_in_class(b u32, kind u32) -> bool` | `(effects)` | Scalar reference single-byte classification (`b & 0xFF`); false for unknown kinds. | stable (additive) |
+| `classify_mask(s string, off u64, kind u32) -> u32` | `io alloc` | Bit `i` set when byte `off+i` (`i < min(32, len-off)`) is in `kind`; invalid kind/offset returns `0` (SIMD with padded tail clipped). | stable (additive) |
+| `scalar_classify_mask(s string, off u64, kind u32) -> u32` | `alloc` | Scalar reference with identical mask semantics. | stable (additive) |
+| `find_class(s string, kind u32, from u64) -> u64` | `io alloc` | First index `>= from` whose byte is in `kind`; `U64_MAX` when absent/unknown kind/out of range. | stable (additive) |
+| `scalar_find_class(s string, kind u32, from u64) -> u64` | `alloc` | Scalar reference with identical semantics. | stable (additive) |
+| `utf8_valid(s string) -> bool` | `io alloc` | Strict UTF-8 validation (rejects overlongs, surrogates, code points above U+10FFFF, truncation and bad continuation bytes) with `u8x32` ASCII fast blocks. | stable (additive) |
+| `scalar_utf8_valid(s string) -> bool` | `alloc` | Scalar reference with identical result. | stable (additive) |
+| `utf8_invalid_index(s string) -> u64` | `io alloc` | Start index of the first invalid UTF-8 sequence, or `U64_MAX` when valid. | stable (additive) |
+| `scalar_utf8_invalid_index(s string) -> u64` | `alloc` | Scalar reference with identical result. | stable (additive) |
+| `copy_bytes(dst i64, dst_off u64, src string, src_off u64, len u64) -> bool` | `io alloc` | Copy `src[src_off:src_off+len]` into live `bytes` `dst` at `dst_off` in 32-byte batches with scalar tail; `false` without modifying `dst` for invalid/freed handle or out-of-range offsets (ranges must satisfy `dst_off <= len(dst)`, `len <= len(dst)-dst_off`, `src_off <= len(src)`, `len <= len(src)-src_off`). | stable (additive) |
+| `scalar_copy_bytes(dst i64, dst_off u64, src string, src_off u64, len u64) -> bool` | `alloc` | Scalar reference byte-by-byte copy with identical validation/result. | stable (additive) |
+| `fill_bytes(dst i64, off u64, len u64, b u32) -> bool` | `io alloc` | Fill live `bytes` `dst[off:off+len]` with `b & 0xFF` using 32-byte-unrolled 8-byte stores and scalar tail; `false` without modification for invalid/freed handle or out-of-range offsets (`off <= len(dst)`, `len <= len(dst)-off`). | stable (additive) |
+| `scalar_fill_bytes(dst i64, off u64, len u64, b u32) -> bool` | `alloc` | Scalar reference byte-by-byte fill with identical validation/result. | stable (additive) |
+| `fnv1a64(s string) -> u64` | `io alloc` | FNV-1a 64-bit hash processing 8-byte loaded blocks with scalar tail. | stable (additive) |
+| `scalar_fnv1a64(s string) -> u64` | `alloc` | Scalar reference with identical output. | stable (additive) |
+| `adler32(s string) -> u32` | `io alloc` | Standard Adler-32 checksum processing 8-byte loaded blocks with scalar tail. | stable (additive) |
+| `scalar_adler32(s string) -> u32` | `alloc` | Scalar reference with identical output. | stable (additive) |
+
 ## 4. Error model
 
 - **Return-code sentinels are the primary error channel.** Constructors
@@ -1227,6 +1293,15 @@ Guarantees the thin adapter may depend on:
 - Module ids `anio`, `anio.signal`, `anio.tcp`, `anio.op_tcp`, `anio.worker`,
   `anio.dns` and `anio.tls`, and for every exported function the exact name,
   parameter types, return type and effect set in §3.
+- Module id `anio.simd` and its exact exported names/signatures/effects in §3:
+  feature mask constants `0/1/2/4`, `features()`/`available()`/
+  `vector_width()`/`path()`/`scalar_forced()` runtime check semantics with
+  `ANIO_SIMD_DISABLE` override, `U64_MAX` not-found sentinel for scans,
+  classification kinds `1..5` and clipped 32-bit masks, strict UTF-8
+  validation and invalid-sequence start index, `copy_bytes`/`fill_bytes`
+  range validation that returns `false` without modifying the destination on
+  invalid/freed handles or out-of-range offsets, scalar reference outputs
+  matching SIMD outputs, and no loop/op/fd/std.os state.
 - Module ids `anio`, `anio.tcp`, `anio.op_tcp`, `anio.dns` and `anio.uring`,
   and for every exported function the exact name, parameter types, return type
   and effect set in §3 (and `anio.signal`).
@@ -1449,6 +1524,7 @@ The stable surface is checked by the repository tests:
 ```sh
 cd /home/zwy/dev/anio
 ANLANG_ROOT=/home/zwy/AnLangCode make test      # tests/anio_timer_smoke.py
+ANLANG_ROOT=/home/zwy/AnLangCode make simd-scan-test # tests/anio_simd_scan_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make negative-matrix-test # tests/anio_negative_matrix_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make tcp-test  # tests/anio_tcp_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make op-test       # tests/anio_op_smoke.py
@@ -1473,6 +1549,16 @@ ANLANG_ROOT=/home/zwy/AnLangCode make bench-matrix-test # tests/anio_bench_matri
 ANLANG_ROOT=/home/zwy/AnLangCode make uring-bench-test # tests/anio_uring_bench_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make uring-busypoll-test # tests/anio_uring_busypoll_smoke.py
 ```
+
+`make simd-scan-test` runs `tests/anio_simd_scan_smoke.py` in interpreter
+and native modes (baseline plus `--cpu native`) with identical output, native
+ASan/LSan and a separate `ANIO_SIMD_DISABLE=1` scalar-forced interpreter/native
+parity pass. It checks feature constants/runtime flag toggling, scan/
+classification/header/UTF-8 vectors and scalar-vs-SIMD parity across length
+boundaries, copy/fill validation and untouched destinations on rejection,
+checksum parity with AnLangCode `std.hash`, `/proc/self/fd` stability, and
+prints `SIMD_SCAN_CAPS`, `SIMD_SCAN_DIGEST`, per-case
+`SIMD_SCAN_PASS case=<name>` and `SIMD_SCAN_OK`.
 
 `make negative-matrix-test` runs `tests/anio_negative_matrix_smoke.py` in
 interpreter and native modes with identical line-by-line output and a native
@@ -1707,8 +1793,8 @@ Pre-vendor checklist for any standard-library vendor PR:
    `make dns-test`, `make dns-cache-test`, `make uring-eval-abort-test`, `make net-advanced-test`,
    `make signal-wakeup-test`, `make loop-hooks-test`, `make tls-transport-test`, `make uring-test`,
    `make uring-bench-test`, `make uring-busypoll-test`,
-   `make uring-batch-test`, `make uring-stress-test`
-   and `make file-test` green
+   `make uring-batch-test`, `make uring-stress-test`,
+   `make simd-scan-test` and `make file-test` green
    here, and the AnLangCode
    adapter conformance test green after vendoring; both changelogs updated.
 ## 9. References
@@ -1718,7 +1804,7 @@ Pre-vendor checklist for any standard-library vendor PR:
   and known gaps.
 - [API.md](API.md) — concise function tables for `anio`, `anio.signal`,
   `anio.tcp`, `anio.op_tcp`, `anio.worker`, `anio.udp`, `anio.pipe`,
-  `anio.dns`, `anio.tls`, `anio.uring` and `anio.file`.
+  `anio.dns`, `anio.tls`, `anio.uring`, `anio.file` and `anio.simd`.
 - [OP_MODEL.md](OP_MODEL.md) — operation states/transitions, id/token
   lifetime rules, deadline semantics, completion queue bounds, error codes and
   memory strategy.

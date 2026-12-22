@@ -173,6 +173,21 @@ constructors with `provider_last_error()` (`std.tls` codes). The stepwise
 is a teardown (peer `close_notify` is still recognized on read). See
 [API.md](API.md) and [STABLE_API.md](STABLE_API.md).
 
+Module `anio.simd` (source `src/anio_simd.anl`): stateless pure-AnLang
+scan/copy helpers for buffer classification (`classify_mask`,
+`byte_in_class`, `find_class`), framing/newline and header-boundary scans
+(`find_byte`, `find_any`, `count_byte`, `find_newline`, `find_header_end`),
+strict UTF-8 validation (`utf8_valid`, `utf8_invalid_index`), small-buffer
+`copy_bytes`/`fill_bytes`, and batched `fnv1a64`/`adler32` checksums. Every
+accelerated path has a public `scalar_*` reference and a runtime feature check
+(`features()`, `available()`, `vector_width()`, `path()`; `ANIO_SIMD_DISABLE=1`
+forces scalar reference paths); accelerated paths use Core `simd.*` `u8x32`
+primitives through normal AnLang lowering (`--cpu` selects the target). The
+module adds no loop state, op kinds, fds or `std.os` primitives and makes no
+platform-specific speedup claim; `make simd-scan-test` covers scalar/SIMD
+parity in interpreter and native modes. See [API.md](API.md) and
+[STABLE_API.md](STABLE_API.md).
+
 Timers are stored in a binary min-heap of 24-byte records (`id`, `deadline_ns`,
 `repeat_ns`) in a growable AnLang `bytes` buffer starting at 64 records and
 doubling capacity with `bytes.reserve` + `bytes.set_len`; capacity is reused
@@ -205,7 +220,8 @@ computation and op deadline/readiness scans.
    `make pipe-test`, `make dns-test`, `make mem-test`,
    `make net-advanced-test`, `make loop-hooks-test`, `make tls-transport-test`, `make uring-test`,
    `make uring-opt-test`, `make uring-multishot-test`,
-   `make uring-sqpoll-test`, `make uring-stress-test`, `make file-test`).
+   `make uring-sqpoll-test`, `make uring-stress-test`, `make simd-scan-test`,
+   `make file-test`).
    The io_uring slice is covered by `tests/anio_uring_smoke.py` on real Linux
    epoll+io_uring dual backends and explicit unavailable fallback, by
    `tests/anio_uring_stress_smoke.py` (dual-backend stress, counter/fd-leak
@@ -257,6 +273,8 @@ registered files/buffers, SQPOLL with idle configuration and recorded
 standard-submit-path degradation, `SINGLE_ISSUER`, deferred taskrun, multishot
 accept/recv and provided buffers)
 is implemented in AnLang modules on top of the existing syscall surface (raw
-`io_uring_setup`/`enter`/`register` plus `mmap_shared`); remaining Phase 2
-items (IOCP batching, SIMD scans, io_uring link chains and adaptive polling)
-remain follow-up work.
+`io_uring_setup`/`enter`/`register` plus `mmap_shared`); the pure-AnLang
+`anio.simd` slice adds scalar-referenced SIMD scan/copy/classification/UTF-8/
+checksum helpers (functional parity covered by `make simd-scan-test`, no
+Phase 2 speedup measured/claimed yet); remaining Phase 2 items (IOCP batching
+and full benchmark-class targets) remain follow-up work.

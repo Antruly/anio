@@ -149,6 +149,19 @@ caller-owned fd—ready entries stay visible with token = op id and
 `anio.tls.step()` performs the non-blocking TLS work, while expiry/cancel/finish
 cleanup (fd unregister, `aux1` free) still happens in the loop.
 
+Stateless scan/copy helpers (`anio.simd`, source `src/anio_simd.anl`) are
+plain pure-AnLang functions outside the op table: they allocate no loop state,
+introduce no op kinds or action codes, open no fds and never touch deadlines,
+completions or readiness. Each accelerated helper (`find_byte`/`find_any`/
+`count_byte`, newline/header boundary scans, `classify_mask`/`find_class`,
+`utf8_valid`/`utf8_invalid_index`, `copy_bytes`/`fill_bytes`, `fnv1a64`/
+`adler32`) has a public `scalar_*` reference (or `byte_in_class`) and a
+runtime feature check (`features()`/`available()`/`vector_width()`/`path()`;
+`ANIO_SIMD_DISABLE=1` forces the scalar reference paths) so stdlib adapters can
+use the same surface on every backend/build target without changing op
+semantics. See [API.md](API.md) and [STABLE_API.md](STABLE_API.md); `make
+simd-scan-test` checks scalar/SIMD parity in interpreter and native modes.
+
 ## 2. Operation states and transitions
 
 Per-operation state values:

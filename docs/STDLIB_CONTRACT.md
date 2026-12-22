@@ -27,6 +27,12 @@ the opt-in Phase 2 slice adds persistent multishot accept/recv, provided-buffer
 rings (PBUF_RING with legacy PROVIDE_BUFFERS fallback), per-operation fallback
 recording and explicit epoll parity (`make uring-opt-test`,
 `make uring-multishot-test`);
+Stateless pure-AnLang scan/copy helpers live in `src/anio_simd.anl`
+(`anio.simd`): buffer classification, newline/header boundary scans, strict
+UTF-8 validation, small-buffer copy/fill and FNV-1a/Adler-32 checksums, each
+with a scalar reference and the `ANIO_SIMD_DISABLE` runtime feature check; the
+module uses Core `simd.*` builtins, adds no `std.os` primitives, loop/op state,
+fds or action codes, and is validated by `make simd-scan-test`.
 coroutine integration, callback layers, kqueue and Windows native codegen
 remain follow-up work.
 

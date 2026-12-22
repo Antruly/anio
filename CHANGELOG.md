@@ -9,6 +9,34 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- Pure-AnLang `anio.simd` SIMD scan/copy slice (no C/C++ engine code, no
+  AnLangCode `std.os` signature change): new stateless module
+  `src/anio_simd.anl` with `u8x32`-based `find_byte`/`find_any`/`count_byte`,
+  newline and HTTP header-boundary scans (`find_newline`/`find_header_end`),
+  byte classification (`class_control/space/digit/alpha/non_ascii`,
+  `byte_in_class`, `classify_mask`, `find_class`), strict UTF-8 validation
+  (`utf8_valid`/`utf8_invalid_index` with strict overlong/surrogate/range/
+  truncation/continuation checks), small-buffer `copy_bytes`/`fill_bytes`
+  with range validation that leaves the destination untouched on rejection,
+  and batched `fnv1a64`/`adler32` checksum helpers. Every accelerated
+  operation has a public scalar reference (`scalar_*` / `byte_in_class`) and
+  a runtime feature check (`scalar_forced`/`features`/`available`/
+  `vector_width`/`path`, feature bits `1/2/4` for scalar/u8x16/u8x32);
+  `ANIO_SIMD_DISABLE=1` (or any nonzero value) forces the scalar reference
+  paths at runtime, while the default uses Core `simd.*` lowering per
+  `--cpu`. The module allocates no loop state, uses no op kinds/action
+  codes/fds, and adds no `std.os` primitives. Added
+  `tests/anio_simd_scan_smoke.py` and `make simd-scan-test` (interpreter and
+  native parity, `--cpu native` build, native ASan/LSan when available,
+  `ANIO_SIMD_DISABLE=1` scalar-forced parity, specific expected vectors,
+  scalar-vs-SIMD parity across boundaries, `std.hash`/`std.utf8` cross-checks,
+  `/proc/self/fd` leak check, raw `SIMD_SCAN_CAPS`/`SIMD_SCAN_DIGEST`/
+  `SIMD_SCAN_PASS case=...`/`SIMD_SCAN_OK` markers); no performance speedup is
+  claimed by this functional slice. Updated `docs/API.md`,
+  `docs/STABLE_API.md`, `docs/OP_MODEL.md`, `docs/ANLANG.md`,
+  `docs/ROADMAP.md`, `docs/STDLIB_CONTRACT.md`, `docs/BENCHMARKS.md` and
+  `CHANGELOG.md` (this file).
+
 - Evidence refresh attempt 3 for the 2026-12-22 baseline
   (`5922b27521c13f6d5200233f31e15d92ae93d779`, which includes the io_uring
   expiry-vs-harvest fix `2262d84` and its documentation `2789fa4`; docs/evidence

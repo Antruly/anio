@@ -297,7 +297,12 @@ max RSS.
   provided buffers, registered files/buffers), Windows IOCP batching/
   `GetQueuedCompletionStatusEx`/pre-posted AcceptEx/RIO, kqueue batching, loop
   allocator/timer-wheel improvements, and SIMD scan/copy helpers (with scalar
-  fallback measurements).
+  fallback measurements). The functional `anio.simd` slice
+  (`src/anio_simd.anl`, `make simd-scan-test`) implements the scalar-referenced
+  scan/copy/classification/UTF-8/checksum helpers and runtime
+  `ANIO_SIMD_DISABLE` fallback; anio-specific before/after benchmark numbers
+  with scalar fallback measurements are not measured yet, so no SIMD speedup
+  claim is made here.
 - Results stored under `bench/results/<yyyy-mm-dd>-<machine>.json` with kernel,
   compiler, flags, command line, dependency commits, raw runs and medians;
   summary table copied into this file. The matrix currently covers TCP echo,

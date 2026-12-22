@@ -1,0 +1,857 @@
+(anl 1
+  (module anio.simd)
+
+  (import "std/env.anl" (only (get env_get)))
+  (import "std/bit.anl" (only ctz_u32 popcount_u32))
+
+  ; Pure-AnLang SIMD scan/copy helpers for the anio engine and stdlib
+  ; adapters. Every path has a scalar reference implementation
+  ; (`scalar_*` / `byte_in_class`) and a runtime capability check:
+  ;
+  ;   ANIO_SIMD_DISABLE=1 forces the scalar reference paths.
+  ;   Otherwise the u8x16/u8x32 paths are selected through AnLang Core
+  ;   `simd.*` primitives, whose lowering follows the compiler target
+  ;   (`--cpu baseline` lowers u8x32 to SSE2/legalized vectors, `x86-64-v3`
+  ;   or `native` emits AVX2, the interpreter evaluates the same semantics).
+  ;   No platform CPUID probe is performed, so both backends always produce
+  ;   identical results; `features()` reports the active path mask.
+  ;
+  ; All functions are pure over string/bytes inputs (no hidden global state,
+  ; no fds); public dispatch functions declare `(effects io alloc)` because
+  ; they read the diagnostic environment variable.
+
+  ; --- runtime capability / feature check ---------------------------------
+
+  (fn feature_none
+    (doc "feature bitmask constant: no feature bits")
+    (params) (ret u32) (effects)
+    (return (const u32 0)))
+
+  (fn feature_scalar
+    (doc "feature bitmask bit: scalar reference path is available")
+    (params) (ret u32) (effects)
+    (return (const u32 1)))
+
+  (fn feature_u8x16
+    (doc "feature bitmask bit: 16-byte u8x16 SIMD path is available")
+    (params) (ret u32) (effects)
+    (return (const u32 2)))
+
+  (fn feature_u8x32
+    (doc "feature bitmask bit: 32-byte u8x32 SIMD path is available")
+    (params) (ret u32) (effects)
+    (return (const u32 4)))
+
+  (fn scalar_forced
+    (doc "true when ANIO_SIMD_DISABLE is set to a nonzero value; forces scalar reference paths")
+    (params) (ret bool) (effects io alloc)
+    (let v (call env_get "ANIO_SIMD_DISABLE"))
+    (return (and (ne (str.len v) (const u64 0))
+                 (not (str.eq v "0")))))
+
+  (fn features
+    (doc "runtime active feature mask: 1 scalar-only when ANIO_SIMD_DISABLE is set, else 7 (scalar + u8x16 + u8x32 semantic paths)")
+    (params) (ret u32) (effects io alloc)
+    (if (call scalar_forced)
+      (do (return (const u32 1)))
+      (do))
+    (return (const u32 7)))
+
+  (fn available
+    (doc "true when a SIMD scan path is active (features() has u8x16 or u8x32)")
+    (params) (ret bool) (effects io alloc)
+    (return (ne (band (call features) (const u32 6)) (const u32 0))))
+
+  (fn vector_width
+    (doc "preferred vector block width in bytes: 32 when SIMD paths are active, 0 when scalar-forced")
+    (params) (ret u32) (effects io alloc)
+    (if (call scalar_forced)
+      (do (return (const u32 0)))
+      (do))
+    (return (const u32 32)))
+
+  (fn path
+    (doc "active dispatch path: 0 scalar reference, 1 SIMD scan path")
+    (params) (ret u32) (effects io alloc)
+    (if (call available)
+      (do (return (const u32 1)))
+      (do))
+    (return (const u32 0)))
+
+  ; --- SIMD block mask helpers -------------------------------------------
+
+  (fn mask32_find_byte
+    (private)
+    (params (x u8x32) (b u32)) (ret u32) (effects alloc)
+    (return (simd.movemask (simd.eq x (simd.splat_u8_32 b)))))
+
+  (fn mask32_find_newline
+    (private)
+    (params (x u8x32)) (ret u32) (effects alloc)
+    (let cr (simd.eq x (simd.splat_u8_32 (const u32 13))))
+    (let lf (simd.eq x (simd.splat_u8_32 (const u32 10))))
+    (return (simd.movemask (simd.or cr lf))))
+
+  (fn mask32_class
+    (private)
+    (params (x u8x32) (kind u32)) (ret u32) (effects alloc)
+    (if (eq kind (const u32 1))
+      (do
+        (let lo (simd.lt x (simd.splat_u8_32 (const u32 32))))
+        (let del (simd.eq x (simd.splat_u8_32 (const u32 127))))
+        (return (simd.movemask (simd.or lo del))))
+      (do))
+    (if (eq kind (const u32 2))
+      (do
+        (let r (simd.and (simd.gt x (simd.splat_u8_32 (const u32 8)))
+                         (simd.lt x (simd.splat_u8_32 (const u32 14)))))
+        (let sp (simd.eq x (simd.splat_u8_32 (const u32 32))))
+        (return (simd.movemask (simd.or r sp))))
+      (do))
+    (if (eq kind (const u32 3))
+      (do
+        (let d (simd.and (simd.gt x (simd.splat_u8_32 (const u32 47)))
+                         (simd.lt x (simd.splat_u8_32 (const u32 58)))))
+        (return (simd.movemask d)))
+      (do))
+    (if (eq kind (const u32 4))
+      (do
+        (let y (simd.or x (simd.splat_u8_32 (const u32 32))))
+        (let a (simd.and (simd.gt y (simd.splat_u8_32 (const u32 96)))
+                         (simd.lt y (simd.splat_u8_32 (const u32 123)))))
+        (return (simd.movemask a)))
+      (do))
+    (if (eq kind (const u32 5))
+      (do
+        (let hi (simd.gt x (simd.splat_u8_32 (const u32 127))))
+        (return (simd.movemask hi)))
+      (do))
+    (return (const u32 0)))
+
+  ; --- find_byte / find_any / count_byte ---------------------------------
+
+  (fn scalar_find_byte
+    (doc "scalar reference: first index >= from equal to b (low 8 bits); U64_MAX when absent")
+    (params (s string) (b u32) (from u64)) (ret u64) (effects alloc)
+    (let n (str.len s))
+    (if (ge from n)
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let target (cast wrap u8 (band b (const u32 255))))
+    (let i from)
+    (while (lt i n) (do
+      (if (eq (str.byte_at s i) target)
+        (do (return i))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const u64 18446744073709551615)))
+
+  (fn find_byte
+    (doc "find one byte at or after from using u8x32 SIMD with scalar tail; U64_MAX when absent (scalar when ANIO_SIMD_DISABLE is set)")
+    (params (s string) (b u32) (from u64)) (ret u64) (effects io alloc)
+    (if (call scalar_forced)
+      (do (return (call scalar_find_byte s b from)))
+      (do))
+    (let n (str.len s))
+    (if (ge from n)
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let i from)
+    (while (le (add i (const u64 32)) n) (do
+      (let block (simd.load_str32_unchecked s i))
+      (let mask (call mask32_find_byte block b))
+      (if (ne mask (const u32 0))
+        (do
+          (let off (cast wrap u64 (call ctz_u32 mask)))
+          (return (add i off)))
+        (do))
+      (set i (add i (const u64 32)))))
+    (return (call scalar_find_byte s b i)))
+
+  (fn scalar_find_any
+    (doc "scalar reference: first index >= from whose byte is in set; U64_MAX when absent/empty set")
+    (params (s string) (set string) (from u64)) (ret u64) (effects alloc)
+    (let n (str.len s))
+    (let setlen (str.len set))
+    (if (eq setlen (const u64 0))
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (if (ge from n)
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let i from)
+    (let found (const bool false))
+    (let j (const u64 0))
+    (while (and (lt i n) (not found)) (do
+      (let c (str.byte_at s i))
+      (set j (const u64 0))
+      (while (and (lt j setlen) (not found)) (do
+        (if (eq (str.byte_at set j) c)
+          (do (set found (const bool true)))
+          (do))
+        (set j (add j (const u64 1)))))
+      (if (not found)
+        (do (set i (add i (const u64 1))))
+        (do))))
+    (if found
+      (do (return i))
+      (do))
+    (return (const u64 18446744073709551615)))
+
+  (fn find_any
+    (doc "find the first byte in set at or after from using u8x32 SIMD; sets longer than 8 bytes use the scalar reference; U64_MAX when absent")
+    (params (s string) (set string) (from u64)) (ret u64) (effects io alloc)
+    (let setlen (str.len set))
+    (if (or (call scalar_forced)
+            (or (eq setlen (const u64 0))
+                (gt setlen (const u64 8))))
+      (do (return (call scalar_find_any s set from)))
+      (do))
+    (let n (str.len s))
+    (if (ge from n)
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let i from)
+    (while (le (add i (const u64 32)) n) (do
+      (let block (simd.load_str32_unchecked s i))
+      (let hit (simd.splat_u8_32 (const u32 0)))
+      (let j (const u64 0))
+      (while (lt j setlen) (do
+        (let sb (cast wrap u32 (str.byte_at set j)))
+        (let cmp (simd.eq block (simd.splat_u8_32 sb)))
+        (set hit (simd.or hit cmp))
+        (set j (add j (const u64 1)))))
+      (let mask (simd.movemask hit))
+      (if (ne mask (const u32 0))
+        (do
+          (let off (cast wrap u64 (call ctz_u32 mask)))
+          (return (add i off)))
+        (do))
+      (set i (add i (const u64 32)))))
+    (return (call scalar_find_any s set i)))
+
+  (fn scalar_count_byte
+    (doc "scalar reference: count occurrences of one byte (low 8 bits)")
+    (params (s string) (b u32)) (ret u64) (effects alloc)
+    (let n (str.len s))
+    (let target (cast wrap u8 (band b (const u32 255))))
+    (let count (const u64 0))
+    (let i (const u64 0))
+    (while (lt i n) (do
+      (if (eq (str.byte_at s i) target)
+        (do (set count (add count (const u64 1))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return count))
+
+  (fn count_byte
+    (doc "count occurrences of one byte using u8x32 SIMD and popcount with scalar tail")
+    (params (s string) (b u32)) (ret u64) (effects io alloc)
+    (if (call scalar_forced)
+      (do (return (call scalar_count_byte s b)))
+      (do))
+    (let n (str.len s))
+    (let count (const u64 0))
+    (let i (const u64 0))
+    (while (le (add i (const u64 32)) n) (do
+      (let block (simd.load_str32_unchecked s i))
+      (let mask (call mask32_find_byte block b))
+      (set count (add count (cast wrap u64 (call popcount_u32 mask))))
+      (set i (add i (const u64 32)))))
+    (let target (cast wrap u8 (band b (const u32 255))))
+    (while (lt i n) (do
+      (if (eq (str.byte_at s i) target)
+        (do (set count (add count (const u64 1))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return count))
+
+  ; --- newline / header boundary search ----------------------------------
+
+  (fn scalar_find_newline
+    (doc "scalar reference: first CR (13) or LF (10) index at or after from; U64_MAX when absent")
+    (params (s string) (from u64)) (ret u64) (effects alloc)
+    (let n (str.len s))
+    (if (ge from n)
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let i from)
+    (while (lt i n) (do
+      (let c (str.byte_at s i))
+      (if (or (eq c (const u8 13)) (eq c (const u8 10)))
+        (do (return i))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const u64 18446744073709551615)))
+
+  (fn find_newline
+    (doc "find the first CR/LF boundary at or after from using u8x32 SIMD with scalar tail; U64_MAX when absent")
+    (params (s string) (from u64)) (ret u64) (effects io alloc)
+    (if (call scalar_forced)
+      (do (return (call scalar_find_newline s from)))
+      (do))
+    (let n (str.len s))
+    (if (ge from n)
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let i from)
+    (while (le (add i (const u64 32)) n) (do
+      (let block (simd.load_str32_unchecked s i))
+      (let mask (call mask32_find_newline block))
+      (if (ne mask (const u32 0))
+        (do
+          (let off (cast wrap u64 (call ctz_u32 mask)))
+          (return (add i off)))
+        (do))
+      (set i (add i (const u64 32)))))
+    (return (call scalar_find_newline s i)))
+
+  (fn header_end_impl
+    (private)
+    (params (s string) (from u64) (use_simd bool)) (ret u64) (effects io alloc)
+    (let n (str.len s))
+    (if (ge from n)
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let pos from)
+    (let result (const u64 18446744073709551615))
+    (let done (const bool false))
+    (while (and (not done) (lt pos n)) (do
+      (let nl (if use_simd
+                  (call find_newline s pos)
+                  (call scalar_find_newline s pos)))
+      (if (eq nl (const u64 18446744073709551615))
+        (do (set done (const bool true)))
+        (do
+          (let b (str.byte_at s nl))
+          (let eol (const u64 1))
+          (if (and (eq b (const u8 13))
+                   (and (lt (add nl (const u64 1)) n)
+                        (eq (str.byte_at s (add nl (const u64 1))) (const u8 10))))
+            (do (set eol (const u64 2)))
+            (do))
+          (let next (add nl eol))
+          (if (lt next n)
+            (do
+              (let c (str.byte_at s next))
+              (if (eq c (const u8 10))
+                (do
+                  (set result (add next (const u64 1)))
+                  (set done (const bool true)))
+                (do
+                  (if (and (eq c (const u8 13))
+                           (and (lt (add next (const u64 1)) n)
+                                (eq (str.byte_at s (add next (const u64 1))) (const u8 10))))
+                    (do
+                      (set result (add next (const u64 2)))
+                      (set done (const bool true)))
+                    (do (set pos next))))))
+            (do (set done (const bool true))))))))
+    (return result))
+
+  (fn scalar_find_header_end
+    (doc "scalar reference: offset immediately after the first blank line (CRLF/LF line endings) at or after from; U64_MAX when absent")
+    (params (s string) (from u64)) (ret u64) (effects io alloc)
+    (return (call header_end_impl s from (const bool false))))
+
+  (fn find_header_end
+    (doc "find the end of an HTTP-style header block (offset immediately after the first blank line) using SIMD newline scanning; U64_MAX when absent")
+    (params (s string) (from u64)) (ret u64) (effects io alloc)
+    (if (call scalar_forced)
+      (do (return (call scalar_find_header_end s from)))
+      (do))
+    (return (call header_end_impl s from (const bool true))))
+
+  ; --- byte classification -----------------------------------------------
+
+  (fn class_control
+    (doc "classification kind 1: C0 controls 0x00..0x1F and DEL 0x7F")
+    (params) (ret u32) (effects)
+    (return (const u32 1)))
+
+  (fn class_space
+    (doc "classification kind 2: ASCII whitespace 0x09..0x0D and space 0x20")
+    (params) (ret u32) (effects)
+    (return (const u32 2)))
+
+  (fn class_digit
+    (doc "classification kind 3: ASCII digits 0x30..0x39")
+    (params) (ret u32) (effects)
+    (return (const u32 3)))
+
+  (fn class_alpha
+    (doc "classification kind 4: ASCII letters A-Z and a-z")
+    (params) (ret u32) (effects)
+    (return (const u32 4)))
+
+  (fn class_non_ascii
+    (doc "classification kind 5: bytes >= 0x80")
+    (params) (ret u32) (effects)
+    (return (const u32 5)))
+
+  (fn byte_in_class
+    (doc "scalar reference: true when byte b (low 8 bits) belongs to class kind 1..5; false for unknown kinds")
+    (params (b u32) (kind u32)) (ret bool) (effects)
+    (let v (band b (const u32 255)))
+    (if (eq kind (const u32 1))
+      (do (return (or (lt v (const u32 32)) (eq v (const u32 127)))))
+      (do))
+    (if (eq kind (const u32 2))
+      (do (return (or (and (ge v (const u32 9)) (le v (const u32 13)))
+                      (eq v (const u32 32)))))
+      (do))
+    (if (eq kind (const u32 3))
+      (do (return (and (ge v (const u32 48)) (le v (const u32 57)))))
+      (do))
+    (if (eq kind (const u32 4))
+      (do
+        (let y (bor v (const u32 32)))
+        (return (and (ge y (const u32 97)) (le y (const u32 122)))))
+      (do))
+    (if (eq kind (const u32 5))
+      (do (return (ge v (const u32 128))))
+      (do))
+    (return (const bool false)))
+
+  (fn scalar_classify_mask
+    (doc "scalar reference: bit i set when byte at off+i (i < min(32, len-off)) is in class kind; 0 for invalid kind/offset")
+    (params (s string) (off u64) (kind u32)) (ret u32) (effects alloc)
+    (if (or (lt kind (const u32 1)) (gt kind (const u32 5)))
+      (do (return (const u32 0)))
+      (do))
+    (let n (str.len s))
+    (if (ge off n)
+      (do (return (const u32 0)))
+      (do))
+    (let rem (sub n off))
+    (let lim (select (lt rem (const u64 32)) rem (const u64 32)))
+    (let mask (const u32 0))
+    (let i (const u64 0))
+    (while (lt i lim) (do
+      (let v (cast wrap u32 (str.byte_at s (add off i))))
+      (if (call byte_in_class v kind)
+        (do
+          (set mask (bor mask (shl (const u32 1) (cast wrap u32 i)))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return mask))
+
+  (fn classify_mask
+    (doc "classify up to 32 bytes at off into a bitmask using u8x32 comparisons; tail blocks use safe padded loads and clip padding bits")
+    (params (s string) (off u64) (kind u32)) (ret u32) (effects io alloc)
+    (if (or (lt kind (const u32 1)) (gt kind (const u32 5)))
+      (do (return (const u32 0)))
+      (do))
+    (if (call scalar_forced)
+      (do (return (call scalar_classify_mask s off kind)))
+      (do))
+    (let n (str.len s))
+    (if (ge off n)
+      (do (return (const u32 0)))
+      (do))
+    (let rem (sub n off))
+    (if (ge rem (const u64 32))
+      (do
+        (let block (simd.load_str32_unchecked s off))
+        (return (call mask32_class block kind)))
+      (do))
+    (let tail (simd.load_str32 s off))
+    (let raw (call mask32_class tail kind))
+    (let lim (sub (shl (const u32 1) (cast wrap u32 rem)) (const u32 1)))
+    (return (band raw lim)))
+
+  (fn scalar_find_class
+    (doc "scalar reference: first index >= from whose byte is in class kind; U64_MAX when absent/invalid kind")
+    (params (s string) (kind u32) (from u64)) (ret u64) (effects alloc)
+    (if (or (lt kind (const u32 1)) (gt kind (const u32 5)))
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let n (str.len s))
+    (if (ge from n)
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let i from)
+    (while (lt i n) (do
+      (let v (cast wrap u32 (str.byte_at s i)))
+      (if (call byte_in_class v kind)
+        (do (return i))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const u64 18446744073709551615)))
+
+  (fn find_class
+    (doc "find the first byte of class kind at or after from using u8x32 SIMD; U64_MAX when absent/invalid kind")
+    (params (s string) (kind u32) (from u64)) (ret u64) (effects io alloc)
+    (if (or (lt kind (const u32 1)) (gt kind (const u32 5)))
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (if (call scalar_forced)
+      (do (return (call scalar_find_class s kind from)))
+      (do))
+    (let n (str.len s))
+    (if (ge from n)
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let i from)
+    (while (le (add i (const u64 32)) n) (do
+      (let block (simd.load_str32_unchecked s i))
+      (let mask (call mask32_class block kind))
+      (if (ne mask (const u32 0))
+        (do
+          (let off (cast wrap u64 (call ctz_u32 mask)))
+          (return (add i off)))
+        (do))
+      (set i (add i (const u64 32)))))
+    (return (call scalar_find_class s kind i)))
+
+  ; --- UTF-8 validation ---------------------------------------------------
+
+  (fn is_cont
+    (private)
+    (params (b u8)) (ret bool) (effects)
+    (return (and (ge b (const u8 128)) (le b (const u8 191)))))
+
+  (fn utf8_seq_next
+    (private)
+    (params (s string) (i u64) (n u64)) (ret u64) (effects alloc)
+    (let b (str.byte_at s i))
+    (if (lt b (const u8 128))
+      (do (return (add i (const u64 1))))
+      (do))
+    (if (and (ge b (const u8 194)) (le b (const u8 223)))
+      (do
+        (if (ge (add i (const u64 1)) n)
+          (do (return (const u64 0)))
+          (do))
+        (let c1 (str.byte_at s (add i (const u64 1))))
+        (if (not (call is_cont c1))
+          (do (return (const u64 0)))
+          (do))
+        (return (add i (const u64 2))))
+      (do))
+    (if (and (ge b (const u8 224)) (le b (const u8 239)))
+      (do
+        (if (ge (add i (const u64 2)) n)
+          (do (return (const u64 0)))
+          (do))
+        (let m1 (str.byte_at s (add i (const u64 1))))
+        (let m2 (str.byte_at s (add i (const u64 2))))
+        (let ok3 (const bool true))
+        (if (eq b (const u8 224))
+          (do (set ok3 (and (ge m1 (const u8 160)) (le m1 (const u8 191)))))
+          (do
+            (if (eq b (const u8 237))
+              (do (set ok3 (and (ge m1 (const u8 128)) (le m1 (const u8 159)))))
+              (do (set ok3 (call is_cont m1))))))
+        (if (not (and ok3 (call is_cont m2)))
+          (do (return (const u64 0)))
+          (do))
+        (return (add i (const u64 3))))
+      (do))
+    (if (and (ge b (const u8 240)) (le b (const u8 244)))
+      (do
+        (if (ge (add i (const u64 3)) n)
+          (do (return (const u64 0)))
+          (do))
+        (let d1 (str.byte_at s (add i (const u64 1))))
+        (let d2 (str.byte_at s (add i (const u64 2))))
+        (let d3 (str.byte_at s (add i (const u64 3))))
+        (let ok4 (const bool true))
+        (if (eq b (const u8 240))
+          (do (set ok4 (and (ge d1 (const u8 144)) (le d1 (const u8 191)))))
+          (do
+            (if (eq b (const u8 244))
+              (do (set ok4 (and (ge d1 (const u8 128)) (le d1 (const u8 143)))))
+              (do (set ok4 (call is_cont d1))))))
+        (if (not (and ok4 (and (call is_cont d2) (call is_cont d3))))
+          (do (return (const u64 0)))
+          (do))
+        (return (add i (const u64 4))))
+      (do))
+    (return (const u64 0)))
+
+  (fn scalar_utf8_invalid_index
+    (doc "scalar reference: start index of the first invalid UTF-8 sequence, or U64_MAX when valid")
+    (params (s string)) (ret u64) (effects alloc)
+    (let n (str.len s))
+    (let i (const u64 0))
+    (let bad (const u64 18446744073709551615))
+    (let done (const bool false))
+    (while (and (not done) (lt i n)) (do
+      (let next (call utf8_seq_next s i n))
+      (if (eq next (const u64 0))
+        (do
+          (set bad i)
+          (set done (const bool true)))
+        (do (set i next)))))
+    (return bad))
+
+  (fn scalar_utf8_valid
+    (doc "scalar reference: strict UTF-8 validation")
+    (params (s string)) (ret bool) (effects alloc)
+    (return (eq (call scalar_utf8_invalid_index s)
+                (const u64 18446744073709551615))))
+
+  (fn utf8_invalid_index
+    (doc "strict UTF-8 validation using u8x32 ASCII fast blocks with scalar sequence checks; returns start index of first invalid sequence or U64_MAX when valid")
+    (params (s string)) (ret u64) (effects io alloc)
+    (if (call scalar_forced)
+      (do (return (call scalar_utf8_invalid_index s)))
+      (do))
+    (let n (str.len s))
+    (let i (const u64 0))
+    (while (le (add i (const u64 32)) n) (do
+      (let block (simd.load_str32_unchecked s i))
+      (let mask (simd.movemask block))
+      (if (eq mask (const u32 0))
+        (do (set i (add i (const u64 32))))
+        (do
+          (let off (cast wrap u64 (call ctz_u32 mask)))
+          (set i (add i off))
+          (let next (call utf8_seq_next s i n))
+          (if (eq next (const u64 0))
+            (do (return i))
+            (do))
+          (set i next)))))
+    (let bad (const u64 18446744073709551615))
+    (let done (const bool false))
+    (while (and (not done) (lt i n)) (do
+      (let next2 (call utf8_seq_next s i n))
+      (if (eq next2 (const u64 0))
+        (do
+          (set bad i)
+          (set done (const bool true)))
+        (do (set i next2)))))
+    (return bad))
+
+  (fn utf8_valid
+    (doc "strict UTF-8 validation (SIMD ASCII fast path with scalar sequence decode; ANIO_SIMD_DISABLE selects scalar reference)")
+    (params (s string)) (ret bool) (effects io alloc)
+    (if (call scalar_forced)
+      (do (return (call scalar_utf8_valid s)))
+      (do))
+    (return (eq (call utf8_invalid_index s)
+                (const u64 18446744073709551615))))
+
+  ; --- small-buffer copy / fill ------------------------------------------
+
+  (fn check_copy_range
+    (private)
+    (params (dst i64) (dst_off u64) (src string) (src_off u64) (len u64)) (ret bool) (effects alloc)
+    (if (not (bytes.is_live dst))
+      (do (return (const bool false)))
+      (do))
+    (let dlen (bytes.len dst))
+    (if (gt dst_off dlen)
+      (do (return (const bool false)))
+      (do))
+    (if (gt len (sub dlen dst_off))
+      (do (return (const bool false)))
+      (do))
+    (let slen (str.len src))
+    (if (gt src_off slen)
+      (do (return (const bool false)))
+      (do))
+    (if (gt len (sub slen src_off))
+      (do (return (const bool false)))
+      (do))
+    (return (const bool true)))
+
+  (fn scalar_copy_bytes
+    (doc "scalar reference: copy src[src_off:src_off+len] into bytes dst at dst_off byte-by-byte; false on invalid handle/range without modifying dst")
+    (params (dst i64) (dst_off u64) (src string) (src_off u64) (len u64)) (ret bool) (effects alloc)
+    (if (not (call check_copy_range dst dst_off src src_off len))
+      (do (return (const bool false)))
+      (do))
+    (let i (const u64 0))
+    (let ok (const bool true))
+    (while (and ok (lt i len)) (do
+      (let b (cast wrap u32 (str.byte_at src (add src_off i))))
+      (if (not (bytes.set_u8 dst (add dst_off i) b))
+        (do (set ok (const bool false)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return ok))
+
+  (fn copy_bytes
+    (doc "copy src[src_off:src_off+len] into bytes dst at dst_off in 32-byte batches with a scalar tail; false on invalid handle/range without modifying dst")
+    (params (dst i64) (dst_off u64) (src string) (src_off u64) (len u64)) (ret bool) (effects io alloc)
+    (if (call scalar_forced)
+      (do (return (call scalar_copy_bytes dst dst_off src src_off len)))
+      (do))
+    (if (not (call check_copy_range dst dst_off src src_off len))
+      (do (return (const bool false)))
+      (do))
+    (let i (const u64 0))
+    (let ok (const bool true))
+    (while (and ok (le (add i (const u64 32)) len)) (do
+      (if (not (bytes.copy_from_str_unchecked dst (add dst_off i)
+                  src (add src_off i) (const u64 32)))
+        (do (set ok (const bool false)))
+        (do))
+      (set i (add i (const u64 32)))))
+    (if (and ok (lt i len))
+      (do
+        (if (not (bytes.copy_from_str_unchecked dst (add dst_off i)
+                    src (add src_off i) (sub len i)))
+          (do (set ok (const bool false)))
+          (do)))
+      (do))
+    (return ok))
+
+  (fn check_fill_range
+    (private)
+    (params (dst i64) (off u64) (len u64)) (ret bool) (effects alloc)
+    (if (not (bytes.is_live dst))
+      (do (return (const bool false)))
+      (do))
+    (let dlen (bytes.len dst))
+    (if (gt off dlen)
+      (do (return (const bool false)))
+      (do))
+    (if (gt len (sub dlen off))
+      (do (return (const bool false)))
+      (do))
+    (return (const bool true)))
+
+  (fn scalar_fill_bytes
+    (doc "scalar reference: fill bytes dst[off:off+len] with byte (low 8 bits) byte-by-byte; false on invalid handle/range without modifying dst")
+    (params (dst i64) (off u64) (len u64) (b u32)) (ret bool) (effects alloc)
+    (if (not (call check_fill_range dst off len))
+      (do (return (const bool false)))
+      (do))
+    (let v (band b (const u32 255)))
+    (let i (const u64 0))
+    (let ok (const bool true))
+    (while (and ok (lt i len)) (do
+      (if (not (bytes.set_u8 dst (add off i) v))
+        (do (set ok (const bool false)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return ok))
+
+  (fn fill_bytes
+    (doc "fill bytes dst[off:off+len] with byte (low 8 bits) using 32-byte unrolled 8-byte stores and a scalar tail; false on invalid handle/range without modifying dst")
+    (params (dst i64) (off u64) (len u64) (b u32)) (ret bool) (effects io alloc)
+    (if (call scalar_forced)
+      (do (return (call scalar_fill_bytes dst off len b)))
+      (do))
+    (if (not (call check_fill_range dst off len))
+      (do (return (const bool false)))
+      (do))
+    (let v (band b (const u32 255)))
+    (let w32 (mul v (const u32 16843009)))
+    (let w64 (cast wrap u64 w32))
+    (let pat (mul w64 (const u64 4294967297)))
+    (let i (const u64 0))
+    (while (le (add i (const u64 32)) len) (do
+      (let st0 (bytes.store_u64_le_unchecked dst (add off i) pat))
+      (let st1 (bytes.store_u64_le_unchecked dst (add (add off i) (const u64 8)) pat))
+      (let st2 (bytes.store_u64_le_unchecked dst (add (add off i) (const u64 16)) pat))
+      (let st3 (bytes.store_u64_le_unchecked dst (add (add off i) (const u64 24)) pat))
+      (set i (add i (const u64 32)))))
+    (while (le (add i (const u64 8)) len) (do
+      (let st4 (bytes.store_u64_le_unchecked dst (add off i) pat))
+      (set i (add i (const u64 8)))))
+    (while (lt i len) (do
+      (let ok (bytes.set_u8 dst (add off i) v))
+      (set i (add i (const u64 1)))))
+    (return (const bool true)))
+
+  ; --- batched checksum / hash helpers -----------------------------------
+
+  (fn scalar_fnv1a64
+    (doc "scalar reference: FNV-1a 64-bit hash of string bytes")
+    (params (s string)) (ret u64) (effects alloc)
+    (let n (str.len s))
+    (let h (const u64 14695981039346656037))
+    (let i (const u64 0))
+    (while (lt i n) (do
+      (let ct (cast wrap u64 (str.byte_at s i)))
+      (set h (bxor h ct))
+      (set h (mul h (const u64 1099511628211)))
+      (set i (add i (const u64 1)))))
+    (return h))
+
+  (fn fnv1a64
+    (doc "FNV-1a 64-bit hash processing 8-byte loaded blocks with a scalar tail; matches scalar_fnv1a64")
+    (params (s string)) (ret u64) (effects io alloc)
+    (if (call scalar_forced)
+      (do (return (call scalar_fnv1a64 s)))
+      (do))
+    (let n (str.len s))
+    (let h (const u64 14695981039346656037))
+    (let i (const u64 0))
+    (while (le (add i (const u64 8)) n) (do
+      (let w (str.load_u64_le_unchecked s i))
+      (let k (const u64 0))
+      (while (lt k (const u64 8)) (do
+        (let c (cast wrap u64 (band (shr w (mul k (const u64 8))) (const u64 255))))
+        (set h (bxor h c))
+        (set h (mul h (const u64 1099511628211)))
+        (set k (add k (const u64 1)))))
+      (set i (add i (const u64 8)))))
+    (while (lt i n) (do
+      (let ct (cast wrap u64 (str.byte_at s i)))
+      (set h (bxor h ct))
+      (set h (mul h (const u64 1099511628211)))
+      (set i (add i (const u64 1)))))
+    (return h))
+
+  (fn scalar_adler32
+    (doc "scalar reference: standard Adler-32 checksum of string bytes")
+    (params (s string)) (ret u32) (effects alloc)
+    (let n (str.len s))
+    (let a (const u64 1))
+    (let b (const u64 0))
+    (let i (const u64 0))
+    (while (lt i n) (do
+      (let ct (cast wrap u64 (str.byte_at s i)))
+      (set a (add a ct))
+      (if (ge a (const u64 65521))
+        (do (set a (sub a (const u64 65521))))
+        (do))
+      (set b (add b a))
+      (if (ge b (const u64 65521))
+        (do (set b (sub b (const u64 65521))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (cast wrap u32 (bor (shl b (const u64 16)) a))))
+
+  (fn adler32
+    (doc "standard Adler-32 checksum processing 8-byte loaded blocks with a scalar tail; matches scalar_adler32")
+    (params (s string)) (ret u32) (effects io alloc)
+    (if (call scalar_forced)
+      (do (return (call scalar_adler32 s)))
+      (do))
+    (let n (str.len s))
+    (let a (const u64 1))
+    (let b (const u64 0))
+    (let i (const u64 0))
+    (while (le (add i (const u64 8)) n) (do
+      (let w (str.load_u64_le_unchecked s i))
+      (let k (const u64 0))
+      (while (lt k (const u64 8)) (do
+        (let c (band (shr w (mul k (const u64 8))) (const u64 255)))
+        (set a (add a c))
+        (if (ge a (const u64 65521))
+          (do (set a (sub a (const u64 65521))))
+          (do))
+        (set b (add b a))
+        (if (ge b (const u64 65521))
+          (do (set b (sub b (const u64 65521))))
+          (do))
+        (set k (add k (const u64 1)))))
+      (set i (add i (const u64 8)))))
+    (while (lt i n) (do
+      (let ct (cast wrap u64 (str.byte_at s i)))
+      (set a (add a ct))
+      (if (ge a (const u64 65521))
+        (do (set a (sub a (const u64 65521))))
+        (do))
+      (set b (add b a))
+      (if (ge b (const u64 65521))
+        (do (set b (sub b (const u64 65521))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (cast wrap u32 (bor (shl b (const u64 16)) a)))))
