@@ -9,6 +9,21 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- Pure-AnLang Linux io_uring regular-file slice (no C/C++ engine code, no new
+  AnLangCode primitive): `io_uring_file_probe()`/`io_uring_file_capabilities()`/
+  `io_uring_file_capability_error(feature)` probe raw `OPENAT`/`READ`/`WRITE`/
+  `CLOSE`/`STATX` SQE support (feature bits `1`/`2`/`4`/`8`/`16`, `uring_file_*`
+  constants, `ANIO_IO_URING_FILE_DISABLE` diagnostic switch);
+  `uring_file_check(loop)` preflights the SQE route and
+  `uring_file_fallback_count/error/reason` expose explicit epoll/worker-pool
+  fallback accounting (reasons `1` non-io_uring, `2` probe failed, `3` raw ring
+  setup failed, `4` disabled, `5` raw submission rejected, `6` composed
+  whole-file helper); async `anio.file` operations run through raw opt-ring
+  request kinds `25..29` when the backend is io_uring and keep current fd
+  lifecycle/semantics with `ANIO_IO_URING_DISABLE=1` fallback; covered by
+  `make uring-file-test` (`tests/anio_uring_file_smoke.py`, raw
+  `URING_FILE_CAP`/`URING_FILE_PASS` markers, interpreter+native parity, fd
+  leak checks).
 - Pure-AnLang Linux io_uring loop-option slice (no C/C++ engine code, no new
   AnLangCode primitive): `loop_new_uring_opts(features, batch_size)` adds
   explicit opt-in bits `64` `SINGLE_ISSUER` and `128` deferred taskrun

@@ -9,8 +9,9 @@ SINGLE_ISSUER/deferred-taskrun slice, the persistent multishot accept/recv
 window slice), POSIX signal-wakeup and async-file surfaces — baseline snapshot
 `ecb4328` — 2026-12-21; DNS, network-advanced, TLS-transport, io_uring, Phase 2
 opt-in io_uring, multishot/provided-buffer io_uring,
-SQPOLL/SINGLE_ISSUER/deferred-taskrun loop options, busy-poll io_uring,
-signal-wakeup and async-file surfaces added 2026-12-22.
+SQPOLL/SINGLE_ISSUER/deferred-taskrun loop options, busy-poll io_uring
+and regular-file io_uring operations, signal-wakeup and async-file surfaces
+added 2026-12-22.
 This document is the normative statement of the public surface `std.anio` and
 other AnLang callers may depend on. "Stable" means the module ids, exported
 function names, parameter and return types, effect sets, sentinel return
@@ -1220,9 +1221,15 @@ module):
   registered files/buffers, SQPOLL (with configurable idle and recorded
   standard-submit-path fallback), `SINGLE_ISSUER`, deferred taskrun, multishot
   accept/recv with a provided buffer ring, fixed-file/fixed-buffer operations,
-  `IORING_OP_ASYNC_CANCEL` for raw opt ops, and `IOSQE_IO_LINK` chains /
+  `IORING_OP_ASYNC_CANCEL` for raw opt ops, `IOSQE_IO_LINK` chains /
   `IOSQE_CQE_SKIP_SUCCESS` with chain status queries and sequential epoll
-  fallback, with per-host capability probes and explicit epoll fallback/reason.
+  fallback, and regular-file async operations (`open`/`read`/`write`/`close`/
+  `stat` via raw opt-ring kinds `25..29` when the backend is io_uring, with
+  capability probes `io_uring_file_probe`/`io_uring_file_capabilities`/
+  `io_uring_file_capability_error`, `uring_file_check` preflight and
+  `uring_file_fallback_count`/`error`/`reason` accounting plus
+  `ANIO_IO_URING_FILE_DISABLE`), with per-host capability probes and explicit
+  epoll fallback/reason.
   Not guaranteed/implemented yet: SQPOLL CPU affinity, provided buffer
   incremental/bundle modes, adaptive busy polling, and kernel async-cancel for
   legacy high-level ring requests (still dead-letter drained).

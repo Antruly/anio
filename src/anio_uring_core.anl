@@ -261,6 +261,37 @@
     (let p (unsafe (ptr.from_u64 u8 src)))
     (return (unsafe (bytes.append_raw h p len))))
 
+  (fn host_to_bytes_at
+    (doc "overwrite bytes handle range [dst_off, dst_off+len) with len bytes from raw host memory source, preserving the logical length")
+    (params (h i64) (dst_off u64) (src u64) (len u64)) (ret bool) (effects io alloc)
+    (if (eq len (const u64 0))
+      (do (return (const bool true)))
+      (do))
+    (if (or (le h (const i64 0)) (not (bytes.is_live h)))
+      (do
+        (let se8a (call os_set_errno (call ebadf)))
+        (return (const bool false)))
+      (do))
+    (if (eq src (const u64 0))
+      (do
+        (let se8b (call os_set_errno (call einval)))
+        (return (const bool false)))
+      (do))
+    (let p (unsafe (ptr.from_u64 u8 src)))
+    (let tmp (unsafe (bytes.new_from_raw p len)))
+    (if (le tmp (const i64 0))
+      (do
+        (let se8c (call os_set_errno (call enomem)))
+        (return (const bool false)))
+      (do))
+    (let s (bytes.slice_to_string tmp (const u64 0) len))
+    (bytes.free tmp)
+    (let ok (bytes.copy_from_str h dst_off s (const u64 0) len))
+    (if (not ok)
+      (do (let se8d (call os_set_errno (call einval))))
+      (do))
+    (return ok))
+
   (fn raw_ring_fd
     (doc "raw ring fd stored in state, or -1")
     (params (state i64)) (ret i64) (effects io alloc)

@@ -2,15 +2,20 @@
   (module anio.file)
 
   (import "anio.anl"
-    (only loop_backend loop_wake (poll anio_poll) op_begin op_finish op_cancel
-          op_state op_kind op_result op_error))
+    (only loop_backend loop_wake uring_file_check uring_file_record_fallback
+          uring_file_submit_open uring_file_submit_read
+          uring_file_submit_write uring_file_submit_close
+          uring_file_submit_stat uring_file_fallback_reason
+          (poll anio_poll) op_begin op_finish op_cancel
+          op_state op_kind op_result op_error op_set_aux op_aux))
   (import "std/os.anl"
     (only (errno os_errno)
           file_open_read file_open_write file_open_append
-          fd_close seek read_into write_from))
+          fd_close seek read_into write_from
+          stat_size stat_mode stat_mtime stat_kind))
   (import "std/errno.anl"
     (only eagain ebadf eio einval efbig enomem eacces eisdir
-          enametoolong enoent ecanceled))
+          enametoolong enoent ecanceled eopnotsupp))
   (import "std/sync.anl"
     (only (order_acquire sync_order_acquire)
           (order_release sync_order_release)
@@ -145,6 +150,11 @@
     (params) (ret u32) (effects)
     (return (const u32 8199)))
 
+  (fn kind_stat
+    (doc "operation kind value used by submit_stat (8200)")
+    (params) (ret u32) (effects)
+    (return (const u32 8200)))
+
   ; Internal job codes.
   (fn j_open (private) (params) (ret u64) (effects) (return (const u64 1)))
   (fn j_read (private) (params) (ret u64) (effects) (return (const u64 2)))
@@ -153,6 +163,7 @@
   (fn j_read_file (private) (params) (ret u64) (effects) (return (const u64 5)))
   (fn j_write_file (private) (params) (ret u64) (effects) (return (const u64 6)))
   (fn j_append (private) (params) (ret u64) (effects) (return (const u64 7)))
+  (fn j_stat (private) (params) (ret u64) (effects) (return (const u64 8)))
 
   (fn get
     (private)
@@ -519,6 +530,20 @@
       (do))
     (return (make io_result ok (field value (const i64 0)))))
 
+  (fn discard_job_result_priv
+    (private)
+    (params (jkind u64) (res i64) (err i64)) (ret unit) (effects io alloc)
+    (if (and (eq err (const i64 0)) (gt res (const i64 0)))
+      (do
+        (if (eq jkind (call j_read_file))
+          (do (bytes.free res))
+          (do))
+        (if (eq jkind (call j_open))
+          (do (let cl (call fd_close res)))
+          (do)))
+      (do))
+    (return (const unit)))
+
   (fn worker_do_write_path
     (private)
     (params (payload i64) (path_len u64) (data_len u64) (append u64))
@@ -702,6 +727,9 @@
       (if did (do
         (let res (const i64 -1))
         (let err (const i64 0))
+        (let smode (const i64 0))
+        (let smtime (const i64 0))
+        (let skind (const u64 0))
         (if (eq jkind (call j_open))
           (do
             (match (call worker_do_open jpayload jplen ja0)
@@ -744,6 +772,18 @@
               (ok v) (do (set res v) (const unit))
               (err e) (do (set err e) (const unit))))
           (do))
+        (if (eq jkind (call j_stat))
+          (do
+            (let spath (bytes.slice_to_string jpayload (const u64 0) jplen))
+            (let ssize (call stat_size spath))
+            (if (lt ssize (const i64 0))
+              (do (set err (call last_errno_or (call eio))))
+              (do
+                (set res ssize)
+                (set smode (call stat_mode spath))
+                (set smtime (call stat_mtime spath))
+                (set skind (cast wrap u64 (call stat_kind spath))))))
+          (do))
         (if (gt jpayload (const i64 0))
           (do (bytes.free jpayload))
           (do))
@@ -752,16 +792,16 @@
             (let cancel_req (call get st (add job_off (const u64 104))))
             (if (ne cancel_req (const u64 0))
               (do
-                (if (and (eq jkind (call j_read_file))
-                         (and (eq err (const i64 0)) (gt res (const i64 0))))
-                  (do (bytes.free res))
-                  (do))
+                (call discard_job_result_priv jkind res err)
                 (call put st job_off (const u64 0))
                 (call live_dec_locked st)
                 (let u2 (call unlock m)))
               (do
                 (call put st (add job_off (const u64 88)) (cast wrap u64 res))
                 (call put st (add job_off (const u64 96)) (cast wrap u64 err))
+                (call put st (add job_off (const u64 112)) (cast wrap u64 smode))
+                (call put st (add job_off (const u64 120)) (cast wrap u64 smtime))
+                (call put st (add job_off (const u64 128)) skind)
                 (call put st job_off (const u64 3))
                 (let u3 (call unlock m))
                 (call loop_wake loop))))
@@ -1143,10 +1183,7 @@
           (let jkind (call get st (add off (const u64 24))))
           (let res (cast wrap i64 (call get st (add off (const u64 88)))))
           (let err (cast wrap i64 (call get st (add off (const u64 96)))))
-          (if (and (eq jkind (call j_read_file))
-                   (and (eq err (const i64 0)) (gt res (const i64 0))))
-            (do (bytes.free res))
-            (do))
+          (call discard_job_result_priv jkind res err)
           (call put st off (const u64 0)))
         (do))
       (set i (add i (const u64 1)))))
@@ -1198,6 +1235,118 @@
     (let v (call get st (const u64 72)))
     (let u0 (call unlock m))
     (return v))
+
+  (fn pool_file_route
+    (doc "last file operation route on pool: 0 none/invalid, 1 worker pool, 2 io_uring SQE")
+    (params (pool i64)) (ret u32) (effects alloc task)
+    (let st (call pool_state pool))
+    (if (eq st (const i64 0))
+      (do (return (const u32 0)))
+      (do))
+    (return (cast wrap u32 (call get st (const u64 136)))))
+
+  (fn pool_file_uring_ops
+    (doc "file operations accepted by the io_uring SQE route on pool (0 for invalid/freed pool)")
+    (params (pool i64)) (ret u64) (effects alloc task)
+    (let st (call pool_state pool))
+    (if (eq st (const i64 0))
+      (do (return (const u64 0)))
+      (do))
+    (return (call get st (const u64 144))))
+
+  (fn pool_file_fallback_count
+    (doc "file operation submissions routed to the worker-pool fallback on pool (0 for invalid/freed pool)")
+    (params (pool i64)) (ret u64) (effects alloc task)
+    (let st (call pool_state pool))
+    (if (eq st (const i64 0))
+      (do (return (const u64 0)))
+      (do))
+    (return (call get st (const u64 152))))
+
+  (fn pool_file_fallback_error
+    (doc "positive errno recorded for the last worker-pool file fallback on pool; 0 none or invalid/freed pool")
+    (params (pool i64)) (ret i64) (effects alloc task)
+    (let st (call pool_state pool))
+    (if (eq st (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (return (cast wrap i64 (call get st (const u64 160)))))
+
+  (fn pool_file_fallback_reason
+    (doc "recorded worker-pool file fallback reason on pool (0 none, 1 non-io_uring backend, 2 capability probe failed, 3 raw ring setup failed, 4 ANIO_IO_URING_FILE_DISABLE, 5 raw submission rejected, 6 composed whole-file worker helper)")
+    (params (pool i64)) (ret u32) (effects alloc task)
+    (let st (call pool_state pool))
+    (if (eq st (const i64 0))
+      (do (return (const u32 0)))
+      (do))
+    (return (cast wrap u32 (call get st (const u64 168)))))
+
+  (fn pool_record_fallback_priv
+    (private)
+    (params (st i64) (reason u64) (err i64)) (ret unit) (effects alloc)
+    (let c (call get st (const u64 152)))
+    (call put st (const u64 152) (add c (const u64 1)))
+    (let e (select (gt err (const i64 0)) err (call einval)))
+    (call put st (const u64 160) (cast wrap u64 e))
+    (call put st (const u64 168) reason)
+    (return (const unit)))
+
+  (fn submit_route_priv
+    (private)
+    (params (loop i64) (pool i64) (composed bool))
+    (ret u32) (effects io alloc task)
+    ; returns 0 refusal, 1 worker pool route, 2 io_uring SQE route
+    (let st (call pool_state pool))
+    (if (eq st (const i64 0))
+      (do (return (const u32 0)))
+      (do))
+    (if (or (ne (call get st (const u64 128)) (cast wrap u64 loop))
+            (eq (call loop_backend loop) (const u32 0)))
+      (do (return (const u32 0)))
+      (do))
+    (let ue (call uring_file_check loop))
+    (if (eq ue (const i64 0))
+      (do
+        (if composed
+          (do
+            (let ce (call eopnotsupp))
+            (let nr (call uring_file_record_fallback loop (const u32 6) ce))
+            (call put st (const u64 136) (const u64 1))
+            (call pool_record_fallback_priv st (const u64 6) ce)
+            (return (const u32 1)))
+          (do
+            (call put st (const u64 136) (const u64 2))
+            (return (const u32 2)))))
+      (do
+        (let reason (call uring_file_fallback_reason loop))
+        (call put st (const u64 136) (const u64 1))
+        (call pool_record_fallback_priv st (cast wrap u64 reason) ue)
+        (return (const u32 1)))))
+
+  (fn pool_note_uring_op_priv
+    (private)
+    (params (pool i64)) (ret unit) (effects alloc task)
+    (let st (call pool_state pool))
+    (if (gt st (const i64 0))
+      (do
+        (call put st (const u64 136) (const u64 2))
+        (let c (call get st (const u64 144)))
+        (call put st (const u64 144) (add c (const u64 1))))
+      (do (const unit)))
+    (return (const unit)))
+
+  (fn record_raw_submit_fallback_priv
+    (private)
+    (params (loop i64) (pool i64)) (ret unit) (effects io alloc task)
+    (let err (call last_errno_or (call eio)))
+    (let nr (call uring_file_record_fallback loop (const u32 5) err))
+    (let st (call pool_state pool))
+    (if (gt st (const i64 0))
+      (do
+        (call put st (const u64 136) (const u64 1))
+        (call pool_record_fallback_priv st (const u64 5) err))
+      (do (const unit)))
+    (return (const unit)))
 
   ; --- submission ---
 
@@ -1340,7 +1489,7 @@
     (return h))
 
   (fn submit_open
-    (doc "submit async open of path with mode r/rb, w/wb or a/ab; completion result = fd (>0) or -1, error errno")
+    (doc "submit async open of path with mode r/rb, w/wb or a/ab; routes through io_uring SQE when available with recorded worker fallback; completion result = fd (>0) or -1, error errno")
     (params (loop i64) (pool i64) (path string) (mode string) (token u64)
             (deadline_ms i64))
     (ret i64) (effects io alloc task)
@@ -1353,21 +1502,40 @@
         (if (lt mcode (const i64 0))
           (do (set imm (call einval)))
           (do))))
-    (let payload (const i64 0))
-    (if (eq imm (const i64 0))
+    (let plen (str.len path))
+    (if (ne imm (const i64 0))
       (do
-        (set payload (call copy_string path))
-        (if (le payload (const i64 0))
-          (do (return (const i64 -1)))
-          (do)))
+        (return (call submit_common loop pool (cast wrap u64 (call kind_open))
+                  (call j_open) token deadline_ms (const i64 0) (const i64 0)
+                  plen (const u64 0) (cast wrap u64 mcode)
+                  (const u64 0) (const u64 0) imm)))
+      (do))
+    (let route (call submit_route_priv loop pool (const bool false)))
+    (if (eq route (const u32 0))
+      (do (return (const i64 -1)))
+      (do))
+    (if (eq route (const u32 2))
+      (do
+        (let rop (call uring_file_submit_open loop path
+                     (cast wrap u64 mcode) token deadline_ms))
+        (if (gt rop (const i64 0))
+          (do
+            (call pool_note_uring_op_priv pool)
+            (return rop))
+          (do
+            (call record_raw_submit_fallback_priv loop pool))))
+      (do))
+    (let payload (call copy_string path))
+    (if (le payload (const i64 0))
+      (do (return (const i64 -1)))
       (do))
     (return (call submit_common loop pool (cast wrap u64 (call kind_open))
               (call j_open) token deadline_ms (const i64 0) payload
-              (str.len path) (const u64 0) (cast wrap u64 mcode)
-              (const u64 0) (const u64 0) imm)))
+              plen (const u64 0) (cast wrap u64 mcode)
+              (const u64 0) (const u64 0) (const i64 0))))
 
   (fn submit_read
-    (doc "submit async read from fd into caller bytes buffer buf[buf_off..buf_off+max_len); completion result = bytes read (0 EOF) or -1, error errno")
+    (doc "submit async read from fd into caller bytes buffer buf[buf_off..buf_off+max_len); routes through io_uring SQE when available; completion result = bytes read (0 EOF) or -1, error errno")
     (params (loop i64) (pool i64) (fd i64) (buf i64) (buf_off u64)
             (max_len u64) (token u64) (deadline_ms i64))
     (ret i64) (effects io alloc task)
@@ -1385,12 +1553,34 @@
                 (if (gt max_len (sub blen buf_off))
                   (do (set imm (call einval)))
                   (do))))))))
+    (if (ne imm (const i64 0))
+      (do
+        (return (call submit_common loop pool (cast wrap u64 (call kind_read))
+                  (call j_read) token deadline_ms fd (const i64 0)
+                  (const u64 0) max_len (cast wrap u64 buf) buf_off max_len imm)))
+      (do))
+    (let route (call submit_route_priv loop pool (const bool false)))
+    (if (eq route (const u32 0))
+      (do (return (const i64 -1)))
+      (do))
+    (if (eq route (const u32 2))
+      (do
+        (let rop (call uring_file_submit_read loop fd buf buf_off max_len
+                     token deadline_ms))
+        (if (gt rop (const i64 0))
+          (do
+            (call pool_note_uring_op_priv pool)
+            (return rop))
+          (do
+            (call record_raw_submit_fallback_priv loop pool))))
+      (do))
     (return (call submit_common loop pool (cast wrap u64 (call kind_read))
               (call j_read) token deadline_ms fd (const i64 0)
-              (const u64 0) max_len (cast wrap u64 buf) buf_off max_len imm)))
+              (const u64 0) max_len (cast wrap u64 buf) buf_off max_len
+              (const i64 0))))
 
   (fn submit_write
-    (doc "submit async write of all data to fd; completion result = bytes written or -1, error errno")
+    (doc "submit async write of all data to fd; routes through io_uring SQE when available; completion result = bytes written or -1, error errno")
     (params (loop i64) (pool i64) (fd i64) (data string) (token u64)
             (deadline_ms i64))
     (ret i64) (effects io alloc task)
@@ -1399,38 +1589,111 @@
     (if (gt dlen (call max_bytes))
       (do (set imm (call efbig)))
       (do))
-    (let payload (const i64 0))
-    (if (eq imm (const i64 0))
+    (if (ne imm (const i64 0))
       (do
-        (if (gt dlen (const u64 0))
+        (return (call submit_common loop pool (cast wrap u64 (call kind_write))
+                  (call j_write) token deadline_ms fd (const i64 0)
+                  (const u64 0) dlen (const u64 0) (const u64 0)
+                  (const u64 0) imm)))
+      (do))
+    (let route (call submit_route_priv loop pool (const bool false)))
+    (if (eq route (const u32 0))
+      (do (return (const i64 -1)))
+      (do))
+    (if (eq route (const u32 2))
+      (do
+        (let rop (call uring_file_submit_write loop fd data token deadline_ms))
+        (if (gt rop (const i64 0))
           (do
-            (set payload (call copy_string data))
-            (if (le payload (const i64 0))
-              (do (return (const i64 -1)))
-              (do)))
+            (call pool_note_uring_op_priv pool)
+            (return rop))
+          (do
+            (call record_raw_submit_fallback_priv loop pool))))
+      (do))
+    (let payload (const i64 0))
+    (if (gt dlen (const u64 0))
+      (do
+        (set payload (call copy_string data))
+        (if (le payload (const i64 0))
+          (do (return (const i64 -1)))
           (do)))
       (do))
     (return (call submit_common loop pool (cast wrap u64 (call kind_write))
               (call j_write) token deadline_ms fd payload (const u64 0) dlen
-              (const u64 0) (const u64 0) (const u64 0) imm)))
+              (const u64 0) (const u64 0) (const u64 0) (const i64 0))))
 
   (fn submit_close
-    (doc "submit async close of fd; completion result = 0 on success or -1, error errno")
+    (doc "submit async close of fd; routes through io_uring IORING_OP_CLOSE when available (fd ownership transfers on successful submission) or worker close; completion result = 0 on success or -1, error errno")
     (params (loop i64) (pool i64) (fd i64) (token u64) (deadline_ms i64))
     (ret i64) (effects io alloc task)
+    (let route (call submit_route_priv loop pool (const bool false)))
+    (if (eq route (const u32 0))
+      (do (return (const i64 -1)))
+      (do))
+    (if (eq route (const u32 2))
+      (do
+        (let rop (call uring_file_submit_close loop fd token deadline_ms))
+        (if (gt rop (const i64 0))
+          (do
+            (call pool_note_uring_op_priv pool)
+            (return rop))
+          (do
+            (call record_raw_submit_fallback_priv loop pool))))
+      (do))
     (return (call submit_common loop pool (cast wrap u64 (call kind_close))
               (call j_close) token deadline_ms fd (const i64 0)
               (const u64 0) (const u64 0) (const u64 0) (const u64 0)
               (const u64 0) (const i64 0))))
 
-  (fn submit_read_file
-    (doc "submit async read of an entire file (up to 64 MiB); completion result = owned bytes handle (>0, free with bytes.free) or -1, error errno")
+  (fn submit_stat
+    (doc "submit async stat of path; routes through io_uring STATX when available or worker pool fallback; completion result = size (>=0) or -1, error errno; mode/mtime/kind via op_stat_mode/op_stat_mtime/op_stat_kind")
     (params (loop i64) (pool i64) (path string) (token u64) (deadline_ms i64))
     (ret i64) (effects io alloc task)
     (let perr (call path_error path))
+    (let plen (str.len path))
+    (if (ne perr (const i64 0))
+      (do
+        (return (call submit_common loop pool (cast wrap u64 (call kind_stat))
+                  (call j_stat) token deadline_ms (const i64 0) (const i64 0)
+                  plen (const u64 0) (const u64 0) (const u64 0)
+                  (const u64 0) perr)))
+      (do))
+    (let route (call submit_route_priv loop pool (const bool false)))
+    (if (eq route (const u32 0))
+      (do (return (const i64 -1)))
+      (do))
+    (if (eq route (const u32 2))
+      (do
+        (let rop (call uring_file_submit_stat loop path token deadline_ms))
+        (if (gt rop (const i64 0))
+          (do
+            (call pool_note_uring_op_priv pool)
+            (return rop))
+          (do
+            (call record_raw_submit_fallback_priv loop pool))))
+      (do))
+    (let payload (call copy_string path))
+    (if (le payload (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (return (call submit_common loop pool (cast wrap u64 (call kind_stat))
+              (call j_stat) token deadline_ms (const i64 0) payload
+              plen (const u64 0) (const u64 0) (const u64 0)
+              (const u64 0) (const i64 0))))
+
+  (fn submit_read_file
+    (doc "submit async read of an entire file (up to 64 MiB); composed worker-pool helper (records fallback reason 6 when io_uring file route is available); completion result = owned bytes handle (>0, free with bytes.free) or -1, error errno")
+    (params (loop i64) (pool i64) (path string) (token u64) (deadline_ms i64))
+    (ret i64) (effects io alloc task)
+    (let perr (call path_error path))
+    (let plen (str.len path))
     (let payload (const i64 0))
     (if (eq perr (const i64 0))
       (do
+        (let route (call submit_route_priv loop pool (const bool true)))
+        (if (eq route (const u32 0))
+          (do (return (const i64 -1)))
+          (do))
         (set payload (call copy_string path))
         (if (le payload (const i64 0))
           (do (return (const i64 -1)))
@@ -1438,11 +1701,11 @@
       (do))
     (return (call submit_common loop pool (cast wrap u64 (call kind_read_file))
               (call j_read_file) token deadline_ms (const i64 0) payload
-              (str.len path) (const u64 0) (const u64 0) (const u64 0)
+              plen (const u64 0) (const u64 0) (const u64 0)
               (const u64 0) perr)))
 
   (fn submit_write_file
-    (doc "submit async create/truncate write of data to path (up to 64 MiB); completion result = bytes written or -1, error errno")
+    (doc "submit async create/truncate write of data to path (up to 64 MiB); composed worker-pool helper; completion result = bytes written or -1, error errno")
     (params (loop i64) (pool i64) (path string) (data string) (token u64)
             (deadline_ms i64))
     (ret i64) (effects io alloc task)
@@ -1458,6 +1721,10 @@
     (let payload (const i64 0))
     (if (eq imm (const i64 0))
       (do
+        (let route (call submit_route_priv loop pool (const bool true)))
+        (if (eq route (const u32 0))
+          (do (return (const i64 -1)))
+          (do))
         (set payload (call copy_path_data path data))
         (if (le payload (const i64 0))
           (do (return (const i64 -1)))
@@ -1469,7 +1736,7 @@
               imm)))
 
   (fn submit_append_file
-    (doc "submit async append of data to path (creates path; up to 64 MiB); completion result = bytes written or -1, error errno")
+    (doc "submit async append of data to path (creates path; up to 64 MiB); composed worker-pool helper; completion result = bytes written or -1, error errno")
     (params (loop i64) (pool i64) (path string) (data string) (token u64)
             (deadline_ms i64))
     (ret i64) (effects io alloc task)
@@ -1485,6 +1752,10 @@
     (let payload (const i64 0))
     (if (eq imm (const i64 0))
       (do
+        (let route (call submit_route_priv loop pool (const bool true)))
+        (if (eq route (const u32 0))
+          (do (return (const i64 -1)))
+          (do))
         (set payload (call copy_path_data path data))
         (if (le payload (const i64 0))
           (do (return (const i64 -1)))
@@ -1537,6 +1808,15 @@
             (do))
           (if pending
             (do
+              (if (eq jkind (call j_stat))
+                (do
+                  (let auxok (call op_set_aux loop opid
+                                (call get st (add off (const u64 112)))
+                                (call get st (add off (const u64 120)))
+                                (call get st (add off (const u64 128)))
+                                (const u64 0)))
+                  (const unit))
+                (do (const unit)))
               (if (call op_finish loop opid (cast wrap i64 res) (cast wrap i64 err))
                 (do
                   (call put st off (const u64 0))
@@ -1546,10 +1826,7 @@
             (do
               (let rv (cast wrap i64 res))
               (let ev (cast wrap i64 err))
-              (if (and (eq jkind (call j_read_file))
-                       (and (eq ev (const i64 0)) (gt rv (const i64 0))))
-                (do (bytes.free rv))
-                (do))
+              (call discard_job_result_priv jkind rv ev)
               (call put st off (const u64 0))
               (call live_dec_locked st))))
         (do))
@@ -1642,14 +1919,46 @@
         (call put st off (const u64 0))
         (call live_dec_locked st)
         (let u3 (call unlock m))
-        (if (and (eq jkind (call j_read_file))
-                 (and (eq err (const i64 0)) (gt res (const i64 0))))
-          (do (bytes.free res))
-          (do))
+        (call discard_job_result_priv jkind res err)
         (return (const bool true)))
       (do))
     (let u4 (call unlock m))
     (return (const bool true)))
+
+  (fn op_stat_ok_priv
+    (private)
+    (params (loop i64) (op i64)) (ret bool) (effects io alloc)
+    (if (ne (call op_state loop op) (const u32 2))
+      (do (return (const bool false)))
+      (do))
+    (if (ne (call op_kind loop op) (call kind_stat))
+      (do (return (const bool false)))
+      (do))
+    (return (eq (call op_error loop op) (const i64 0))))
+
+  (fn op_stat_mode
+    (doc "permission bits (mode & 07777) for a completed successful submit_stat op, or -1 otherwise")
+    (params (loop i64) (op i64)) (ret i64) (effects io alloc)
+    (if (not (call op_stat_ok_priv loop op))
+      (do (return (const i64 -1)))
+      (do))
+    (return (cast wrap i64 (call op_aux loop op (const u64 0)))))
+
+  (fn op_stat_mtime
+    (doc "modification time in realtime seconds for a completed successful submit_stat op, or -1 otherwise")
+    (params (loop i64) (op i64)) (ret i64) (effects io alloc)
+    (if (not (call op_stat_ok_priv loop op))
+      (do (return (const i64 -1)))
+      (do))
+    (return (cast wrap i64 (call op_aux loop op (const u64 1)))))
+
+  (fn op_stat_kind
+    (doc "file kind for a completed successful submit_stat op: 0 invalid/error, 1 regular, 2 dir, 3 symlink, 4 other")
+    (params (loop i64) (op i64)) (ret u32) (effects io alloc)
+    (if (not (call op_stat_ok_priv loop op))
+      (do (return (const u32 0)))
+      (do))
+    (return (cast wrap u32 (call op_aux loop op (const u64 2)))))
 
   (fn op_data
     (doc "copy the result bytes of a completed submit_read_file op; empty for non-read/error/pending/unknown ops; result handle stays owned by caller until bytes.free")

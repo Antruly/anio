@@ -16,7 +16,21 @@ handling, SINGLE_ISSUER, deferred taskrun and persistent multishot accept/recv
 with provided buffer ring, truthful per-operation fallback and explicit epoll
 fallback, and the bounded user-space adaptive busy-poll window) is exported by
 module `anio`; the multishot/provided-buffer and busy-poll subsets are also
-forwarded by module `anio.uring`.
+forwarded by module `anio.uring`. Regular-file async operations
+(`anio.file`) additionally route `open`/`read`/`write`/`close`/`stat` through
+the raw opt ring (request kinds `25..29`, `IORING_OP_OPENAT`/`READ`/`WRITE`/
+`CLOSE`/`STATX`) when the loop backend is io_uring, with
+`io_uring_file_probe()`/`io_uring_file_capabilities()`/
+`io_uring_file_capability_error(feature)` probing (bits `1`/`2`/`4`/`8`/`16`,
+`uring_file_feature_*`/`uring_file_all()`), `uring_file_check(loop)` preflight,
+explicit epoll/worker-pool fallback accounting through
+`uring_file_fallback_count`/`uring_file_fallback_error`/
+`uring_file_fallback_reason` (reasons `1` non-io_uring backend, `2` capability
+probe failed, `3` raw ring setup failed, `4` `ANIO_IO_URING_FILE_DISABLE`,
+`5` raw submission rejected, `6` composed whole-file helper), and
+`ANIO_IO_URING_DISABLE=1` fallback; `make uring-file-test`
+(`tests/anio_uring_file_smoke.py`) covers interpreter+native parity, epoll and
+io_uring backends, fallback, fd leak and boundary/negative cases.
 POSIX signal-to-loop integration lives in module `anio.signal`
 (`src/anio_signal.anl`, see the section below); it uses the thin AnLangCode
 `std.process.signal_watch`/`signal_unwatch` self-pipe primitive.

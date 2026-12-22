@@ -64,7 +64,15 @@
           (uring_busy_poll_requested anio_uring_busy_poll_requested)
           (uring_busy_poll_spins anio_uring_busy_poll_spins)
           (uring_busy_poll_hits anio_uring_busy_poll_hits)
-          (uring_busy_poll_misses anio_uring_busy_poll_misses)))
+          (uring_busy_poll_misses anio_uring_busy_poll_misses)
+          (io_uring_file_probe anio_io_uring_file_probe)
+          (io_uring_file_capabilities anio_io_uring_file_capabilities)
+          (io_uring_file_capability_error anio_io_uring_file_capability_error)
+          (uring_file_check anio_uring_file_check)
+          (uring_file_ops anio_uring_file_ops)
+          (uring_file_fallback_count anio_uring_file_fallback_count)
+          (uring_file_fallback_error anio_uring_file_fallback_error)
+          (uring_file_fallback_reason anio_uring_file_fallback_reason)))
 
   ; Public io_uring provider facade. Loop/timer/fd/op compatibility lives in
   ; module anio (backend id 3); this module exposes provider probing/selection,
@@ -421,4 +429,44 @@
   (fn busy_poll_misses
     (doc "busy-poll windows that expired without a completion")
     (params (loop i64)) (ret u64) (effects io alloc)
-    (return (call anio_uring_busy_poll_misses loop))))
+    (return (call anio_uring_busy_poll_misses loop)))
+
+  (fn io_uring_file_probe
+    (doc "probe raw io_uring regular-file operation support (open/read/write/close/stat); 0 available or positive errno")
+    (params) (ret i64) (effects io alloc)
+    (return (call anio_io_uring_file_probe)))
+
+  (fn io_uring_file_capabilities
+    (doc "io_uring regular-file capability bitmask (1 open, 2 read, 4 write, 8 close, 16 stat) or 0")
+    (params) (ret u64) (effects io alloc)
+    (return (call anio_io_uring_file_capabilities)))
+
+  (fn io_uring_file_capability_error
+    (doc "probe one io_uring file capability bit (1/2/4/8/16); 0 supported or positive errno")
+    (params (feature u32)) (ret i64) (effects io alloc)
+    (return (call anio_io_uring_file_capability_error feature)))
+
+  (fn uring_file_check
+    (doc "check the io_uring file SQE route on loop (0 usable, else positive errno with fallback recorded)")
+    (params (loop i64)) (ret i64) (effects io alloc)
+    (return (call anio_uring_file_check loop)))
+
+  (fn uring_file_ops
+    (doc "regular-file operations submitted through the io_uring SQE route")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_uring_file_ops loop)))
+
+  (fn uring_file_fallback_count
+    (doc "regular-file operation submissions routed to the worker-pool fallback")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_uring_file_fallback_count loop)))
+
+  (fn uring_file_fallback_error
+    (doc "positive errno recorded for the last regular-file fallback; 0 if none")
+    (params (loop i64)) (ret i64) (effects io alloc)
+    (return (call anio_uring_file_fallback_error loop)))
+
+  (fn uring_file_fallback_reason
+    (doc "recorded regular-file fallback reason code")
+    (params (loop i64)) (ret u32) (effects io alloc)
+    (return (call anio_uring_file_fallback_reason loop))))

@@ -120,6 +120,14 @@ keeps the functional/security gates green.
 - Batch submission and completion harvesting; coalesce `io_uring_enter` calls.
 - `IOSQE_IO_LINK` chains for write→shutdown→close; `IOSQE_CQE_SKIP_SUCCESS`.
 - File operations directly through io_uring (no thread pool in the common path).
+  Implemented in the pure-AnLang regular-file slice: `anio.file` `open`/`read`/
+  `write`/`close`/`stat` submit raw opt-ring SQEs (kinds `25..29`) on io_uring
+  loops with capability probing (`io_uring_file_probe`/
+  `io_uring_file_capabilities`/`io_uring_file_capability_error`), explicit
+  epoll/worker-pool fallback counters (`uring_file_fallback_count`/`error`/
+  `reason`, `ANIO_IO_URING_FILE_DISABLE`), covered by `make uring-file-test`.
+  Registered-file fixed-file reuse for these ops and full Phase 2 benchmark
+  parity remain future work.
 - Adaptive polling (busy-poll window when latency-sensitive and permitted).
   Implemented as a pure-AnLang bounded user-space busy-poll window in the
   io_uring loop (`uring_set_busy_poll` / `uring_busy_poll_max_us`,

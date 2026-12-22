@@ -1087,3 +1087,24 @@ support is covered by `tests/anio_uring_sqpoll_smoke.py`
 host-dependent and always reported through the capability probe; the
 benchmark result in [BENCHMARKS.md](BENCHMARKS.md) reports the measured
 compute/loop comparison and does not claim the +30–50% Phase 2 target.
+
+Regular-file async operations (`anio.file`) additionally use raw opt-ring
+request kinds `25..29` (`IORING_OP_OPENAT`/`READ`/`WRITE`/`CLOSE`/`STATX`)
+when the loop backend is io_uring. `io_uring_file_probe()` returns `0` or the
+positive probe errno (`ENOSYS` when io_uring is disabled, `EOPNOTSUPP` when a
+file opcode is missing or `ANIO_IO_URING_FILE_DISABLE` is set);
+`io_uring_file_capabilities()` returns the supported bit mask (`1` open, `2`
+read, `4` write, `8` close, `16` stat; `uring_file_feature_*`/`uring_file_all()`
+constants) or `0`; `io_uring_file_capability_error(feature)` validates the bit
+(`EINVAL` for invalid/zero or multi-bit values) and returns the probe errno.
+`uring_file_check(loop)` preflights the SQE route, returning `0` when usable or
+a positive errno (`ENOSYS` on non-io_uring backends, `EOPNOTSUPP` when
+disabled) and recording fallback accounting. Every fallback increments
+`uring_file_fallback_count(loop)`, stores `uring_file_fallback_error(loop)` and
+`uring_file_fallback_reason(loop)` (`1` non-io_uring backend, `2` capability
+probe failed, `3` raw ring setup failed, `4` `ANIO_IO_URING_FILE_DISABLE`,
+`5` raw submission rejected, `6` composed whole-file helper uses the worker
+pool); `uring_file_ops(loop)` reports the file ops routed through the raw ring.
+The `uring-file-test` smoke covers epoll, io_uring, `ANIO_IO_URING_DISABLE=1`
+and `ANIO_IO_URING_FILE_DISABLE` fallback paths on interpreter and native with
+fd-leak checks (raw `URING_FILE_CAP`/`URING_FILE_PASS` markers).

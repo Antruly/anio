@@ -29,7 +29,7 @@
                               shutdown
                               (errno os_errno)))
   (import "std/errno.anl" (only eagain ewouldblock eintr enosys einval ebadf enomem
-                                eopnotsupp eoverflow ebusy))
+                                eopnotsupp eoverflow ebusy eio))
   (import "std/time.anl" (only monotonic_ns))
   (import "std/mem.anl" (only arena_new arena_alloc arena_free (valid mem_valid)))
   (import "std/env.anl" (only (get env_get)))
@@ -44,6 +44,7 @@
                                       (host_unmap core_host_unmap)
                                       (host_from_bytes core_host_from_bytes)
                                       (host_to_bytes_append core_host_to_bytes_append)
+                                      (host_to_bytes_at core_host_to_bytes_at)
                                       (host_ld_u8 core_host_ld_u8)
                                       (host_ld_u16 core_host_ld_u16)
                                       (host_ld_u32 core_host_ld_u32)
@@ -1091,14 +1092,24 @@
         (call uring_req_set loop slot (const u64 136) (const u64 0))
         (call uring_req_set loop slot (const u64 184) (const u64 0)))
       (do (const unit)))
+    (if (ne (band rf (const u64 128)) (const u64 0))
+      (do
+        (let sb2 (call uring_req_get loop slot (const u64 144)))
+        (let sl2 (call uring_req_get loop slot (const u64 152)))
+        (if (and (ne sb2 (const u64 0)) (ne sl2 (const u64 0)))
+          (do (let uu2 (call core_host_unmap sb2 sl2)))
+          (do (const unit)))
+        (call uring_req_set loop slot (const u64 144) (const u64 0))
+        (call uring_req_set loop slot (const u64 152) (const u64 0)))
+      (do (const unit)))
     (if (ne (band rf (const u64 16)) (const u64 0))
       (do
         (let bi (call uring_req_get loop slot (const u64 152)))
         (call uring_opt_reg_buf_release loop bi))
       (do (const unit)))
-    (if (ne (band rf (const u64 24)) (const u64 0))
+    (if (ne (band rf (const u64 152)) (const u64 0))
       (do
-        (let nr (band rf (bxor (const u64 18446744073709551615) (const u64 24))))
+        (let nr (band rf (bxor (const u64 18446744073709551615) (const u64 152))))
         (call uring_req_set loop slot (const u64 160) nr))
       (do (const unit)))
     (if (ne (call uring_req_get loop slot (const u64 128)) (const u64 0))
@@ -1151,6 +1162,11 @@
       (do (const unit)))
     (if (eq st (const u64 3))
       (do
+        (let knd3 (call uring_req_get loop rs (const u64 8)))
+        (let res3 (cast wrap i64 (call uring_req_get loop rs (const u64 104))))
+        (if (and (eq knd3 (const u64 25)) (ge res3 (const i64 0)))
+          (do (let cl3 (call fd_close res3)))
+          (do (const unit)))
         (call uring_req_free_owned loop rs)
         (call uring_req_clear loop rs)
         (let dc2 (call uring_ctl_get loop (const u64 24)))
@@ -1641,7 +1657,10 @@
       (do (const unit)))
     (let fb (call loop_new_epoll_or_iocp))
     (if (gt fb (const i64 0))
-      (do (return (call set_loop_provider fb requested e)))
+      (do
+        (let why (select (eq e (call enosys)) (const u64 1) (const u64 2)))
+        (call store_field fb (const u64 312) why)
+        (return (call set_loop_provider fb requested e)))
       (do (const unit)))
     (return (const i64 0)))
 
@@ -3826,6 +3845,13 @@
           (if (or (eq opu (const u64 0))
                   (ne (call op_state loop (cast wrap i64 opu)) (const u32 1)))
             (do
+              (if (eq kind (const u64 25))
+                (do
+                  (let rsf (cast wrap i64 (call uring_req_get loop best (const u64 104))))
+                  (if (ge rsf (const i64 0))
+                    (do (let cls (call fd_close rsf)))
+                    (do (const unit))))
+                (do (const unit)))
               (call uring_req_free_owned loop best)
               (call uring_req_clear loop best)
               (let dc0 (call uring_ctl_get loop (const u64 24)))
@@ -3836,12 +3862,15 @@
               (if (call op_finish loop (cast wrap i64 opu)
                         (cast wrap i64 result) (cast wrap i64 err))
                 (do
-                  (let ev (call uring_events_for_kind kind result err))
-                  (if (lt total (const u64 128))
+                  (if (and (ge kind (const u64 25)) (le kind (const u64 29)))
+                    (do (const unit))
                     (do
-                      (call ready_set_full loop total token ev result err opu doff dlen)
-                      (set total (add total (const u64 1))))
-                    (do (const unit)))
+                      (let ev (call uring_events_for_kind kind result err))
+                      (if (lt total (const u64 128))
+                        (do
+                          (call ready_set_full loop total token ev result err opu doff dlen)
+                          (set total (add total (const u64 1))))
+                        (do (const unit)))))
                   (call uring_req_free_owned loop best)
                   (call uring_req_clear loop best)
                   (let dc1 (call uring_ctl_get loop (const u64 24)))
@@ -6638,13 +6667,19 @@
                          (cast wrap i64 result) (cast wrap i64 err)))
     (if finished
       (do
-        (let ev (call uring_events_for_kind kind result err))
-        (let total2 (call uring_raw_ready loop total token ev result err opu doff dlen))
-        (if (ne rs (const u64 18446744073709551615))
-          (do (call uring_req_clear loop rs))
-          (do))
-        (call uring_ctl_set loop (const u64 112) (const u64 1))
-        (return total2))
+        (if (and (ge kind (const u64 25)) (le kind (const u64 29)))
+          (do
+            (call uring_req_clear loop rs)
+            (call uring_ctl_set loop (const u64 112) (const u64 1))
+            (return total))
+          (do
+            (let ev (call uring_events_for_kind kind result err))
+            (let total2 (call uring_raw_ready loop total token ev result err opu doff dlen))
+            (if (ne rs (const u64 18446744073709551615))
+              (do (call uring_req_clear loop rs))
+              (do))
+            (call uring_ctl_set loop (const u64 112) (const u64 1))
+            (return total2))))
       (do
         (let dseq0 (call uring_ctl_get loop (const u64 104)))
         (let dseq1 (add dseq0 (const u64 1)))
@@ -6922,6 +6957,9 @@
             (res i64) (total u64)) (ret u64) (effects io alloc)
     (if (eq st (const u64 4))
       (do
+        (if (and (eq kind (const u64 25)) (ge res (const i64 0)))
+          (do (let clfd (call fd_close res)))
+          (do (const unit)))
         (let dc (call uring_ctl_get loop (const u64 72)))
         (call uring_ctl_set loop (const u64 72) (add dc (const u64 1)))
         (call uring_req_free_owned loop rs)
@@ -6933,6 +6971,11 @@
         (let dc2 (call uring_ctl_get loop (const u64 72)))
         (call uring_ctl_set loop (const u64 72) (add dc2 (const u64 1)))
         (return total))
+      (do))
+    (if (and (ge kind (const u64 25)) (le kind (const u64 29)))
+      (do
+        (let totf (call uring_handle_file_cqe loop rs kind opu token res total))
+        (return totf))
       (do))
     (let result (const u64 0))
     (let err (const u64 0))
@@ -7442,6 +7485,894 @@
     (call uring_ctl_set loop (const u64 720) (const u64 0))
     (let se6 (call os_set_errno rrc))
     (return (const bool false)))
+
+  ; --- Phase 2 regular-file SQE slice (open/read/write/close/stat) ---
+  ; Raw request kinds 25 open, 26 read, 27 write, 28 close, 29 stat. File
+  ; operations use the existing raw opt ring, host staging mappings from the
+  ; loop's /dev/zero host fd and completion-slot cleanup; they complete as
+  ; plain anio.file ops (no ready entry, matching the worker-pool path).
+  ; Loop state fields 368 raw file ops, 376 file fallback count, 384 last
+  ; fallback errno, 392 last fallback reason, 400 probe-cached flag and 408
+  ; cached probe result (0 or positive errno).
+
+  (fn uring_file_kind_raw
+    (private)
+    (params (kind u64)) (ret bool) (effects)
+    (return (and (ge kind (const u64 25)) (le kind (const u64 29)))))
+
+  (fn uring_file_env_disabled
+    (private)
+    (params) (ret bool) (effects io alloc)
+    (let v (call env_get "ANIO_IO_URING_FILE_DISABLE"))
+    (return (and (ne (str.len v) (const u64 0))
+                 (not (str.eq v "0")))))
+
+  (fn uring_file_probe_impl
+    (private)
+    (params) (ret i64) (effects io alloc)
+    (if (call uring_file_env_disabled)
+      (do (return (call eopnotsupp)))
+      (do))
+    (let base (call uring_core_probe))
+    (if (ne base (const i64 0))
+      (do (return base))
+      (do))
+    (let st (call alloc_zeroed (const u64 256)))
+    (if (le st (const i64 0))
+      (do (return (call enomem)))
+      (do))
+    (let rc (call core_raw_ring_init st (const u32 16) (const u32 4096)
+                                 (const u32 0) (const u32 0)))
+    (if (ne rc (const i64 0))
+      (do
+        (let rc2 (call core_raw_ring_init st (const u32 16) (const u32 0)
+                       (const u32 0) (const u32 0)))
+        (set rc rc2))
+      (do))
+    (if (ne rc (const i64 0))
+      (do
+        (bytes.free st)
+        (return rc))
+      (do))
+    (let hb (call core_host_map (const u64 16384)))
+    (if (eq hb (const u64 0))
+      (do
+        (let e0 (call uring_errno_pos))
+        (let d0 (call core_raw_ring_destroy st))
+        (bytes.free st)
+        (return e0))
+      (do))
+    (let ret (const i64 0))
+    (let pr (call core_raw_ring_register st (const u32 8) hb (const u32 64)))
+    (if (lt pr (const i64 0))
+      (do (set ret (call uring_errno_pos)))
+      (do
+        (let opslen (call core_host_ld_u8 hb (const u64 1)))
+        (let f_open (const bool false))
+        (let f_close (const bool false))
+        (let f_stat (const bool false))
+        (let f_read (const bool false))
+        (let f_write (const bool false))
+        (let i (const u64 0))
+        (while (lt i opslen) (do
+          (let off (add (const u64 16) (mul i (const u64 8))))
+          (let op (call core_host_ld_u8 hb off))
+          (let flg (call core_host_ld_u16 hb (add off (const u64 2))))
+          (if (ne (band flg (const u64 1)) (const u64 0))
+            (do
+              (if (eq op (const u64 18)) (do (set f_open (const bool true))) (do))
+              (if (eq op (const u64 19)) (do (set f_close (const bool true))) (do))
+              (if (eq op (const u64 21)) (do (set f_stat (const bool true))) (do))
+              (if (eq op (const u64 22)) (do (set f_read (const bool true))) (do))
+              (if (eq op (const u64 23)) (do (set f_write (const bool true))) (do)))
+            (do))
+          (set i (add i (const u64 1)))))
+        (if (not (and f_open (and f_close (and f_stat (and f_read f_write)))))
+          (do (set ret (call eopnotsupp)))
+          (do))))
+    (let dd (call core_raw_ring_destroy st))
+    (let uu (call core_host_unmap hb (const u64 16384)))
+    (bytes.free st)
+    (return ret))
+
+  (fn uring_file_feature_open
+    (doc "io_uring file capability bit 1: open (IORING_OP_OPENAT)")
+    (params) (ret u32) (effects)
+    (return (const u32 1)))
+
+  (fn uring_file_feature_read
+    (doc "io_uring file capability bit 2: read (IORING_OP_READ)")
+    (params) (ret u32) (effects)
+    (return (const u32 2)))
+
+  (fn uring_file_feature_write
+    (doc "io_uring file capability bit 4: write (IORING_OP_WRITE)")
+    (params) (ret u32) (effects)
+    (return (const u32 4)))
+
+  (fn uring_file_feature_close
+    (doc "io_uring file capability bit 8: close (IORING_OP_CLOSE)")
+    (params) (ret u32) (effects)
+    (return (const u32 8)))
+
+  (fn uring_file_feature_stat
+    (doc "io_uring file capability bit 16: stat (IORING_OP_STATX)")
+    (params) (ret u32) (effects)
+    (return (const u32 16)))
+
+  (fn uring_file_all
+    (doc "all io_uring file capability bits (31)")
+    (params) (ret u32) (effects)
+    (return (const u32 31)))
+
+  (fn io_uring_file_probe
+    (doc "probe raw io_uring regular-file operation support (OPENAT/CLOSE/STATX/READ/WRITE opcodes via raw ring and IORING_REGISTER_PROBE); 0 available or positive errno (ENOSYS when io_uring is disabled, EOPNOTSUPP when a file opcode is missing or ANIO_IO_URING_FILE_DISABLE is set)")
+    (params) (ret i64) (effects io alloc)
+    (return (call uring_file_probe_impl)))
+
+  (fn io_uring_file_capabilities
+    (doc "probe raw io_uring regular-file capabilities; returns supported feature bits (1 open, 2 read, 4 write, 8 close, 16 stat) or 0 when unavailable")
+    (params) (ret u64) (effects io alloc)
+    (if (eq (call uring_file_probe_impl) (const i64 0))
+      (do (return (const u64 31)))
+      (do))
+    (return (const u64 0)))
+
+  (fn io_uring_file_capability_error
+    (doc "probe one io_uring file capability bit (1/2/4/8/16); 0 supported, EINVAL invalid feature or positive probe errno")
+    (params (feature u32)) (ret i64) (effects io alloc)
+    (let fu (cast wrap u64 feature))
+    (if (or (eq fu (const u64 0))
+            (or (ne (band fu (const u64 31)) fu)
+                (ne (band fu (sub fu (const u64 1))) (const u64 0))))
+      (do (return (call einval)))
+      (do))
+    (return (call uring_file_probe_impl)))
+
+  (fn uring_file_record_fallback_impl
+    (private)
+    (params (loop i64) (reason u64) (err u64)) (ret unit) (effects io alloc)
+    (let cur (call load_field loop (const u64 376)))
+    (call store_field loop (const u64 376) (add cur (const u64 1)))
+    (let ev (select (gt err (const u64 0)) err (cast wrap u64 (call einval))))
+    (call store_field loop (const u64 384) ev)
+    (call store_field loop (const u64 392) reason)
+    (return (const unit)))
+
+  (fn uring_file_failure_reason
+    (private)
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const u64 0)))
+      (do))
+    (if (ne (call load_field loop (const u64 184)) (const u64 3))
+      (do (return (const u64 1)))
+      (do))
+    (if (call uring_file_env_disabled)
+      (do (return (const u64 4)))
+      (do))
+    (if (and (ne (call load_field loop (const u64 400)) (const u64 0))
+             (ne (call load_field loop (const u64 408)) (const u64 0)))
+      (do (return (const u64 2)))
+      (do))
+    (return (const u64 3)))
+
+  (fn uring_file_preflight_impl
+    (private)
+    (params (loop i64)) (ret i64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (call ebadf)))
+      (do))
+    (if (ne (call load_field loop (const u64 184)) (const u64 3))
+      (do (return (call enosys)))
+      (do))
+    (if (call uring_file_env_disabled)
+      (do (return (call eopnotsupp)))
+      (do))
+    (if (eq (call load_field loop (const u64 400)) (const u64 0))
+      (do
+        (let pe (call uring_file_probe_impl))
+        (call store_field loop (const u64 400) (const u64 1))
+        (call store_field loop (const u64 408) (cast wrap u64 pe)))
+      (do (const unit)))
+    (let pe2 (cast wrap i64 (call load_field loop (const u64 408))))
+    (if (ne pe2 (const i64 0))
+      (do (return (select (gt pe2 (const i64 0)) pe2 (call einval))))
+      (do))
+    (let st (call uring_raw_ensure loop))
+    (if (le st (const i64 0))
+      (do (return (call uring_errno_pos)))
+      (do))
+    (return (const i64 0)))
+
+  (fn uring_file_check
+    (doc "check the io_uring file SQE route for loop: returns 0 when usable, else positive errno (ENOSYS on non-io_uring backends, EOPNOTSUPP when disabled by ANIO_IO_URING_FILE_DISABLE, probe/ring setup errno) and records loop file fallback count/error/reason")
+    (params (loop i64)) (ret i64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (call ebadf)))
+      (do))
+    (let e (call uring_file_preflight_impl loop))
+    (if (ne e (const i64 0))
+      (do
+        (let reason (call uring_file_failure_reason loop))
+        (call uring_file_record_fallback_impl loop reason
+              (cast wrap u64 (select (gt e (const i64 0)) e (call einval)))))
+      (do (const unit)))
+    (return e))
+
+  (fn uring_file_record_fallback
+    (doc "record a file worker-pool fallback on loop with reason (1 non-io_uring backend, 2 capability probe failed, 3 raw ring setup failed, 4 ANIO_IO_URING_FILE_DISABLE, 5 raw submission rejected, 6 composed whole-file helper uses worker pool) and positive errno; true for valid loops")
+    (params (loop i64) (reason u32) (err i64)) (ret bool) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const bool false)))
+      (do))
+    (call uring_file_record_fallback_impl loop (cast wrap u64 reason)
+          (cast wrap u64 (select (gt err (const i64 0)) err (call einval))))
+    (return (const bool true)))
+
+  (fn uring_file_ops
+    (doc "number of regular-file operations submitted through the io_uring raw SQE route; 0 for invalid/freed loops")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const u64 0)))
+      (do))
+    (return (call load_field loop (const u64 368))))
+
+  (fn uring_file_fallback_count
+    (doc "number of regular-file operation submissions routed to the worker-pool fallback with a recorded reason; 0 for invalid/freed loops")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const u64 0)))
+      (do))
+    (return (call load_field loop (const u64 376))))
+
+  (fn uring_file_fallback_error
+    (doc "positive errno recorded for the last regular-file worker-pool fallback; 0 when none or invalid/freed loop")
+    (params (loop i64)) (ret i64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const i64 0)))
+      (do))
+    (return (cast wrap i64 (call load_field loop (const u64 384)))))
+
+  (fn uring_file_fallback_reason
+    (doc "recorded regular-file fallback reason (0 none, 1 non-io_uring backend, 2 capability probe failed, 3 raw opt ring setup failed, 4 ANIO_IO_URING_FILE_DISABLE, 5 raw submission rejected, 6 composed whole-file worker helper); 0 invalid/freed loop")
+    (params (loop i64)) (ret u32) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const u32 0)))
+      (do))
+    (return (cast wrap u32 (call load_field loop (const u64 392)))))
+
+  (fn uring_file_begin_op
+    (private)
+    (params (loop i64) (rawkind u64) (opkind u64) (token u64) (deadline_ms i64))
+    (ret i64) (effects io alloc)
+    (let opid (call op_begin loop (cast wrap u32 opkind) token deadline_ms))
+    (if (le opid (const i64 0))
+      (do
+        (let se0 (call os_set_errno (call eagain)))
+        (return (const i64 -1)))
+      (do))
+    (let slot (call uring_req_alloc loop))
+    (if (eq slot (const u64 18446744073709551615))
+      (do
+        (let c (call op_cancel loop opid))
+        (let se1 (call os_set_errno (call eagain)))
+        (return (const i64 -1)))
+      (do))
+    (call uring_req_set loop slot (const u64 0) (const u64 1))
+    (call uring_req_set loop slot (const u64 8) rawkind)
+    (call uring_req_set loop slot (const u64 16) (cast wrap u64 opid))
+    (call uring_req_set loop slot (const u64 24) token)
+    (let ac1 (call uring_ctl_get loop (const u64 32)))
+    (call uring_ctl_set loop (const u64 32) (add ac1 (const u64 1)))
+    (let s0 (call uring_ctl_get loop (const u64 96)))
+    (call uring_ctl_set loop (const u64 96) (add s0 (const u64 1)))
+    (return opid))
+
+  (fn uring_file_map_stage
+    (private)
+    (params (loop i64) (len u64)) (ret u64) (effects io alloc)
+    (let hfd (cast wrap i64 (call uring_ctl_get loop (const u64 784))))
+    (if (lt hfd (const i64 0))
+      (do
+        (let se (call os_set_errno (call ebadf)))
+        (return (const u64 0)))
+      (do))
+    (let st (call core_host_map_fd hfd len))
+    (if (eq st (const u64 0))
+      (do
+        (let e (call os_errno))
+        (if (le e (const i64 0))
+          (do (let se2 (call os_set_errno (call enomem))))
+          (do (const unit))))
+      (do))
+    (return st))
+
+  (fn uring_file_stage_path
+    (private)
+    (params (loop i64) (path string)) (ret u64) (effects io alloc)
+    (let plen (str.len path))
+    (let n (add plen (const u64 1)))
+    (let stage (call uring_file_map_stage loop n))
+    (if (eq stage (const u64 0))
+      (do (return (const u64 0)))
+      (do))
+    (let tmp (bytes.new n))
+    (if (le tmp (const i64 0))
+      (do
+        (let us0 (call core_host_unmap stage n))
+        (let se0 (call os_set_errno (call enomem)))
+        (return (const u64 0)))
+      (do))
+    (if (not (bytes.set_len tmp n))
+      (do
+        (bytes.free tmp)
+        (let us1 (call core_host_unmap stage n))
+        (let se1 (call os_set_errno (call enomem)))
+        (return (const u64 0)))
+      (do))
+    (if (not (bytes.copy_from_str tmp (const u64 0) path (const u64 0) plen))
+      (do
+        (bytes.free tmp)
+        (let us2 (call core_host_unmap stage n))
+        (let se2 (call os_set_errno (call einval)))
+        (return (const u64 0)))
+      (do))
+    (let nulok (bytes.set_u8 tmp plen (const u32 0)))
+    (let cp (call core_host_from_bytes tmp (const u64 0) stage n))
+    (bytes.free tmp)
+    (if (not cp)
+      (do
+        (let us3 (call core_host_unmap stage n))
+        (let se3 (call os_set_errno (call einval)))
+        (return (const u64 0)))
+      (do))
+    (return stage))
+
+  (fn uring_file_stage_bytes_at
+    (private)
+    (params (loop i64) (buf i64) (src_off u64) (len u64)) (ret u64) (effects io alloc)
+    (let stage (call uring_file_map_stage loop len))
+    (if (eq stage (const u64 0))
+      (do (return (const u64 0)))
+      (do))
+    (let cp (call core_host_from_bytes buf src_off stage len))
+    (if (not cp)
+      (do
+        (let us (call core_host_unmap stage len))
+        (let se (call os_set_errno (call einval)))
+        (return (const u64 0)))
+      (do))
+    (return stage))
+
+  (fn uring_file_immediate
+    (private)
+    (params (loop i64) (opkind u64) (token u64) (deadline_ms i64)
+            (result i64) (err i64)) (ret i64) (effects io alloc)
+    (let opid (call op_begin loop (cast wrap u32 opkind) token deadline_ms))
+    (if (le opid (const i64 0))
+      (do
+        (let se (call os_set_errno (call eagain)))
+        (return (const i64 -1)))
+      (do))
+    (if (call op_finish loop opid result err)
+      (do (return opid))
+      (do))
+    (let c (call op_cancel loop opid))
+    (return (const i64 -1)))
+
+  (fn uring_file_submit_open
+    (doc "submit a raw io_uring file open (IORING_OP_OPENAT, AT_FDCWD) as an io_uring.file open op; mode 0 r, 1 w/truncate, 2 append; returns op id or -1 with errno")
+    (params (loop i64) (path string) (mode u64) (token u64) (deadline_ms i64))
+    (ret i64) (effects io alloc)
+    (let pf (call uring_file_preflight_impl loop))
+    (if (ne pf (const i64 0))
+      (do
+        (let se0 (call os_set_errno pf))
+        (return (const i64 -1)))
+      (do))
+    (let plen (str.len path))
+    (if (or (eq plen (const u64 0))
+            (or (gt plen (const u64 4096)) (gt mode (const u64 2))))
+      (do
+        (let se1 (call os_set_errno (call einval)))
+        (return (const i64 -1)))
+      (do))
+    (let n (add plen (const u64 1)))
+    (let stage (call uring_file_stage_path loop path))
+    (if (eq stage (const u64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (let opid (call uring_file_begin_op loop (const u64 25)
+                  (const u64 8193) token deadline_ms))
+    (if (le opid (const i64 0))
+      (do
+        (let us0 (call core_host_unmap stage n))
+        (return (const i64 -1)))
+      (do))
+    (let slot (call uring_req_find_op loop (cast wrap u64 opid)))
+    (if (eq slot (const u64 18446744073709551615))
+      (do
+        (let us1 (call core_host_unmap stage n))
+        (let c0 (call op_cancel loop opid))
+        (let se2 (call os_set_errno (call eagain)))
+        (return (const i64 -1)))
+      (do))
+    (let oflags (const u64 524288))
+    (if (eq mode (const u64 1))
+      (do (set oflags (const u64 524865)))
+      (do))
+    (if (eq mode (const u64 2))
+      (do (set oflags (const u64 525377)))
+      (do))
+    (call uring_req_set loop slot (const u64 40) (cast wrap u64 (const i64 -100)))
+    (call uring_req_set loop slot (const u64 136) stage)
+    (call uring_req_set loop slot (const u64 184) n)
+    (call uring_req_set loop slot (const u64 160) (const u64 8))
+    (let ud (call uring_opt_next_ud loop))
+    (let ok (call uring_raw_prep_retry loop (const u32 18) (const u32 0)
+                  (const u32 0) (const i64 -100) (const u64 0) stage
+                  (const u32 420) (cast wrap u32 oflags) ud
+                  (const u32 0) (const u32 0)))
+    (if (not ok)
+      (do
+        (let e0 (call uring_errno_pos))
+        (let ab (call uring_abort loop opid slot (cast wrap u64 e0)))
+        (let se3 (call os_set_errno e0))
+        (return (const i64 -1)))
+      (do))
+    (call uring_req_set loop slot (const u64 32) ud)
+    (call store_field loop (const u64 368)
+          (add (call load_field loop (const u64 368)) (const u64 1)))
+    (return opid))
+
+  (fn uring_file_submit_read
+    (doc "submit a raw io_uring file read (chunked IORING_OP_READ into caller bytes buffer at buf_off, preserving logical length) as an io_uring.file read op; returns op id or -1 with errno")
+    (params (loop i64) (fd i64) (buf i64) (buf_off u64) (max_len u64)
+            (token u64) (deadline_ms i64)) (ret i64) (effects io alloc)
+    (let pf (call uring_file_preflight_impl loop))
+    (if (ne pf (const i64 0))
+      (do
+        (let se0 (call os_set_errno pf))
+        (return (const i64 -1)))
+      (do))
+    (if (or (le buf (const i64 0))
+            (or (not (bytes.is_live buf))
+                (or (gt buf_off (bytes.len buf))
+                    (gt max_len (sub (bytes.len buf) buf_off)))))
+      (do
+        (let se1 (call os_set_errno (call einval)))
+        (return (const i64 -1)))
+      (do))
+    (if (lt fd (const i64 0))
+      (do
+        (return (call uring_file_immediate loop (const u64 8194) token
+                      deadline_ms (const i64 -1) (call ebadf))))
+      (do))
+    (if (eq max_len (const u64 0))
+      (do
+        (return (call uring_file_immediate loop (const u64 8194) token
+                      deadline_ms (const i64 0) (const i64 0))))
+      (do))
+    (let chunk0 (select (gt max_len (const u64 1048576))
+                        (const u64 1048576) max_len))
+    (let stage (call uring_file_map_stage loop chunk0))
+    (if (eq stage (const u64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (let opid (call uring_file_begin_op loop (const u64 26)
+                  (const u64 8194) token deadline_ms))
+    (if (le opid (const i64 0))
+      (do
+        (let us0 (call core_host_unmap stage chunk0))
+        (return (const i64 -1)))
+      (do))
+    (let slot (call uring_req_find_op loop (cast wrap u64 opid)))
+    (if (eq slot (const u64 18446744073709551615))
+      (do
+        (let us1 (call core_host_unmap stage chunk0))
+        (let c0 (call op_cancel loop opid))
+        (let se2 (call os_set_errno (call eagain)))
+        (return (const i64 -1)))
+      (do))
+    (call uring_req_set loop slot (const u64 40) (cast wrap u64 fd))
+    (call uring_req_set loop slot (const u64 64) max_len)
+    (call uring_req_set loop slot (const u64 72) (const u64 0))
+    (call uring_req_set loop slot (const u64 80) chunk0)
+    (call uring_req_set loop slot (const u64 136) stage)
+    (call uring_req_set loop slot (const u64 144) buf_off)
+    (call uring_req_set loop slot (const u64 176) (cast wrap u64 buf))
+    (call uring_req_set loop slot (const u64 184) chunk0)
+    (call uring_req_set loop slot (const u64 160) (const u64 8))
+    (let ud (call uring_opt_next_ud loop))
+    (let ok (call uring_raw_prep_retry loop (const u32 22) (const u32 0)
+                  (const u32 0) fd (const u64 18446744073709551615) stage
+                  (cast wrap u32 chunk0) (const u32 0) ud
+                  (const u32 0) (const u32 0)))
+    (if (not ok)
+      (do
+        (let e0 (call uring_errno_pos))
+        (let ab (call uring_abort loop opid slot (cast wrap u64 e0)))
+        (let se3 (call os_set_errno e0))
+        (return (const i64 -1)))
+      (do))
+    (call uring_req_set loop slot (const u64 32) ud)
+    (call store_field loop (const u64 368)
+          (add (call load_field loop (const u64 368)) (const u64 1)))
+    (return opid))
+
+  (fn uring_file_submit_write
+    (doc "submit a raw io_uring file write (chunked IORING_OP_WRITE from copied data, current file offset) as an io_uring.file write op; returns op id or -1 with errno")
+    (params (loop i64) (fd i64) (data string) (token u64) (deadline_ms i64))
+    (ret i64) (effects io alloc)
+    (let pf (call uring_file_preflight_impl loop))
+    (if (ne pf (const i64 0))
+      (do
+        (let se0 (call os_set_errno pf))
+        (return (const i64 -1)))
+      (do))
+    (let dlen (str.len data))
+    (if (lt fd (const i64 0))
+      (do
+        (return (call uring_file_immediate loop (const u64 8195) token
+                      deadline_ms (const i64 -1) (call ebadf))))
+      (do))
+    (if (eq dlen (const u64 0))
+      (do
+        (return (call uring_file_immediate loop (const u64 8195) token
+                      deadline_ms (const i64 0) (const i64 0))))
+      (do))
+    (let h (bytes.new dlen))
+    (if (le h (const i64 0))
+      (do
+        (let se1 (call os_set_errno (call enomem)))
+        (return (const i64 -1)))
+      (do))
+    (if (not (bytes.append_str h data))
+      (do
+        (bytes.free h)
+        (let se2 (call os_set_errno (call enomem)))
+        (return (const i64 -1)))
+      (do))
+    (let chunk0 (select (gt dlen (const u64 1048576))
+                        (const u64 1048576) dlen))
+    (let stage0 (call uring_file_map_stage loop chunk0))
+    (if (eq stage0 (const u64 0))
+      (do
+        (bytes.free h)
+        (return (const i64 -1)))
+      (do))
+    (let cp0 (call core_host_from_bytes h (const u64 0) stage0 chunk0))
+    (if (not cp0)
+      (do
+        (let us0 (call core_host_unmap stage0 chunk0))
+        (bytes.free h)
+        (let se3 (call os_set_errno (call einval)))
+        (return (const i64 -1)))
+      (do))
+    (let opid (call uring_file_begin_op loop (const u64 27)
+                  (const u64 8195) token deadline_ms))
+    (if (le opid (const i64 0))
+      (do
+        (let us1 (call core_host_unmap stage0 chunk0))
+        (bytes.free h)
+        (return (const i64 -1)))
+      (do))
+    (let slot (call uring_req_find_op loop (cast wrap u64 opid)))
+    (if (eq slot (const u64 18446744073709551615))
+      (do
+        (let us2 (call core_host_unmap stage0 chunk0))
+        (bytes.free h)
+        (let c0 (call op_cancel loop opid))
+        (let se4 (call os_set_errno (call eagain)))
+        (return (const i64 -1)))
+      (do))
+    (call uring_req_set loop slot (const u64 40) (cast wrap u64 fd))
+    (call uring_req_set loop slot (const u64 48) (cast wrap u64 h))
+    (call uring_req_set loop slot (const u64 128) (const u64 1))
+    (call uring_req_set loop slot (const u64 64) dlen)
+    (call uring_req_set loop slot (const u64 72) (const u64 0))
+    (call uring_req_set loop slot (const u64 80) chunk0)
+    (call uring_req_set loop slot (const u64 136) stage0)
+    (call uring_req_set loop slot (const u64 152) (const u64 0))
+    (call uring_req_set loop slot (const u64 184) chunk0)
+    (call uring_req_set loop slot (const u64 160) (const u64 8))
+    (let ud (call uring_opt_next_ud loop))
+    (let ok (call uring_raw_prep_retry loop (const u32 23) (const u32 0)
+                  (const u32 0) fd (const u64 18446744073709551615) stage0
+                  (cast wrap u32 chunk0) (const u32 0) ud
+                  (const u32 0) (const u32 0)))
+    (if (not ok)
+      (do
+        (let e0 (call uring_errno_pos))
+        (let ab (call uring_abort loop opid slot (cast wrap u64 e0)))
+        (let se5 (call os_set_errno e0))
+        (return (const i64 -1)))
+      (do))
+    (call uring_req_set loop slot (const u64 32) ud)
+    (call store_field loop (const u64 368)
+          (add (call load_field loop (const u64 368)) (const u64 1)))
+    (return opid))
+
+  (fn uring_file_submit_close
+    (doc "submit a raw io_uring file close (IORING_OP_CLOSE) as an io_uring.file close op; fd ownership transfers on successful submission; returns op id or -1 with errno")
+    (params (loop i64) (fd i64) (token u64) (deadline_ms i64))
+    (ret i64) (effects io alloc)
+    (let pf (call uring_file_preflight_impl loop))
+    (if (ne pf (const i64 0))
+      (do
+        (let se0 (call os_set_errno pf))
+        (return (const i64 -1)))
+      (do))
+    (if (lt fd (const i64 0))
+      (do
+        (return (call uring_file_immediate loop (const u64 8197) token
+                      deadline_ms (const i64 -1) (call ebadf))))
+      (do))
+    (let opid (call uring_file_begin_op loop (const u64 28)
+                  (const u64 8197) token deadline_ms))
+    (if (le opid (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (let slot (call uring_req_find_op loop (cast wrap u64 opid)))
+    (if (eq slot (const u64 18446744073709551615))
+      (do
+        (let c0 (call op_cancel loop opid))
+        (let se1 (call os_set_errno (call eagain)))
+        (return (const i64 -1)))
+      (do))
+    (call uring_req_set loop slot (const u64 40) (cast wrap u64 fd))
+    (call uring_req_set loop slot (const u64 160) (const u64 0))
+    (let ud (call uring_opt_next_ud loop))
+    (let ok (call uring_raw_prep_retry loop (const u32 19) (const u32 0)
+                  (const u32 0) fd (const u64 0) (const u64 0)
+                  (const u32 0) (const u32 0) ud
+                  (const u32 0) (const u32 0)))
+    (if (not ok)
+      (do
+        (let e0 (call uring_errno_pos))
+        (let ab (call uring_abort loop opid slot (cast wrap u64 e0)))
+        (let se2 (call os_set_errno e0))
+        (return (const i64 -1)))
+      (do))
+    (call uring_req_set loop slot (const u64 32) ud)
+    (call store_field loop (const u64 368)
+          (add (call load_field loop (const u64 368)) (const u64 1)))
+    (return opid))
+
+  (fn uring_file_submit_stat
+    (doc "submit a raw io_uring file stat (IORING_OP_STATX, STATX_BASIC_STATS, follows symlinks) as an io_uring.file stat op; result is st_size and mode/mtime/kind are stored in op aux0/aux1/aux2; returns op id or -1 with errno")
+    (params (loop i64) (path string) (token u64) (deadline_ms i64))
+    (ret i64) (effects io alloc)
+    (let pf (call uring_file_preflight_impl loop))
+    (if (ne pf (const i64 0))
+      (do
+        (let se0 (call os_set_errno pf))
+        (return (const i64 -1)))
+      (do))
+    (let plen (str.len path))
+    (if (or (eq plen (const u64 0)) (gt plen (const u64 4096)))
+      (do
+        (let se1 (call os_set_errno (call einval)))
+        (return (const i64 -1)))
+      (do))
+    (let n (add plen (const u64 1)))
+    (let stage (call uring_file_stage_path loop path))
+    (if (eq stage (const u64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (let stxbuf (call uring_file_map_stage loop (const u64 256)))
+    (if (eq stxbuf (const u64 0))
+      (do
+        (let us0 (call core_host_unmap stage n))
+        (return (const i64 -1)))
+      (do))
+    (let opid (call uring_file_begin_op loop (const u64 29)
+                  (const u64 8200) token deadline_ms))
+    (if (le opid (const i64 0))
+      (do
+        (let us1 (call core_host_unmap stxbuf (const u64 256)))
+        (let us2 (call core_host_unmap stage n))
+        (return (const i64 -1)))
+      (do))
+    (let slot (call uring_req_find_op loop (cast wrap u64 opid)))
+    (if (eq slot (const u64 18446744073709551615))
+      (do
+        (let us3 (call core_host_unmap stxbuf (const u64 256)))
+        (let us4 (call core_host_unmap stage n))
+        (let c0 (call op_cancel loop opid))
+        (let se2 (call os_set_errno (call eagain)))
+        (return (const i64 -1)))
+      (do))
+    (call uring_req_set loop slot (const u64 40) (cast wrap u64 (const i64 -100)))
+    (call uring_req_set loop slot (const u64 136) stage)
+    (call uring_req_set loop slot (const u64 144) stxbuf)
+    (call uring_req_set loop slot (const u64 152) (const u64 256))
+    (call uring_req_set loop slot (const u64 160) (const u64 136))
+    (call uring_req_set loop slot (const u64 184) n)
+    (let ud (call uring_opt_next_ud loop))
+    (let ok (call uring_raw_prep_retry loop (const u32 21) (const u32 0)
+                  (const u32 0) (const i64 -100) stxbuf stage
+                  (const u32 2047) (const u32 0) ud
+                  (const u32 0) (const u32 0)))
+    (if (not ok)
+      (do
+        (let e0 (call uring_errno_pos))
+        (let ab (call uring_abort loop opid slot (cast wrap u64 e0)))
+        (let se3 (call os_set_errno e0))
+        (return (const i64 -1)))
+      (do))
+    (call uring_req_set loop slot (const u64 32) ud)
+    (call store_field loop (const u64 368)
+          (add (call load_field loop (const u64 368)) (const u64 1)))
+    (return opid))
+
+  (fn uring_handle_file_cqe
+    (private)
+    (params (loop i64) (rs u64) (kind u64) (opu u64) (token u64)
+            (res i64) (total u64)) (ret u64) (effects io alloc)
+    (if (eq kind (const u64 26))
+      (do
+        (let max_len (call uring_req_get loop rs (const u64 64)))
+        (let total0 (call uring_req_get loop rs (const u64 72)))
+        (if (lt res (const i64 0))
+          (do
+            (let err26 (cast wrap u64 (sub (const i64 0) res)))
+            (return (call uring_raw_finish loop rs opu kind token
+                          (const u64 18446744073709551615) err26
+                          (const u64 0) (const u64 0) total)))
+          (do))
+        (let n26 (cast wrap u64 res))
+        (let stage26 (call uring_req_get loop rs (const u64 136)))
+        (let total1_26 (add total0 n26))
+        (let cfail (const bool false))
+        (if (gt n26 (const u64 0))
+          (do
+            (let hb26 (cast wrap i64 (call uring_req_get loop rs (const u64 176))))
+            (let boff26 (add (call uring_req_get loop rs (const u64 144)) total0))
+            (if (not (call core_host_to_bytes_at hb26 boff26 stage26 n26))
+              (do (set cfail (const bool true)))
+              (do (const unit))))
+          (do (const unit)))
+        (if cfail
+          (do
+            (return (call uring_raw_finish loop rs opu kind token
+                          (const u64 18446744073709551615) (const u64 12)
+                          (const u64 0) (const u64 0) total)))
+          (do))
+        (if (or (ge total1_26 max_len) (eq n26 (const u64 0)))
+          (do
+            (return (call uring_raw_finish loop rs opu kind token
+                          total1_26 (const u64 0)
+                          (const u64 0) (const u64 0) total)))
+          (do))
+        (call uring_req_set loop rs (const u64 72) total1_26)
+        (let rem26 (sub max_len total1_26))
+        (let chunk26 (select (gt rem26 (const u64 1048576))
+                             (const u64 1048576) rem26))
+        (call uring_req_set loop rs (const u64 80) chunk26)
+        (let fdu26 (call uring_req_get loop rs (const u64 40)))
+        (let ud26 (call uring_req_get loop rs (const u64 32)))
+        (let ok26 (call uring_raw_prep_retry loop (const u32 22) (const u32 0)
+                       (const u32 0) (cast wrap i64 fdu26)
+                       (const u64 18446744073709551615) stage26
+                       (cast wrap u32 chunk26) (const u32 0) ud26
+                       (const u32 0) (const u32 0)))
+        (if (not ok26)
+          (do
+            (let e0_26 (call uring_errno_pos))
+            (return (call uring_raw_finish loop rs opu kind token
+                          (const u64 18446744073709551615) (cast wrap u64 e0_26)
+                          (const u64 0) (const u64 0) total)))
+          (do))
+        (call uring_ctl_set loop (const u64 112) (const u64 1))
+        (return total))
+      (do))
+    (if (eq kind (const u64 27))
+      (do
+        (let dlen27 (call uring_req_get loop rs (const u64 64)))
+        (let total0_27 (call uring_req_get loop rs (const u64 72)))
+        (if (lt res (const i64 0))
+          (do
+            (let err27 (cast wrap u64 (sub (const i64 0) res)))
+            (return (call uring_raw_finish loop rs opu kind token
+                          (const u64 18446744073709551615) err27
+                          (const u64 0) (const u64 0) total)))
+          (do))
+        (let n27 (cast wrap u64 res))
+        (if (eq n27 (const u64 0))
+          (do
+            (return (call uring_raw_finish loop rs opu kind token
+                          (const u64 18446744073709551615)
+                          (cast wrap u64 (call eio))
+                          (const u64 0) (const u64 0) total)))
+          (do))
+        (let total1_27 (add total0_27 n27))
+        (if (ge total1_27 dlen27)
+          (do
+            (return (call uring_raw_finish loop rs opu kind token
+                          dlen27 (const u64 0)
+                          (const u64 0) (const u64 0) total)))
+          (do))
+        (call uring_req_set loop rs (const u64 72) total1_27)
+        (let rem27 (sub dlen27 total1_27))
+        (let chunk27 (select (gt rem27 (const u64 1048576))
+                             (const u64 1048576) rem27))
+        (call uring_req_set loop rs (const u64 80) chunk27)
+        (let stage27 (call uring_req_get loop rs (const u64 136)))
+        (let datah27 (cast wrap i64 (call uring_req_get loop rs (const u64 48))))
+        (let srcoff27 (add (call uring_req_get loop rs (const u64 152)) total1_27))
+        (if (not (call core_host_from_bytes datah27 srcoff27 stage27 chunk27))
+          (do
+            (return (call uring_raw_finish loop rs opu kind token
+                          (const u64 18446744073709551615) (const u64 12)
+                          (const u64 0) (const u64 0) total)))
+          (do))
+        (let fdu27 (call uring_req_get loop rs (const u64 40)))
+        (let ud27 (call uring_req_get loop rs (const u64 32)))
+        (let ok27 (call uring_raw_prep_retry loop (const u32 23) (const u32 0)
+                       (const u32 0) (cast wrap i64 fdu27)
+                       (const u64 18446744073709551615) stage27
+                       (cast wrap u32 chunk27) (const u32 0) ud27
+                       (const u32 0) (const u32 0)))
+        (if (not ok27)
+          (do
+            (let e1_27 (call uring_errno_pos))
+            (return (call uring_raw_finish loop rs opu kind token
+                          (const u64 18446744073709551615) (cast wrap u64 e1_27)
+                          (const u64 0) (const u64 0) total)))
+          (do))
+        (call uring_ctl_set loop (const u64 112) (const u64 1))
+        (return total))
+      (do))
+    (if (eq kind (const u64 25))
+      (do
+        (if (ge res (const i64 0))
+          (do
+            (return (call uring_raw_finish loop rs opu kind token
+                          (cast wrap u64 res) (const u64 0)
+                          (const u64 0) (const u64 0) total)))
+          (do))
+        (let err25 (cast wrap u64 (sub (const i64 0) res)))
+        (return (call uring_raw_finish loop rs opu kind token
+                      (const u64 18446744073709551615) err25
+                      (const u64 0) (const u64 0) total)))
+      (do))
+    (if (eq kind (const u64 28))
+      (do
+        (if (ge res (const i64 0))
+          (do
+            (return (call uring_raw_finish loop rs opu kind token
+                          (const u64 0) (const u64 0)
+                          (const u64 0) (const u64 0) total)))
+          (do))
+        (let err28 (cast wrap u64 (sub (const i64 0) res)))
+        (return (call uring_raw_finish loop rs opu kind token
+                      (const u64 18446744073709551615) err28
+                      (const u64 0) (const u64 0) total)))
+      (do))
+    ; kind 29 statx
+    (if (lt res (const i64 0))
+      (do
+        (let err29 (cast wrap u64 (sub (const i64 0) res)))
+        (return (call uring_raw_finish loop rs opu kind token
+                      (const u64 18446744073709551615) err29
+                      (const u64 0) (const u64 0) total)))
+      (do))
+    (let saddr (call uring_req_get loop rs (const u64 144)))
+    (let rawmode (call core_host_ld_u16 saddr (const u64 28)))
+    (let mode (band rawmode (const u64 4095)))
+    (let size (cast wrap i64 (call core_host_ld_u64 saddr (const u64 40))))
+    (let mtime (cast wrap i64 (call core_host_ld_u64 saddr (const u64 112))))
+    (let ftype (band rawmode (const u64 61440)))
+    (let fkind (const u64 4))
+    (if (eq ftype (const u64 32768)) (do (set fkind (const u64 1))) (do))
+    (if (eq ftype (const u64 16384)) (do (set fkind (const u64 2))) (do))
+    (if (eq ftype (const u64 40960)) (do (set fkind (const u64 3))) (do))
+    (let auxok (call op_set_aux loop (cast wrap i64 opu) mode (cast wrap u64 mtime) fkind (const u64 0)))
+    (return (call uring_raw_finish loop rs opu kind token
+                  (cast wrap u64 size) (const u64 0)
+                  (const u64 0) (const u64 0) total)))
 
   (fn submit_nop
     (doc "submit an io_uring NOP (ready event + completion result 0) on io_uring loops; returns op id or -1/(ENOSYS on epoll/IOCP)")
