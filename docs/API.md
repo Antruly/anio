@@ -1337,11 +1337,13 @@ driver `bench/anl/anio_simd_bench.anl` and harness `bench/simd_runner.py`
 parity. The 2026-12-22 result
 (`bench/results/2026-12-22-simd-zwy-unbuntu26.json`) reports parity PASS for
 all rows and large gains on scans/copy/fill/UTF-8 (native `--cpu native`
-`utf8_valid` 75.7x, `find_any` 39.1x, `find_newline` 24.8x, `copy_bytes`
-19.4x, `fill_bytes` 16.9x, `find_class` 18.4x, `find_byte` 12.0x,
-`count_byte` 5.1x), modest gains on `classify_mask` (1.25-1.28x), ~1.0x for
-`fnv1a64`/`adler32`, and a `find_header_end` regression (0.37-0.38x, per-line
-public-dispatch env checks on a short-line header buffer). No public API
+`utf8_valid` 70.7x, `find_any` 37.7x, `find_newline` 25.5x, `copy_bytes`
+20.0x, `fill_bytes` 18.4x, `find_class` 19.1x, `find_byte` 19.4x,
+`count_byte` 5.0x, `find_header_end` 3.48x), modest gains on `classify_mask`
+(1.21-1.29x) and ~1.0x for `fnv1a64`/`adler32`; the default
+no-regression gate (`min_throughput_ratio=0.97` per `(cpu, workload)` cell,
+per-cell `throughput_ratio`/`throughput_pass`, top-level `status`,
+`min_throughput_ratio`, `failed_cells`) PASSes all 24 cells. No public API
 changed, and no Phase 2 or non-Linux performance claim is made.
 
 ## `std.os` primitives used (AnLangCode)
@@ -1447,7 +1449,7 @@ compiler, flags, dependency commits, raw per-repetition runs and medians, plus:
 
 The 2026-12-22 matrix (`bench/results/2026-12-22-zwy-unbuntu26.json`) reports
 anio ahead on timer storm (1.92x throughput), timer cancellation (1.61x), all
-six UDP echo cells (1.11–1.27x), all TCP echo cells and RSS cells, but the
+six UDP echo cells (1.11–1.21x), all TCP echo cells and RSS cells, but the
 Phase 1 gate **FAIL**s on the 1k concurrent DNS burst (7,942 resolves/s,
 0.074x throughput, 16.72x p99 ratio, 65.1 MiB vs 3.5/5.6 MiB RSS); Phase 2 is
 **NOT_MET** (+2.6% geomean throughput uplift, +10.9% geomean p99 reduction).
@@ -1469,8 +1471,12 @@ baseline and `--cpu native` parity with identical canonical results/sinks and
 digest, `ANIO_SIMD_DISABLE=1` scalar-forced caps/parity, ASan/LSan, invalid
 argument handling, and `bench/simd_runner.py` schema-1 JSON/Markdown output
 with recomputed medians/throughput, parity block and truthful positive/
-negative gate behavior. `make simd-bench` runs the full mode over `baseline`
-and `native` CPU profiles and writes the committed artifact
+negative gate behavior: the positive case runs the default 0.97 no-regression
+gate and prints the threshold used, while the negative case uses an explicit
+threshold and asserts non-zero exit with a non-empty `failed_cells` list;
+zero/negative thresholds are rejected. `make simd-bench` runs the full mode
+over `baseline` and `native` CPU profiles with the default 0.97 gate and
+writes the committed artifact
 `bench/results/2026-12-22-simd-zwy-unbuntu26.json`.
 
 ## Performance notes (Phase 2 engine slice)

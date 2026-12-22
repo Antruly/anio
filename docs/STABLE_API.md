@@ -22,8 +22,10 @@ small-buffer copy/fill and FNV-1a/Adler-32 helpers with public scalar
 references and the `ANIO_SIMD_DISABLE` runtime feature check; the SIMD
 benchmark slice (`bench/anl/anio_simd_bench.anl`, `bench/simd_runner.py`,
 `tests/anio_simd_bench_smoke.py`, `make simd-bench-test`) adds no exported
-API and records scalar/SIMD parity plus measured speedups/regressions in
-`bench/results/2026-12-22-simd-zwy-unbuntu26.json`; the benchmark workload slice adds
+API and records scalar/SIMD parity, a default 0.97 no-regression throughput
+gate (per-cell `throughput_ratio`/`throughput_pass`, top-level `status`,
+`min_throughput_ratio` and `failed_cells`; gate PASS with no failed cells) and
+measured speedups in `bench/results/2026-12-22-simd-zwy-unbuntu26.json`; the benchmark workload slice adds
 `anio.file.submit_read_at`/`submit_write_at` (worker pool via `std.os.pread`/
 `pwrite`, kinds `8201`/`8202`, `kind_read_at`/`kind_write_at`), the
 repeating-timer/pipeline/file/large-TCP/warm-DNS benchmark workloads and
@@ -890,9 +892,12 @@ benchmark driver (`bench/anl/anio_simd_bench.anl`, runner
 `bench/simd_runner.py`, `make simd-bench` / `make simd-bench-test`) measures
 the dispatch path against `ANIO_SIMD_DISABLE=1` with per-row scalar parity;
 the 2026-12-22 artifact reports parity PASS, large gains on scan/copy/fill/
-UTF-8, modest `classify_mask` gains, ~1.0x `fnv1a64`/`adler32`, and a
-`find_header_end` regression (documented in [BENCHMARKS.md](BENCHMARKS.md),
-no Phase 2 or non-Linux claim).
+UTF-8 and `find_header_end` (3.48-3.65x), modest `classify_mask` gains
+(1.21-1.29x), ~1.0x `fnv1a64`/`adler32`, and a default no-regression gate
+(`min_throughput_ratio=0.97` per `(cpu, workload)` cell, cells record
+`throughput_ratio`/`throughput_pass`, gate records `status`,
+`min_throughput_ratio` and `failed_cells`) that PASSes on all 24 cells
+(documented in [BENCHMARKS.md](BENCHMARKS.md); no Phase 2 or non-Linux claim).
 
 | Signature | Effects | Semantics and failure rules | Stability |
 | --- | --- | --- | --- |
@@ -1682,16 +1687,18 @@ values and `SIMD_BENCH_DIGEST` across all runs and per-row `parity=ok` for all
 checked. It then exercises `bench/simd_runner.py` (`--mode quick`,
 `baseline` and `native` profiles, schema-1 JSON + Markdown) requiring
 recomputed medians/throughput from raw repetitions, a passing parity block,
-and truthful positive and strict negative `GATE status=PASS|FAIL` output
-(`GATE FAIL cpu=... workload=... throughput_ratio=...` with non-zero exit
-when thresholds are unmet). `make simd-bench` runs the full mode and writes
+and truthful positive and strict negative `GATE status=PASS|FAIL` output:
+the positive case uses the default `min_throughput_ratio=0.97` and prints the
+threshold, while the negative case uses an explicit unreachable threshold and
+requires non-zero exit with a non-empty `failed_cells` list; zero/negative
+thresholds are rejected. `make simd-bench` runs the full mode and writes
 `bench/results/2026-12-22-simd-zwy-unbuntu26.json`: scalar/SIMD parity PASS,
-large measured speedups on scans/copy/fill/UTF-8, 1.25-1.28x `classify_mask`,
-~1.0x `fnv1a64`/`adler32`, and a recorded `find_header_end` regression
-(0.37-0.38x, per-line public-dispatch env checks); no public API changes and
-no Phase 2/non-Linux claim. The test prints `SIMD_BENCH_PASS case=<name>`
-markers for capabilities, parity, ASan, arguments, runner artifacts and the
-negative gate.
+default 0.97-gate PASS with no failed cells, large measured speedups on
+scans/copy/fill/UTF-8, 3.48-3.65x `find_header_end` after inlining the SIMD
+newline scan, 1.21-1.29x `classify_mask`, and ~1.0x `fnv1a64`/`adler32`; no
+public API changes and no Phase 2/non-Linux claim. The test prints
+`SIMD_BENCH_PASS case=<name>` markers for capabilities, parity, ASan,
+arguments, runner artifacts and the negative gate.
 
 `make negative-matrix-test` runs `tests/anio_negative_matrix_smoke.py` in
 interpreter and native modes with identical line-by-line output and a native

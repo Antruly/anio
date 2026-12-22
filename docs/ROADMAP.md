@@ -366,14 +366,17 @@ keeps the functional/security gates green.
   2026-12-22 scalar-vs-SIMD artifact
   (`bench/results/2026-12-22-simd-zwy-unbuntu26.json`) measures all 12 helpers
   on Linux x86_64 with parity PASS: native `--cpu native` speedups reach
-  75.7x (`utf8_valid`), 39.1x (`find_any`), 24.8x (`find_newline`), 19.4x
-  (`copy_bytes`), 16.9x (`fill_bytes`), 18.4x (`find_class`), 12.0x
-  (`find_byte`), 5.1x (`count_byte`), 1.25-1.28x (`classify_mask`) and ~1.0x
-  (`fnv1a64`/`adler32`), while `find_header_end` regresses to 0.37-0.38x on a
-  many-short-line header buffer due to per-line public-dispatch env checks.
-  The benchmark gate defaults to report-only (`0`), no Phase 2 +30-50% or
-  non-Linux claim is made, and the `find_header_end` regression remains a
-  follow-up.
+  70.7x (`utf8_valid`), 37.7x (`find_any`), 25.5x (`find_newline`), 20.0x
+  (`copy_bytes`), 18.4x (`fill_bytes`), 19.1x (`find_class`), 19.4x
+  (`find_byte`), 5.0x (`count_byte`), 3.48x (`find_header_end`) and
+  1.21x (`classify_mask`), while `fnv1a64`/`adler32` are ~1.0x
+  (1.002x/1.047x native, 1.022x/1.028x baseline). `find_header_end` now scans
+  CR/LF inline with `u8x32` blocks instead of paying a public-dispatch
+  `env_get` per header line, fixing the earlier 0.37-0.38x regression. The
+  benchmark gate defaults to a no-regression `min_throughput_ratio=0.97`
+  per `(cpu, workload)` cell; the 2026-12-22 artifact reports gate PASS with
+  all 24 cells passing and `failed_cells` empty. No Phase 2 +30-50% or
+  non-Linux claim is made.
 - Profile-guided measurements before/after each change; reject changes that
   trade latency for throughput unless the benchmark class explicitly targets it.
 

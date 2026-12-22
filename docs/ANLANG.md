@@ -197,9 +197,12 @@ modes, and `make simd-bench-test` (`bench/anl/anio_simd_bench.anl`,
 scalar-vs-SIMD benchmark parity and gate. The 2026-12-22 artifact
 (`bench/results/2026-12-22-simd-zwy-unbuntu26.json`) records measured Linux
 x86_64 speedups on the scan/copy/fill/UTF-8 helpers (native `--cpu native`
-up to 75.7x on `utf8_valid`), ~1.0x on `fnv1a64`/`adler32`, a 1.25-1.28x
-`classify_mask` gain and a 0.37-0.38x `find_header_end` regression from
-per-line public-dispatch env checks; no Phase 2 acceptance or non-Linux claim
+up to 70.7x on `utf8_valid`), ~1.0x on `fnv1a64`/`adler32`, a 1.21-1.29x
+`classify_mask` gain and 3.48-3.65x `find_header_end` after the SIMD newline
+scan was inlined to avoid per-line public-dispatch env checks. The default
+no-regression gate (`min_throughput_ratio=0.97` per cell, JSON fields
+`throughput_ratio`, `throughput_pass`, `status`, `min_throughput_ratio`,
+`failed_cells`) PASSes all 24 cells; no Phase 2 acceptance or non-Linux claim
 is made. See [API.md](API.md) and [STABLE_API.md](STABLE_API.md).
 
 Timers are stored in a tickless hierarchical timing wheel (6 levels x 64
@@ -299,7 +302,8 @@ is implemented in AnLang modules on top of the existing syscall surface (raw
 checksum helpers (functional parity covered by `make simd-scan-test`; the
 scalar-vs-SIMD benchmark artifact
 `bench/results/2026-12-22-simd-zwy-unbuntu26.json` via `make simd-bench` /
-`make simd-bench-test` reports parity PASS with large gains on scans/copy/
-fill/UTF-8, ~1.0x on `fnv1a64`/`adler32`, and a `find_header_end` per-line
-dispatch regression; no Phase 2 +30-50% claim yet); remaining Phase 2 items
+`make simd-bench-test` reports parity PASS and default 0.97-gate PASS with
+large gains on scans/copy/fill/UTF-8, 3.48-3.65x on `find_header_end`
+(after removing per-line public-dispatch env checks), and ~1.0x on
+`fnv1a64`/`adler32`; no Phase 2 +30-50% claim yet); remaining Phase 2 items
 (IOCP batching and full benchmark-class targets) remain follow-up work.

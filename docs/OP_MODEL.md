@@ -177,8 +177,9 @@ simd-scan-test` checks scalar/SIMD parity in interpreter and native modes, and
 `bench/simd_runner.py`) validates the scalar-vs-SIMD benchmark driver over all
 12 helpers without creating loop/op/fd state; its 2026-12-22 artifact
 (`bench/results/2026-12-22-simd-zwy-unbuntu26.json`) reports parity PASS, the
-measured scan/copy/fill/UTF-8 gains and the recorded `find_header_end`
-per-line dispatch regression (no op model, kind or action-code change).
+measured scan/copy/fill/UTF-8 gains, 3.48-3.65x `find_header_end` after
+inlining the SIMD newline scan, and default 0.97-gate PASS for all 24 cells
+(no op model, kind or action-code change).
 
 ## 2. Operation states and transitions
 

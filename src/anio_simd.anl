@@ -360,7 +360,59 @@
     (if (call scalar_forced)
       (do (return (call scalar_find_header_end s from)))
       (do))
-    (return (call header_end_impl s from (const bool true))))
+    (let n (str.len s))
+    (if (ge from n)
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let pos from)
+    (let result (const u64 18446744073709551615))
+    (let done (const bool false))
+    (while (and (not done) (lt pos n)) (do
+      ; Scan the next CR/LF inline with u8x32 blocks so a header block with
+      ; many short lines does not pay a public dispatch/env_get per line.
+      (let nl (const u64 18446744073709551615))
+      (let i pos)
+      (while (and (eq nl (const u64 18446744073709551615))
+                  (le (add i (const u64 32)) n)) (do
+        (let block (simd.load_str32_unchecked s i))
+        (let mask (call mask32_find_newline block))
+        (if (ne mask (const u32 0))
+          (do
+            (let off (cast wrap u64 (call ctz_u32 mask)))
+            (set nl (add i off)))
+          (do))
+        (set i (add i (const u64 32)))))
+      (if (eq nl (const u64 18446744073709551615))
+        (do (set nl (call scalar_find_newline s i)))
+        (do))
+      (if (eq nl (const u64 18446744073709551615))
+        (do (set done (const bool true)))
+        (do
+          (let b (str.byte_at s nl))
+          (let eol (const u64 1))
+          (if (and (eq b (const u8 13))
+                   (and (lt (add nl (const u64 1)) n)
+                        (eq (str.byte_at s (add nl (const u64 1))) (const u8 10))))
+            (do (set eol (const u64 2)))
+            (do))
+          (let next (add nl eol))
+          (if (lt next n)
+            (do
+              (let c (str.byte_at s next))
+              (if (eq c (const u8 10))
+                (do
+                  (set result (add next (const u64 1)))
+                  (set done (const bool true)))
+                (do
+                  (if (and (eq c (const u8 13))
+                           (and (lt (add next (const u64 1)) n)
+                                (eq (str.byte_at s (add next (const u64 1))) (const u8 10))))
+                    (do
+                      (set result (add next (const u64 2)))
+                      (set done (const bool true)))
+                    (do (set pos next))))))
+            (do (set done (const bool true))))))))
+    (return result))
 
   ; --- byte classification -----------------------------------------------
 

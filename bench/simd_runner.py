@@ -11,15 +11,18 @@ profiles.
 
 Writes ``<results-dir>/<yyyy-mm-dd>-simd-<tag>.json`` (schema 1) and a
 companion ``.md`` summary. Exits non-zero on invalid output, parity mismatch
-or a throughput-gate failure. No performance claim is implied by a ``PASS``
-with the default threshold of 0; supply ``--min-throughput-ratio`` (for
-example ``0.97``) for a no-regression gate.
+or a throughput-gate failure. The default throughput gate is a no-regression
+check: every ``(cpu, workload)`` cell must satisfy ``throughput_ratio >=
+0.97`` (SIMD throughput divided by scalar throughput), which allows at most 3%
+measurement noise. ``--min-throughput-ratio`` overrides the threshold (it must
+be greater than zero), and the active criterion is recorded in the JSON gate
+block and Markdown summary.
 
 Usage:
     python3 bench/simd_runner.py --mode full --reps 5 \
         --cpus baseline,native --tag <host> --results-dir bench/results
     python3 bench/simd_runner.py --mode quick --results-dir /tmp/out \
-        --tag smoke --min-throughput-ratio 0.97
+        --tag smoke
 
 Environment:
     ANLANG_ROOT  AnLang tree containing build/anlangc and anlang/lib
@@ -61,6 +64,13 @@ MODE_CONFIG = {
 
 VALID_CPUS = ("baseline", "x86-64-v2", "x86-64-v3", "native")
 
+DEFAULT_MIN_THROUGHPUT_RATIO = 0.97
+CRITERION_TEXT = (
+    "throughput_ratio = candidate_throughput_bytes_per_s / "
+    "baseline_throughput_bytes_per_s; throughput_pass = "
+    "throughput_ratio >= min_throughput_ratio per (cpu, workload) cell"
+)
+
 
 def _default_anlang_root():
     for candidate in (Path.home() / "AnLangCode", REPO.parent / "AnLangCode"):
@@ -93,6 +103,26 @@ def base_env():
     )
     env.pop("ANIO_SIMD_DISABLE", None)
     return env
+
+
+def pin_single_cpu():
+    """Pin this process (and inherited children) to one allowed CPU when
+    supported, so scalar/SIMD repetitions do not migrate between cores."""
+    getter = getattr(os, "sched_getaffinity", None)
+    setter = getattr(os, "sched_setaffinity", None)
+    if getter is None or setter is None:
+        return None
+    try:
+        allowed = sorted(getter(0))
+    except OSError:
+        return None
+    if not allowed:
+        return None
+    try:
+        setter(0, {allowed[0]})
+        return allowed[0]
+    except OSError:
+        return None
 
 
 def check_clean(stage, proc):
@@ -286,6 +316,7 @@ def compute_metrics(sample, reps_count):
 def evaluate_gate(payload, min_ratio, label="GATE"):
     lines = []
     cells = []
+    failed_cells = []
     for cmp_def in payload["comparisons"]:
         base_key = (cmp_def["cpu"], cmp_def["baseline"], cmp_def["workload"])
         cand_key = (cmp_def["cpu"], cmp_def["candidate"], cmp_def["workload"])
@@ -297,12 +328,13 @@ def evaluate_gate(payload, min_ratio, label="GATE"):
                 "cpu": cmp_def["cpu"],
                 "workload": cmp_def["workload"],
                 "status": "skip",
+                "throughput_pass": False,
                 "reason": "SKIP missing row",
             }
             cells.append(cell)
             lines.append(
                 f"{label} CELL cpu={cell['cpu']} workload={cell['workload']} "
-                f"status=skip reason=\"SKIP missing row\""
+                f"status=skip throughput_pass=false reason=\"SKIP missing row\""
             )
             continue
         bm = base["metrics"]
@@ -318,6 +350,7 @@ def evaluate_gate(payload, min_ratio, label="GATE"):
             "candidate": cmp_def["candidate"],
             "status": status,
             "throughput_ratio": ratio,
+            "throughput_pass": ok,
             "speedup": ratio,
             "baseline_throughput_bytes_per_s": bm["throughput_bytes_per_s"],
             "candidate_throughput_bytes_per_s": cm["throughput_bytes_per_s"],
@@ -327,7 +360,8 @@ def evaluate_gate(payload, min_ratio, label="GATE"):
         cells.append(cell)
         lines.append(
             f"{label} CELL cpu={cell['cpu']} workload={cell['workload']} "
-            f"status={status} throughput_ratio={ratio:.6f} "
+            f"status={status} throughput_pass={'true' if ok else 'false'} "
+            f"throughput_ratio={ratio:.6f} "
             f"speedup={cell['speedup']:.6f} "
             f"throughput_scalar={bm['throughput_bytes_per_s']:.3f} "
             f"throughput_simd={cm['throughput_bytes_per_s']:.3f} "
@@ -335,16 +369,26 @@ def evaluate_gate(payload, min_ratio, label="GATE"):
             f"elapsed_simd_ns={cm['median_elapsed_ns']}"
         )
         if not ok:
+            failed = {
+                "cpu": cell["cpu"],
+                "workload": cell["workload"],
+                "throughput_ratio": ratio,
+                "min_throughput_ratio": min_ratio,
+                "throughput_scalar": bm["throughput_bytes_per_s"],
+                "throughput_simd": cm["throughput_bytes_per_s"],
+            }
+            failed_cells.append(failed)
             lines.append(
                 f"{label} FAIL cpu={cell['cpu']} workload={cell['workload']} "
                 f"throughput_ratio={ratio:.6f} "
+                f"min_throughput_ratio={min_ratio} "
                 f"throughput_scalar={bm['throughput_bytes_per_s']:.3f} "
                 f"throughput_simd={cm['throughput_bytes_per_s']:.3f}"
             )
     parity_ok = payload["parity"]["status"] == "pass"
     if not parity_ok:
         overall = "FAIL"
-    elif any(c["status"] == "fail" for c in cells):
+    elif failed_cells:
         overall = "FAIL"
     elif any(c["status"] == "pass" for c in cells):
         overall = "PASS"
@@ -352,13 +396,20 @@ def evaluate_gate(payload, min_ratio, label="GATE"):
         overall = "SKIP"
     gate = {
         "status": overall,
-        "criteria": {"min_throughput_ratio": min_ratio},
+        "min_throughput_ratio": min_ratio,
+        "criterion": CRITERION_TEXT,
+        "criteria": {
+            "min_throughput_ratio": min_ratio,
+            "criterion": CRITERION_TEXT,
+        },
         "parity_ok": parity_ok,
+        "failed_cells": failed_cells,
         "rows": cells,
     }
     lines.insert(
         0,
         f"{label} status={overall} min_throughput_ratio={min_ratio} "
+        f"failed_cells={len(failed_cells)} "
         f"parity={'ok' if parity_ok else 'mismatch'}"
     )
     return gate, lines
@@ -383,16 +434,27 @@ def write_markdown(path, payload):
     lines.append(f"- Parity: **{payload['parity']['status']}** "
                  f"(digest `{payload['parity']['digest']}`, "
                  f"rows `{payload['parity']['rows']}`)")
-    lines.append(f"- Gate: **{payload['gate']['status']}** "
-                 f"(min throughput ratio "
-                 f"`{payload['gate']['criteria']['min_throughput_ratio']}`)")
+    gate = payload["gate"]
+    failed = gate.get("failed_cells", [])
+    failed_text = ", ".join(
+        f"`{f['cpu']}/{f['workload']}`={f['throughput_ratio']:.3f}x"
+        for f in failed
+    ) if failed else "none"
+    lines.append(
+        f"- Gate: **{gate['status']}** (min throughput ratio "
+        f"`{gate['min_throughput_ratio']}`; "
+        f"cell passes when SIMD/scalar throughput ratio >= "
+        f"`{gate['min_throughput_ratio']}`; "
+        f"failed cells: {failed_text})"
+    )
     lines.append("")
+    gate_by = {(c["cpu"], c["workload"]): c for c in gate["rows"]}
     for cpu in payload["cpus"]:
         lines.append(f"## CPU profile `{cpu}`")
         lines.append("")
         lines.append("| Workload | Bytes | Iters | Scalar MB/s | SIMD MB/s | "
-                     "SIMD/scalar | Parity |")
-        lines.append("| --- | ---: | ---: | ---: | ---: | ---: | --- |")
+                     "SIMD/scalar | Gate | Parity |")
+        lines.append("| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |")
         rows_by = {(r["cpu"], r["path"], r["workload"]): r
                    for r in payload["results"]}
         for name in WORKLOADS:
@@ -403,10 +465,12 @@ def write_markdown(path, payload):
             ratio = (dm["throughput_bytes_per_s"] /
                      sm["throughput_bytes_per_s"]
                      if sm["throughput_bytes_per_s"] else 0.0)
+            cell = gate_by[(cpu, name)]
+            cell_status = "pass" if cell.get("throughput_pass") else "fail"
             lines.append(
                 f"| `{name}` | {sm['bytes']} | {sm['iterations']} | "
                 f"{sm['mb_per_s']:.2f} | {dm['mb_per_s']:.2f} | "
-                f"{ratio:.3f}x | ok |"
+                f"{ratio:.3f}x | {cell_status} | ok |"
             )
         lines.append("")
     lines.append("Raw per-repetition timings, canonical results/sinks, caps and "
@@ -416,7 +480,7 @@ def write_markdown(path, payload):
 
 
 def run_benchmark(args, cpus, byte_count, iterations, reps, results_dir,
-                  tag, timeout, min_ratio):
+                  tag, timeout, min_ratio, pinned_cpu=None):
     if not DRIVER.is_file():
         fail(f"missing benchmark driver source: {DRIVER}")
     env = base_env()
@@ -444,21 +508,25 @@ def run_benchmark(args, cpus, byte_count, iterations, reps, results_dir,
         for cpu in cpus:
             exe, build_cmd = build_profile(cpu, build_dir, env)
             build_commands[cpu] = build_cmd
-            samples_by_cpu[cpu] = {}
+            per_path = {}
+            digests_by_path = {}
             for path_kind in ("scalar", "simd"):
-                per_workload = {
+                per_path[path_kind] = {
                     name: {"elapsed": [], "result": None, "sink": None,
                            "bytes": None, "iterations": None}
                     for name in WORKLOADS
                 }
-                digests = []
-                for rep in range(reps):
+                digests_by_path[path_kind] = []
+            # Interleave scalar and SIMD repetitions so host frequency and
+            # load drift affect both paths symmetrically.
+            for rep in range(reps):
+                for path_kind in ("scalar", "simd"):
                     label = f"{cpu}/{path_kind}/rep{rep + 1}"
                     parsed, raw_text = run_driver(
                         exe, env, path_kind, byte_count, iterations,
                         timeout, label,
                     )
-                    digests.append(parsed["digest"])
+                    digests_by_path[path_kind].append(parsed["digest"])
                     raw_outputs.append(
                         {"label": label, "output": raw_text}
                     )
@@ -478,7 +546,7 @@ def run_benchmark(args, cpus, byte_count, iterations, reps, results_dir,
                     })
                     for name in WORKLOADS:
                         row = parsed["rows"][name]
-                        target = per_workload[name]
+                        target = per_path[path_kind][name]
                         if target["result"] is None:
                             target["result"] = row["result"]
                             target["sink"] = row["sink"]
@@ -491,6 +559,10 @@ def run_benchmark(args, cpus, byte_count, iterations, reps, results_dir,
                                     target["iterations"] != row["iterations"]):
                                 fail(f"{label}: unstable {name} result/sink")
                         target["elapsed"].append(row["elapsed_ns"])
+            samples_by_cpu[cpu] = {}
+            for path_kind in ("scalar", "simd"):
+                per_workload = per_path[path_kind]
+                digests = digests_by_path[path_kind]
                 if len(set(digests)) != 1:
                     fail(f"{cpu}/{path_kind}: digest changed across reps")
                 samples_by_cpu[cpu][path_kind] = {
@@ -581,6 +653,7 @@ def run_benchmark(args, cpus, byte_count, iterations, reps, results_dir,
         "flags": "-O2 --cpu <profile>",
         "build_commands": build_commands,
         "command": command,
+        "pinned_cpu": pinned_cpu,
         "config": {
             "bytes": byte_count,
             "iterations": iterations,
@@ -596,9 +669,21 @@ def run_benchmark(args, cpus, byte_count, iterations, reps, results_dir,
     }
     gate, gate_lines = evaluate_gate(payload, min_ratio, "GATE")
     payload["gate"] = gate
-    parity_gate, parity_lines = evaluate_gate(payload, 0.0, "PARITY")
-    payload["parity_gate"] = parity_gate
     del payload["_row_index"]
+    # Keep parity and gate near the top of the JSON so the active criterion
+    # and failing cells are easy to inspect before the bulky raw samples.
+    payload = {key: payload[key] for key in (
+        "schema", "date", "mode", "tag", "host", "kernel", "arch",
+        "platform", "anlang_root", "anlang_version", "compiler", "driver",
+        "driver_sha256", "flags", "build_commands", "command", "pinned_cpu",
+        "config", "cpus", "parity", "gate", "results", "comparisons",
+        "raw_runs", "raw_outputs",
+    )}
+    parity_lines = [
+        f"PARITY status={parity['status'].upper()} rows={parity['rows']} "
+        f"digest={parity['digest']} parity="
+        f"{'ok' if parity['status'] == 'pass' else 'mismatch'}"
+    ]
 
     results_dir = Path(results_dir)
     results_dir.mkdir(parents=True, exist_ok=True)
@@ -629,7 +714,10 @@ def main():
     parser.add_argument("--results-dir", default=str(REPO / "bench" / "results"))
     parser.add_argument("--tag", default=os.uname().nodename)
     parser.add_argument("--timeout", type=int, default=0)
-    parser.add_argument("--min-throughput-ratio", type=float, default=0.0)
+    parser.add_argument("--min-throughput-ratio", type=float,
+                        default=DEFAULT_MIN_THROUGHPUT_RATIO,
+                        help="per-cell SIMD/scalar throughput floor "
+                             "(default 0.97; must be > 0)")
     args = parser.parse_args()
 
     if not ANLANG.exists():
@@ -650,6 +738,10 @@ def main():
         fail("--iterations must be >= 1")
     if reps < 1:
         fail("--reps must be >= 1")
+    if not (args.min_throughput_ratio > 0.0) or \
+            args.min_throughput_ratio != args.min_throughput_ratio or \
+            args.min_throughput_ratio == float("inf"):
+        fail("--min-throughput-ratio must be a finite value > 0")
     cpus = [c.strip() for c in args.cpus.split(",") if c.strip()]
     if not cpus:
         fail("--cpus must name at least one profile")
@@ -658,9 +750,10 @@ def main():
             fail(f"invalid --cpu profile {cpu!r}; "
                  f"use one of {', '.join(VALID_CPUS)}")
 
+    pinned_cpu = pin_single_cpu()
     payload, gate_lines, parity_lines, json_path, md_path = run_benchmark(
         args, cpus, byte_count, iterations, reps, args.results_dir,
-        args.tag, timeout, args.min_throughput_ratio,
+        args.tag, timeout, args.min_throughput_ratio, pinned_cpu=pinned_cpu,
     )
     for line in gate_lines:
         print(line)

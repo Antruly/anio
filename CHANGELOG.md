@@ -41,21 +41,28 @@ Entries are generated from conventional commit subjects.
   `ANIO_SIMD_DISABLE=1` scalar paths with repetitions, validates cross-path/
   profile parity, and writes schema-1
   `bench/results/<date>-simd-<tag>.json` + `.md` with raw timings, medians,
-  throughput ratios, comparison cells and a truthful
-  `GATE status=PASS|FAIL` (default report-only threshold `0`, configurable
-  `--min-throughput-ratio`). `tests/anio_simd_bench_smoke.py` and
+  throughput ratios, comparison cells and a truthful `GATE status=PASS|FAIL`.
+  The default gate is a no-regression criterion: every `(cpu, workload)` cell
+  records `throughput_ratio` and `throughput_pass` (`ratio >=
+  min_throughput_ratio`, default `0.97`, finite and `> 0`; `0` is rejected),
+  and the gate block records `status`, `min_throughput_ratio`, criterion text
+  and a `failed_cells` list. `tests/anio_simd_bench_smoke.py` and
   `make simd-bench-test` cover interpreter/native/`--cpu native`/scalar-forced
   parity, caps `path=1 features=7 width=32` vs `path=0 features=1 width=0`,
-  native ASan/LSan, invalid arguments, schema-1 JSON/Markdown validation and a
-  strict negative gate; `make simd-bench` runs the full `baseline`+`native`
-  benchmark. Committed measured artifact
+  native ASan/LSan, invalid arguments, schema-1 JSON/Markdown validation, a
+  positive case on the default 0.97 threshold (threshold printed) and a strict
+  negative gate with non-empty `failed_cells`; `make simd-bench` runs the full
+  `baseline`+`native` benchmark. `find_header_end` now scans CR/LF inline
+  with `u8x32` blocks instead of calling the public `find_newline` dispatch
+  (`env_get` per header line), lifting the earlier 0.37-0.38x regression to
+  3.48-3.65x. Committed measured artifact
   `bench/results/2026-12-22-simd-zwy-unbuntu26.json`: scalar/SIMD parity PASS
-  for all 12 workloads, native `--cpu native` speedups up to 75.7x
-  (`utf8_valid`), 39.1x (`find_any`), 24.8x (`find_newline`), 19.4x
-  (`copy_bytes`), 16.9x (`fill_bytes`), 1.25-1.28x (`classify_mask`), ~1.0x
-  (`fnv1a64`/`adler32`), and a recorded `find_header_end` regression
-  (0.37-0.38x from per-line public-dispatch env checks on a short-line header
-  buffer). No Phase 2 +30-50% or non-Linux claim is made. Updated
+  for all 12 workloads, default 0.97 gate PASS with no failed cells, native
+  `--cpu native` speedups up to 70.7x (`utf8_valid`), 37.7x (`find_any`),
+  25.5x (`find_newline`), 20.0x (`copy_bytes`), 18.4x (`fill_bytes`), 19.1x
+  (`find_class`), 19.4x (`find_byte`), 5.0x (`count_byte`), 3.48x
+  (`find_header_end`), 1.21x (`classify_mask`), ~1.0x
+  (`fnv1a64`/`adler32`). No Phase 2 +30-50% or non-Linux claim is made. Updated
   `docs/API.md`, `docs/STABLE_API.md`, `docs/OP_MODEL.md`,
   `docs/BENCHMARKS.md`, `docs/ROADMAP.md`, `docs/ANLANG.md`,
   `docs/STDLIB_CONTRACT.md`, `docs/REFERENCE_IMPLS.md` and `CHANGELOG.md`.

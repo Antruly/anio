@@ -13,8 +13,10 @@ Covers:
 - ``bench/simd_runner.py`` quick benchmark for ``baseline`` and ``native`` CPU
   profiles producing schema-1 JSON + Markdown with recomputed medians,
   throughput, per-repetition raw timings, parity blocks and truthful
-  PASS/FAIL gate output (including a strict negative gate that must exit
-  non-zero with measured values).
+  PASS/FAIL gate output. The positive case runs with the default no-regression
+  criterion (``--min-throughput-ratio 0.97``) and prints the threshold it
+  used; a strict negative gate must exit non-zero with a non-empty
+  ``failed_cells`` list and measured values.
 
 Run from the repository root:
     python3 tests/anio_simd_bench_smoke.py
@@ -25,6 +27,7 @@ Environment:
 """
 import datetime
 import json
+import math
 import os
 import subprocess
 import sys
@@ -250,7 +253,8 @@ def run_native(exe, env, byte_count, iterations, stage, san_env=None):
 
 
 def validate_runner_payload(payload, json_path, md_path, stem, cpus, reps,
-                            byte_count, iterations, tag, label):
+                            byte_count, iterations, tag, label,
+                            expected_min_ratio=None):
     if payload.get("schema") != 1:
         fail(f"{label}: schema must be 1")
     if payload.get("mode") != "quick":
@@ -291,6 +295,9 @@ def validate_runner_payload(payload, json_path, md_path, stem, cpus, reps,
         if m["median_elapsed_ns"] != med:
             fail(f"{label}: median not recomputed from raw reps: {row}")
         expected_tput = m["bytes"] * m["iterations"] * 1e9 / med
+        if not math.isfinite(m["throughput_bytes_per_s"]) or \
+                m["throughput_bytes_per_s"] <= 0:
+            fail(f"{label}: non-finite/zero throughput: {row}")
         if abs(m["throughput_bytes_per_s"] - expected_tput) > 1e-3:
             fail(f"{label}: throughput not recomputed: {row}")
         if m.get("parity") != "ok":
@@ -349,13 +356,28 @@ def validate_runner_payload(payload, json_path, md_path, stem, cpus, reps,
     min_ratio = gate.get("criteria", {}).get("min_throughput_ratio")
     if min_ratio is None:
         fail(f"{label}: gate criteria missing")
+    if gate.get("min_throughput_ratio") != min_ratio:
+        fail(f"{label}: gate top-level min_throughput_ratio missing/mismatch")
+    if min_ratio <= 0.0:
+        fail(f"{label}: gate threshold must be > 0, got {min_ratio}")
+    if expected_min_ratio is not None and min_ratio != expected_min_ratio:
+        fail(f"{label}: gate threshold {min_ratio} != expected "
+             f"{expected_min_ratio}")
+    if not gate.get("criterion"):
+        fail(f"{label}: gate criterion text missing")
     if len(gate.get("rows", [])) != len(cpus) * len(WORKLOADS):
         fail(f"{label}: gate rows mismatch")
+    failed_cells = gate.get("failed_cells")
+    if not isinstance(failed_cells, list):
+        fail(f"{label}: gate failed_cells list missing")
+    expected_failed = []
     for cell in gate.get("rows", []):
         if cell.get("status") not in ("pass", "fail", "skip"):
             fail(f"{label}: bad gate cell: {cell}")
         if "throughput_ratio" not in cell:
             fail(f"{label}: gate cell missing ratio: {cell}")
+        if not isinstance(cell.get("throughput_pass"), bool):
+            fail(f"{label}: gate cell throughput_pass must be bool: {cell}")
         cpu = cell["cpu"]
         name = cell["workload"]
         sm = by_key[(cpu, "scalar", name)]["metrics"]
@@ -364,16 +386,33 @@ def validate_runner_payload(payload, json_path, md_path, stem, cpus, reps,
                  sm["throughput_bytes_per_s"])
         if abs(ratio - cell["throughput_ratio"]) > 1e-6:
             fail(f"{label}: gate ratio not recomputed for {cpu}/{name}")
-        expected_status = "pass" if ratio >= min_ratio else "fail"
+        expected_ok = ratio >= min_ratio
+        expected_status = "pass" if expected_ok else "fail"
+        if cell["throughput_pass"] is not expected_ok:
+            fail(f"{label}: gate throughput_pass inconsistent for "
+                 f"{cpu}/{name}")
         if cell["status"] != expected_status:
             fail(f"{label}: gate cell status inconsistent for {cpu}/{name}")
+        if not expected_ok:
+            expected_failed.append((cpu, name))
+    failed_keys = [(f.get("cpu"), f.get("workload")) for f in failed_cells]
+    if failed_keys != expected_failed:
+        fail(f"{label}: gate failed_cells mismatch: {failed_keys} != "
+             f"{expected_failed}")
+    expected_overall = "FAIL" if expected_failed else "PASS"
+    if gate.get("status") != expected_overall:
+        fail(f"{label}: gate status {gate.get('status')} != {expected_overall}")
     if not md_path.is_file():
         fail(f"{label}: Markdown missing at {md_path}")
     md = md_path.read_text(encoding="utf-8")
     for needle in ("# anio.simd benchmark", "Parity: **pass**",
+                   f"Gate: **{gate['status']}**",
                    "Scalar MB/s", "SIMD MB/s"):
         if needle not in md:
             fail(f"{label}: Markdown missing {needle!r}")
+    for cpu, name in expected_failed:
+        if f"`{cpu}/{name}`" not in md:
+            fail(f"{label}: Markdown missing failed cell {cpu}/{name}")
     for name in WORKLOADS:
         if f"`{name}`" not in md:
             fail(f"{label}: Markdown missing workload {name}")
@@ -507,18 +546,19 @@ def main():
 
         # Runner quick benchmark across baseline and native profiles.
         cpus = ["baseline", "native"]
-        reps = 2
-        bench_bytes = 4096
-        bench_iters = 8
+        reps = 5
+        bench_bytes = 16384
+        bench_iters = 128
         tag = "smoke"
         pos_dir = tmp / "positive"
+        # Positive case deliberately omits --min-throughput-ratio so the
+        # default no-regression criterion (0.97) is what is exercised.
         pos = subprocess.run(
             [sys.executable, str(RUNNER), "--mode", "quick",
              "--bytes", str(bench_bytes),
              "--iterations", str(bench_iters),
              "--reps", str(reps), "--cpus", ",".join(cpus),
-             "--results-dir", str(pos_dir), "--tag", tag,
-             "--min-throughput-ratio", "0.0"],
+             "--results-dir", str(pos_dir), "--tag", tag],
             cwd=str(REPO), env=env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300,
         )
@@ -526,9 +566,12 @@ def main():
             fail(f"runner positive failed rc={pos.returncode}",
                  pos.stdout + pos.stderr)
         pos_text = pos.stdout.decode("utf-8", "replace")
-        for needle in ("GATE status=PASS", "PARITY status=PASS",
+        for needle in ("GATE status=PASS min_throughput_ratio=0.97 "
+                       "failed_cells=0",
+                       "PARITY status=PASS",
                        "GATE CELL cpu=baseline workload=find_byte",
                        "GATE CELL cpu=native workload=adler32",
+                       "throughput_pass=true",
                        "anio simd bench ok"):
             if needle not in pos_text:
                 fail(f"runner positive output missing {needle!r}", pos_text)
@@ -542,9 +585,14 @@ def main():
         payload = json.loads(json_path.read_text(encoding="utf-8"))
         by_key, gate = validate_runner_payload(
             payload, json_path, md_path, stem, cpus, reps, bench_bytes,
-            bench_iters, tag, "positive")
+            bench_iters, tag, "positive", expected_min_ratio=0.97)
         if gate["status"] != "PASS":
             fail(f"positive gate status {gate['status']} != PASS")
+        if gate["failed_cells"]:
+            fail(f"positive gate has failed cells: {gate['failed_cells']}")
+        print("SIMD_BENCH_GATE positive source=default "
+              f"min_throughput_ratio={gate['min_throughput_ratio']} "
+              f"status={gate['status']} failed_cells=0")
         # Caps path semantics recorded in result rows.
         for cpu in cpus:
             srow = by_key[(cpu, "scalar", "find_byte")]
@@ -581,10 +629,46 @@ def main():
         if not neg_json.is_file():
             fail("negative gate JSON missing", neg_text)
         neg_payload = json.loads(neg_json.read_text(encoding="utf-8"))
-        if neg_payload["gate"]["status"] != "FAIL":
+        neg_gate = neg_payload["gate"]
+        if neg_gate["status"] != "FAIL":
             fail("negative gate JSON status must be FAIL")
+        if neg_gate["min_throughput_ratio"] != 999999.0:
+            fail("negative gate threshold not recorded")
+        if not neg_gate.get("failed_cells"):
+            fail("negative gate failed_cells must be non-empty")
+        if len(neg_gate["failed_cells"]) != len(WORKLOADS):
+            fail(f"negative gate expected {len(WORKLOADS)} failed cells, "
+                 f"got {len(neg_gate['failed_cells'])}")
+        for cell in neg_gate["rows"]:
+            if cell.get("throughput_pass") is not False:
+                fail(f"negative gate cell throughput_pass must be false: "
+                     f"{cell}")
+        if not any(f.get("workload") == "find_byte" and
+                   f.get("cpu") == "baseline"
+                   for f in neg_gate["failed_cells"]):
+            fail("negative gate failed_cells missing baseline/find_byte")
         if neg_payload["parity"]["status"] != "pass":
             fail("negative gate parity must still pass")
+        print("SIMD_BENCH_GATE negative source=explicit "
+              f"min_throughput_ratio={neg_gate['min_throughput_ratio']} "
+              f"status={neg_gate['status']} "
+              f"failed_cells={len(neg_gate['failed_cells'])}")
+        # Zero/negative thresholds are rejected instead of bypassing the gate.
+        for bad_ratio in ("0.0", "-1.0"):
+            zero = subprocess.run(
+                [sys.executable, str(RUNNER), "--mode", "quick",
+                 "--cpus", "baseline", "--results-dir",
+                 str(tmp / "zero-gate"),
+                 "--min-throughput-ratio", bad_ratio],
+                cwd=str(REPO), env=env,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+            )
+            if zero.returncode == 0:
+                fail(f"--min-throughput-ratio {bad_ratio} unexpectedly "
+                     "accepted")
+            if b"--min-throughput-ratio" not in zero.stderr:
+                fail(f"--min-throughput-ratio {bad_ratio} missing "
+                     "diagnostic", zero.stderr)
         # Invalid CPU profile rejected before running.
         bad = subprocess.run(
             [sys.executable, str(RUNNER), "--cpus", "bogus",

@@ -238,6 +238,9 @@ make uring-cqe-skip-test
 make simd-scan-test
 make bench-workloads-test
 make evidence-test
+# 2026-12-22 anio.simd scalar-vs-SIMD benchmark (Linux x86_64, native):
+make simd-bench-test
+make simd-bench
 ```
 
 `make evidence-test` validates the committed logs/JSON/PNG markers, runs the
@@ -870,6 +873,31 @@ lenient-gate PASS with no Phase 2 claim; a later local `uring-opt-test` run
 recorded parity gate values near 0.95x throughput / 1.06x p50 on the sampled
 op cell, so no Phase 2 claim is made there either.
 
+### anio.simd scalar-vs-SIMD benchmark
+
+- 证据标记: 本地实测（命令 + 原始输出摘要）
+- 命令: `ANLANG_ROOT=/home/zwy/AnLangCode python3 bench/simd_runner.py
+  --mode full --reps 5 --cpus baseline,native --results-dir bench/results
+  --tag zwy-unbuntu26` (default `min_throughput_ratio=0.97`) and
+  `ANLANG_ROOT=/home/zwy/AnLangCode make simd-bench-test`
+- 退出码: `0` for both
+- 原始输出摘要:
+  - `Parity: **pass** (digest 3480736796330590685, rows 24)`
+  - `Gate: **PASS** (min throughput ratio 0.97; ... failed cells: none)`
+  - `GATE status=PASS min_throughput_ratio=0.97 failed_cells=0 parity=ok`
+  - every gate cell has `throughput_pass=true`; native/baseline
+    `find_header_end` ratios are 3.483x / 3.645x after the inlined SIMD
+    newline scan in `find_header_end`; `fnv1a64`/`adler32` are
+    1.002x/1.047x native and 1.022x/1.028x baseline; all 24 cells pass 0.97
+  - `SIMD_BENCH_GATE positive source=default min_throughput_ratio=0.97
+    status=PASS failed_cells=0`
+  - `SIMD_BENCH_GATE negative source=explicit min_throughput_ratio=999999.0
+    status=FAIL failed_cells=12`
+  - artifacts: `bench/results/2026-12-22-simd-zwy-unbuntu26.json` and
+    `bench/results/2026-12-22-simd-zwy-unbuntu26.md`
+- 未验证（非 x86_64 平台的 `anio.simd` 实测；本 artifact 只覆盖 Linux
+  x86_64 `baseline`/`native` CPU profiles）.
+
 ## Unverified checklist
 
 The following items are explicitly **未验证（unverified；unverified does not
@@ -896,6 +924,8 @@ mean pass）** and must not be cited as local-measured:
   多次中位数 benchmark，以及 expanded workload classes 的完整矩阵验收）.
 - 未验证（真实公网 DNS/证书链与第三方服务；DNS/TLS 本地证据只覆盖本机
   mock resolver 与 loopback TLS server）.
+- 未验证（非 x86_64 平台的 `anio.simd` 实测；2026-12-22 artifact 只覆盖
+  Linux x86_64 `baseline`/`native` CPU profiles）.
 
 ## Known gaps
 

@@ -202,8 +202,10 @@ harness (`bench/simd_runner.py`, `make simd-bench`) and smoke/gate test
 artifact `bench/results/2026-12-22-simd-zwy-unbuntu26.json` (Linux x86_64,
 native `baseline` and `native` CPU profiles, 256 KiB x 128 iterations x 5
 repetitions) reports scalar/SIMD parity PASS for all 12 workloads and large
-measured gains on scan/copy/fill/UTF-8 helpers (native `utf8_valid` 75.7x,
-`find_any` 39.1x, `find_newline` 24.8x), 1.25-1.28x on `classify_mask`, ~1.0x
-on `fnv1a64`/`adler32`, and a 0.37-0.38x `find_header_end` regression from
-per-line public-dispatch env checks. The default gate is report-only; no
-Phase 2 +30-50% or non-Linux claim is made.
+measured gains on scan/copy/fill/UTF-8 helpers (native `utf8_valid` 70.7x,
+`find_any` 37.7x, `find_newline` 25.5x, with double-digit gains on the other
+scan/copy/fill helpers), 3.48x on `find_header_end` after removing per-line
+public-dispatch env checks, 1.21-1.29x on `classify_mask`, and ~1.0x on
+`fnv1a64`/`adler32`. The default
+gate is a no-regression `min_throughput_ratio=0.97` per `(cpu, workload)` cell
+and PASSes all 24 cells; no Phase 2 +30-50% or non-Linux claim is made.
