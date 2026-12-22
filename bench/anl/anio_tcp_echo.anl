@@ -13,7 +13,8 @@
   (import "std/errno.anl" (only eagain))
   (import "std/args.anl" (only (count args_count) (get args_get)))
   (import "std/time.anl" (only monotonic_ns))
-  (import "std/string.anl" (only (equals str_eq) parse_u64_or println_string))
+  (import "std/string.anl"
+    (only (equals str_eq) (repeat str_repeat) parse_u64_or println_string))
   (import "std/io.anl" (only eprintln_string))
 
   ; Loopback TCP echo benchmark for the pure AnLang anio loop + anio.tcp.
@@ -650,16 +651,12 @@
     (let recv_progress (call alloc_buf meta_bytes))
     (let send_ts (call alloc_buf meta_bytes))
 
-    (let fill_i (const u64 0))
-    (let fill_ok (const bool true))
-    (let fill_res (const bool false))
-    (while (and fill_ok (lt fill_i payload_size)) (do
-      (set fill_res (bytes.set_u8 payload_buf fill_i
-                       (cast wrap u32
-                         (cast wrap u8 (band (add fill_i (const u64 97))
-                                             (const u64 127))))))
-      (if (not fill_res) (do (set fill_ok (const bool false))) (do))
-      (set fill_i (add fill_i (const u64 1)))))
+    (let pat "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    (let rres (div (add payload_size (const u64 63)) (const u64 64)))
+    (let reps (match rres (ok v) v (err) (const u64 0)))
+    (let full (call str_repeat pat reps))
+    (let fill_ok (bytes.copy_from_str payload_buf (const u64 0) full
+                     (const u64 0) payload_size))
     (if (not fill_ok)
       (do
         (call fail_msg "anio_tcp_echo: payload fill failed")

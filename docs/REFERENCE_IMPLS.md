@@ -164,6 +164,23 @@ ratio 1.17x). Both results are archived honestly in
 `docs/evidence/ANIO_EVIDENCE.md`; no Phase 1 PASS or Phase 2 claim is made from
 these loaded-host reruns.
 
+**Workload expansion status (2026-12-22):** the harness now implements the
+previously missing workload classes with pure-AnLang drivers plus libuv/Asio
+reference drivers: repeating timers (10k timers, 10 fires each), pipelined
+request/response echo (1k connections x 256-deep), positional async file
+read/write (4 KiB/64 KiB/1 MiB sequential/random; libuv `uv_fs_*` threadpool
+vs Asio `asio::thread_pool` completions vs `anio.file.submit_read_at`/
+`submit_write_at`), larger TCP cells (4096 connections and 64 KiB payloads),
+and DNS warm-cache lookups (libuv/Asio have no DNS cache API, so their
+reference drivers implement an equivalent in-process cache table and response
+validation, recorded explicitly as a caveat). `make bench-workloads-test`
+(`tests/anio_bench_workloads_smoke.py`) validates the quick harness rows,
+metrics/Markdown/Phase 2 markers, positional file API in interpreter+native
+modes and interpreter/native parity of the new AnLang drivers. The full
+matrix was not rerun for these new classes on a quiet host, so no Phase 1/2
+acceptance claim is added; Unix-domain sockets and non-loopback workloads
+remain unverified.
+
 **Matrix status (2026-12-22):** the expanded `bench/run.sh --matrix --reps 5`
 matrix at anio engine commit `2fc4ba1` (result artifact
 `bench/results/2026-12-22-zwy-unbuntu26.json`, schema 2) compares timer storm

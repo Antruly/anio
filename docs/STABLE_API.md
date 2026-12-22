@@ -19,7 +19,12 @@ added 2026-12-22; the SIMD scan/copy slice
 (`tests/anio_simd_scan_smoke.py`, `make simd-scan-test`) adds stateless
 buffer classification, newline/header boundary, UTF-8 validation,
 small-buffer copy/fill and FNV-1a/Adler-32 helpers with public scalar
-references and the `ANIO_SIMD_DISABLE` runtime feature check; the batch submit/harvest slice
+references and the `ANIO_SIMD_DISABLE` runtime feature check; the benchmark workload slice adds
+`anio.file.submit_read_at`/`submit_write_at` (worker pool via `std.os.pread`/
+`pwrite`, kinds `8201`/`8202`, `kind_read_at`/`kind_write_at`), the
+repeating-timer/pipeline/file/large-TCP/warm-DNS benchmark workloads and
+`make bench-workloads-test` (`tests/anio_bench_workloads_smoke.py`) without
+changing existing public semantics; the batch submit/harvest slice
 (`tests/anio_uring_batch_smoke.py`, `make uring-batch-test`) adds the batch
 enter/submitted/coalesced/rejected counters and partial/`EINTR`/`EBUSY` retry
 semantics; the negative-case and
@@ -232,8 +237,9 @@ Handle and value conventions:
   NOP. DNS parsed results, resolver
   configs and caches are opaque positive `i64` handles over internal `bytes`
   buffers; `0` is always invalid.
-  `anio.file` reserves kinds `8193..8199` (`open`, `read`, `write`, `append`,
-  `close`, `read_file`, `write_file`) and uses plain ops (`aux3 == 0`).
+  `anio.file` reserves kinds `8193..8202` (`open`, `read`, `write`, `append`,
+  `close`, `read_file`, `write_file`, `stat`, `read_at`, `write_at`) and uses
+  plain ops (`aux3 == 0`).
 - **File pool handle**: positive `i64` returned by `anio.file.pool_new`, backed
   by a `sync.atomic` pointer to a `bytes`-backed pool state (mutex-protected
   job table, queue ring and worker slots; layout internal). `<= 0`, stale and
@@ -243,9 +249,11 @@ Handle and value conventions:
   job table capacity `queue_cap + max_workers`; whole-file operations are
   capped at `anio.file.max_bytes()` = 64 MiB.
 - **File operation results**: successful `submit_open` result is the fd (>0);
-  `submit_read` is bytes read (>=0, 0 EOF); `submit_write` and path
+  `submit_read`/`submit_read_at` are bytes read (>=0, 0 EOF);
+  `submit_write`/`submit_write_at` and path
   `submit_write_file`/`submit_append_file` are bytes written; `submit_close` is
-  `0`; `submit_read_file` is an owned `bytes` handle (>0, read length via
+  `0`; `submit_stat` is `st_size` with metadata via `op_stat_*`;
+  `submit_read_file` is an owned `bytes` handle (>0, read length via
   `bytes.len`, release with `bytes.free`). Failures use result `-1` with error
   set to a positive POSIX errno (except deadline expiry: result `0`, error
   `110`).
@@ -318,8 +326,8 @@ functions in module `anio.op_tcp` (plus **6** private helpers), **3** functions
 in module `anio.worker`, **108** functions in module `anio.dns`
 (plus **59** private helpers), **8** functions in module `anio.dns_tcp`
 (plus **8** private helpers), **51** functions in module `anio.tls` (plus
-**27** private helpers), **83** functions in module `anio.uring`, **28**
-functions in module `anio.file` (plus **47** private helpers) and **41**
+**27** private helpers), **83** functions in module `anio.uring`, **42**
+functions in module `anio.file` (plus **59** private helpers) and **41**
 functions in module `anio.simd` (plus **8** private helpers). Every row below
 is `stable`.
 Effects note for `anio.dns`: pure constants (`qtype_*`, `qclass_in`,
@@ -815,7 +823,10 @@ the loop thread; worker threads never touch loop state. See [OP_MODEL.md](OP_MOD
 | `pool_live_jobs(pool i64) -> u64` | `alloc task` | Queued/running/unharvested job count; `0` for invalid/freed pool. | stable (additive) |
 | `submit_open(loop, pool, path string, mode string, token u64, deadline_ms i64) -> i64` | `io alloc task` | Submit open with `r`/`rb`, `w`/`wb` or `a`/`ab`; completion `result = fd (>0), error 0` or `result -1, error errno`. Invalid path/mode complete the returned op with `EINVAL`/`ENAMETOOLONG`; submission refusal returns `-1`. | stable (additive) |
 | `submit_read(loop, pool, fd i64, buf i64, buf_off u64, max_len u64, token u64, deadline_ms i64) -> i64` | `io alloc task` | Submit chunked read from `fd` into caller-owned `bytes` buffer `buf[buf_off..buf_off+max_len)` (logical length unchanged; buffer must stay live while pending). Completion `result = bytes read (0 EOF), error 0` or `result -1, error errno` (`EINVAL` invalid buffer/range at submit; `EBADF` bad fd). | stable (additive) |
+| `submit_read_at(loop, pool, fd i64, buf i64, buf_off u64, max_len u64, offset u64, token u64, deadline_ms i64) -> i64` | `io alloc task` | Submit positional read from `fd` at byte `offset` (worker-pool `pread`, fd offset unchanged) into caller-owned `bytes` `buf[buf_off..buf_off+max_len)`; completion `result = bytes read (0 EOF), error 0` or `result -1, error errno` (`EINVAL` invalid buffer/range/offset overflow, `EBADF` bad fd). | stable (additive) |
 | `submit_write(loop, pool, fd i64, data string, token u64, deadline_ms i64) -> i64` | `io alloc task` | Submit write of copied `data` to `fd`; completion `result = bytes written, error 0` or `result -1, error errno`; data above 64 MiB completes with `EFBIG`. | stable (additive) |
+| `submit_write_at(loop, pool, fd i64, data string, offset u64, token u64, deadline_ms i64) -> i64` | `io alloc task` | Submit positional write of copied `data` at byte `offset` (worker-pool `pwrite`, fd offset unchanged); completion `result = bytes written, error 0` or `result -1, error errno` (`EBADF`, `EFBIG` above 64 MiB, `EINVAL` offset/range overflow). | stable (additive) |
+| `submit_stat(loop, pool, path string, token u64, deadline_ms i64) -> i64` | `io alloc task` | Submit async stat (io_uring STATX or worker fallback); completion `result = size (>=0), error 0` or `result -1, error errno`; mode/mtime/kind via `op_stat_mode`/`op_stat_mtime`/`op_stat_kind`. | stable (additive) |
 | `submit_close(loop, pool, fd i64, token u64, deadline_ms i64) -> i64` | `io alloc task` | Submit close of `fd`; completion `result 0, error 0` or `result -1, error errno` (`EBADF`). | stable (additive) |
 | `submit_read_file(loop, pool, path string, token u64, deadline_ms i64) -> i64` | `io alloc task` | Submit whole-file read (1 MiB chunks, binary-safe, max `max_bytes()`). Completion `result = owned bytes handle (>0), error 0` (read length via `bytes.len`; free the handle with `bytes.free` after inspection) or `result -1, error errno` (`ENOENT`/`EACCES`/`EISDIR`/`EFBIG`/`EINVAL`/`ENAMETOOLONG`). | stable (additive) |
 | `submit_write_file(loop, pool, path string, data string, token u64, deadline_ms i64) -> i64` | `io alloc task` | Submit create/truncate write of all `data` (max `max_bytes()`); completion `result = bytes written, error 0` or `result -1, error errno`. | stable (additive) |
@@ -825,6 +836,7 @@ the loop thread; worker threads never touch loop state. See [OP_MODEL.md](OP_MOD
 | `harvest(loop, pool i64) -> u64` | `io alloc task` | Drain finished worker jobs into the loop completion queue (`op_finish`) and return delivered count. Cancelled/timed-out/stale results are freed and dropped; a full 4096-record completion queue defers delivery to a later harvest. `0` for invalid pool/loop mismatch. | stable (additive) |
 | `poll(loop, pool i64, timeout_ms i64) -> i64` | `io alloc task` | Run `anio.poll(loop, timeout_ms)` and then harvest finished file jobs; returns the `anio.poll` ready-event count (`-1` on syscall error). Deadline expiry uses the loop's normal `err_timeout()` completion. | stable (additive) |
 | `op_data(loop i64, op i64) -> string` | `io alloc` | Copy of the result bytes for a completed `submit_read_file` op; empty for pending/error/other/unknown ops. Does not free the result handle. | stable (additive) |
+| `op_stat_mode(loop i64, op i64) -> i64` / `op_stat_mtime(loop i64, op i64) -> i64` / `op_stat_kind(loop i64, op i64) -> u64` | `io alloc` | Metadata for a completed successful `submit_stat` op (`mode & 07777`, mtime seconds, kind 1 regular/2 dir/3 symlink/4 other); `-1`/`0` otherwise. | stable (additive) |
 | `max_bytes() -> u64` | `(effects)` | Whole-file operation byte cap `67108864` (64 MiB). | stable (additive) |
 | `kind_open() -> u32` | `(effects)` | Kind `8193`. | stable (additive) |
 | `kind_read() -> u32` | `(effects)` | Kind `8194`. | stable (additive) |
@@ -833,6 +845,9 @@ the loop thread; worker threads never touch loop state. See [OP_MODEL.md](OP_MOD
 | `kind_close() -> u32` | `(effects)` | Kind `8197`. | stable (additive) |
 | `kind_read_file() -> u32` | `(effects)` | Kind `8198`. | stable (additive) |
 | `kind_write_file() -> u32` | `(effects)` | Kind `8199`. | stable (additive) |
+| `kind_stat() -> u32` | `(effects)` | Kind `8200`. | stable (additive) |
+| `kind_read_at() -> u32` | `(effects)` | Kind `8201`. | stable (additive) |
+| `kind_write_at() -> u32` | `(effects)` | Kind `8202`. | stable (additive) |
 
 ### Module `anio.simd` (`src/anio_simd.anl`)
 
@@ -1603,6 +1618,7 @@ ANLANG_ROOT=/home/zwy/AnLangCode make mem-test      # tests/anio_mem_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make uring-test    # tests/anio_uring_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make uring-stress-test # tests/anio_uring_stress_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make bench-matrix-test # tests/anio_bench_matrix_smoke.py
+ANLANG_ROOT=/home/zwy/AnLangCode make bench-workloads-test # tests/anio_bench_workloads_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make uring-bench-test # tests/anio_uring_bench_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make uring-busypoll-test # tests/anio_uring_busypoll_smoke.py
 ```

@@ -37,10 +37,30 @@ FULL_CONFIG = {
     "reps": 5,
     "timer": {"timers": 100000, "delay_ms": 0},
     "timer_cancel": {"timers": 10000},
+    "timer_repeat": {"timers": 10000, "repeat_ms": 10, "fires": 10},
     "tcp": {
         "connections": [1, 64, 256],
         "payloads": [64, 4096],
         "messages": 200,
+        "extra_cells": [
+            {"connections": 4096, "messages": 20, "payload": 64},
+            {"connections": 1, "messages": 50, "payload": 65536},
+            {"connections": 64, "messages": 20, "payload": 65536},
+        ],
+    },
+    "pipeline": {
+        "connections": 1000,
+        "depth": 256,
+        "messages": 256,
+        "payload": 64,
+    },
+    "file": {
+        "sizes": [4096, 65536, 1048576],
+        "patterns": ["seq", "rand"],
+        "ops": ["read", "write"],
+        "counts": {"4096": 1024, "65536": 256, "1048576": 64},
+        "workers": 4,
+        "inflight": 16,
     },
     "udp": {
         "connections": [1, 64, 256],
@@ -48,6 +68,7 @@ FULL_CONFIG = {
         "messages": 200,
     },
     "dns": {"lookups": 1000},
+    "dns_cache": {"lookups": 1000, "entries": 64},
     "rss": {"timers": 1000, "connections": 1000, "payload": 64},
 }
 
@@ -56,10 +77,29 @@ MODE_CONFIG = {
         "reps": 1,
         "timer": {"timers": 200, "delay_ms": 0},
         "timer_cancel": {"timers": 200},
+        "timer_repeat": {"timers": 50, "repeat_ms": 2, "fires": 3},
         "tcp": {
             "connections": [1, 64, 256],
             "payloads": [64, 4096],
             "messages": 1,
+            "extra_cells": [
+                {"connections": 16, "messages": 1, "payload": 64},
+                {"connections": 1, "messages": 1, "payload": 65536},
+            ],
+        },
+        "pipeline": {
+            "connections": 4,
+            "depth": 8,
+            "messages": 8,
+            "payload": 64,
+        },
+        "file": {
+            "sizes": [4096],
+            "patterns": ["seq", "rand"],
+            "ops": ["read", "write"],
+            "counts": {"4096": 16},
+            "workers": 4,
+            "inflight": 4,
         },
         "udp": {
             "connections": [1, 16],
@@ -67,6 +107,7 @@ MODE_CONFIG = {
             "messages": 1,
         },
         "dns": {"lookups": 16},
+        "dns_cache": {"lookups": 16, "entries": 8},
         "rss": {"timers": 200, "connections": 64, "payload": 64},
     },
     "full": copy.deepcopy(FULL_CONFIG),
@@ -96,9 +137,13 @@ IMPL_META = {
 WORKLOAD_LABELS = {
     "timer": "Loop/timer storm (one-shot timers)",
     "timer_cancel": "Timer cancellation",
+    "timer_repeat": "Repeating timer storm",
     "tcp": "TCP echo",
+    "pipeline": "Pipelined request/response echo",
+    "file": "Async file read/write",
     "udp": "UDP echo",
     "dns": "DNS burst (local mock resolver)",
+    "dns_cache": "DNS warm-cache lookups",
     "rss": "RSS per 1k timers/connections",
 }
 
@@ -341,9 +386,13 @@ def expected_spec(workload, params):
         return driver, "fired", params["timers"]
     if driver == "timer_cancel":
         return driver, "cancelled", params["timers"]
-    if driver in ("tcp", "udp"):
+    if driver == "timer_repeat":
+        return driver, "fired", params["timers"] * params["fires"]
+    if driver in ("tcp", "udp", "pipeline"):
         return driver, "completed", params["connections"] * params["messages"]
-    if driver == "dns":
+    if driver == "file":
+        return driver, "completed", params["ops"]
+    if driver in ("dns", "dns_cache"):
         return driver, "completed", params["lookups"]
     raise ValueError(f"unknown workload {workload}")
 
@@ -357,16 +406,45 @@ def build_argv(impl, workload, path, params, meta, base_env):
         ]
     elif driver == "timer_cancel":
         args = ["--timers", str(params["timers"])]
+    elif driver == "timer_repeat":
+        args = [
+            "--timers", str(params["timers"]),
+            "--repeat-ms", str(params["repeat_ms"]),
+            "--fires", str(params["fires"]),
+        ]
     elif driver in ("tcp", "udp"):
         args = [
             "--connections", str(params["connections"]),
             "--messages", str(params["messages"]),
             "--payload", str(params["payload"]),
         ]
+    elif driver == "pipeline":
+        args = [
+            "--connections", str(params["connections"]),
+            "--depth", str(params["depth"]),
+            "--messages", str(params["messages"]),
+            "--payload", str(params["payload"]),
+        ]
+    elif driver == "file":
+        args = [
+            "--size", str(params["size"]),
+            "--ops", str(params["ops"]),
+            "--pattern", str(params["pattern"]),
+            "--op", str(params["op"]),
+            "--workers", str(params["workers"]),
+            "--inflight", str(params["inflight"]),
+        ]
     elif driver == "dns":
         args = [
             "--lookups", str(params["lookups"]),
             "--port", str(meta.get("dns_port", "0")),
+            "--timeout-ms", "5000",
+        ]
+    elif driver == "dns_cache":
+        args = [
+            "--lookups", str(params["lookups"]),
+            "--port", str(meta.get("dns_port", "0")),
+            "--entries", str(params["entries"]),
             "--timeout-ms", "5000",
         ]
     else:
@@ -405,7 +483,7 @@ def execute_row(impl, workload, params, status_info, meta, reps, timeout_s,
         row["reason"] = f"driver binary/module missing: {path or '(empty path)'}"
         return row
     driver, expected_key, expected_count = expected_spec(workload, params)
-    if driver == "dns" and not meta.get("dns_port"):
+    if driver in ("dns", "dns_cache") and not meta.get("dns_port"):
         row["reason"] = (
             "DNS mock resolver unavailable: "
             + (meta.get("dns_mock_error") or "not started")
@@ -440,7 +518,8 @@ def execute_row(impl, workload, params, status_info, meta, reps, timeout_s,
                 f"{expected_key}={parsed.get(expected_key)} expected {expected_count}"
             )
             return row
-        if driver == "dns" and parsed.get("validated") != expected_count:
+        if driver in ("dns", "dns_cache", "file") and \
+                parsed.get("validated") != expected_count:
             row["reason"] = (
                 f"incomplete validation on rep {rep + 1}: "
                 f"validated={parsed.get('validated')} expected {expected_count}"
@@ -502,16 +581,20 @@ def execute_row(impl, workload, params, status_info, meta, reps, timeout_s,
         if all(opt_key in r and isinstance(r[opt_key], int)
                for r in run_records):
             metrics[opt_key] = median_int([r[opt_key] for r in run_records])
-    if driver in ("tcp", "udp"):
+    if driver in ("tcp", "udp", "pipeline"):
         metrics["bytes_per_s"] = round(
             metrics["throughput_per_s"] * params["payload"] * 2.0, 3
         )
-    if driver in ("timer", "timer_cancel"):
+    elif driver == "file":
+        metrics["bytes_per_s"] = round(
+            metrics["throughput_per_s"] * params["size"], 3
+        )
+    if driver in ("timer", "timer_cancel", "timer_repeat"):
         if params.get("timers", 0) > 0:
             metrics["rss_kb_per_1k_timers"] = round(
                 metrics["max_rss_kb"] * 1000.0 / params["timers"], 3
             )
-    elif driver in ("tcp", "udp"):
+    elif driver in ("tcp", "udp", "pipeline"):
         if params.get("connections", 0) > 0:
             metrics["rss_kb_per_1k_connections"] = round(
                 metrics["max_rss_kb"] * 1000.0 / params["connections"], 3
@@ -672,11 +755,9 @@ def compute_phase2(rows, gate):
         and gate["status"] == "PASS"
     )
     unverified = [
-        "pipelined request/response (no bench driver; workload class unverified)",
-        "file read/write (no async file module in this tree; workload class unverified)",
-        "repeating timers 10k (driver not implemented; unverified)",
-        "TCP 4096 connections / 64 KiB payloads (cells not in harness; unverified)",
-        "DNS warm-cache lookups (cache benchmark not compared; unverified)",
+        "Unix-domain sockets (no async Unix-socket module/workload in this tree; unverified)",
+        "non-loopback / cross-host network workloads (loopback only; unverified)",
+        "DNS warm-cache reference drivers use an equivalent in-process cache table because libuv/Asio expose no DNS cache API (cross-stack network cache parity unverified)",
     ]
     status = "MET" if (throughput_target_met or latency_target_met) else "NOT_MET"
     if status == "MET":
@@ -697,8 +778,7 @@ def compute_phase2(rows, gate):
             f">=3 classes >= +0.30; got {classes_30} classes >= +0.30 and "
             f"{classes_50} >= +0.50); p99 reduction geomean="
             f"{reduction:+.4f} (target >= +0.30 with >=3 classes); "
-            "pipelined request/response, file I/O, repeating timers and "
-            "larger TCP cells are unverified."
+            "Unix-domain sockets and non-loopback workloads remain unverified."
         )
     return {
         "phase": "Phase 2 (+30-50% target)",
@@ -721,8 +801,8 @@ def compute_phase2(rows, gate):
         "latency_target_met": latency_target_met,
         "target_classes": {
             "tcp_echo": "measured",
-            "pipelined_request_response": "unverified",
-            "file_io": "unverified",
+            "pipelined_request_response": "measured",
+            "file_io": "measured",
         },
         "unverified_workloads": unverified,
         "status": status,
@@ -809,6 +889,28 @@ def render_markdown(payload):
             )
     lines.append("")
 
+    repeat_rows = [r for r in payload["results"] if r["workload"] == "timer_repeat"]
+    lines.append("## Repeating timer storm")
+    lines.append("")
+    lines.append("| Impl | Backend | Timers | Fires | Repeat (ms) | Status | Throughput (ticks/s) | p50 latency | p99 latency | Max latency | CPU% | Max RSS | Notes |")
+    lines.append("| --- | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
+    for row in repeat_rows:
+        p = row["params"]
+        if row["status"] == "ok":
+            m = row["metrics"]
+            lines.append(
+                f"| {row['impl']} | {row['backend']} | {p['timers']} | {p['fires']} | {p['repeat_ms']} | ok | "
+                f"{fmt_rate(m['throughput_per_s'])} | {fmt_ns(m['p50_ns'])} | "
+                f"{fmt_ns(m['p99_ns'])} | {fmt_ns(m['max_ns'])} | "
+                f"{m['cpu_percent']:.1f}% | {fmt_rss(m['max_rss_kb'])} | |"
+            )
+        else:
+            lines.append(
+                f"| {row['impl']} | {row['backend']} | {p['timers']} | {p['fires']} | {p['repeat_ms']} | failed | "
+                f"- | - | - | - | - | - | {row['reason']} |"
+            )
+    lines.append("")
+
     tcp_rows = [r for r in payload["results"] if r["workload"] == "tcp"]
     lines.append("## TCP echo")
     lines.append("")
@@ -829,6 +931,55 @@ def render_markdown(payload):
             lines.append(
                 f"| {p['connections']} | {p['payload']} B | {p['messages']} | "
                 f"{row['impl']} | {row['backend']} | failed | - | - | - | - | - | "
+                f"{row['reason']} |"
+            )
+    lines.append("")
+
+    pipeline_rows = [r for r in payload["results"] if r["workload"] == "pipeline"]
+    lines.append("## Pipelined request/response echo")
+    lines.append("")
+    lines.append("| Conns | Depth | Payload | Impl | Backend | Status | Throughput (req/s) | p50 latency | p99 latency | Max latency | CPU% | Max RSS | Notes |")
+    lines.append("| ---: | ---: | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
+    for row in pipeline_rows:
+        p = row["params"]
+        if row["status"] == "ok":
+            m = row["metrics"]
+            lines.append(
+                f"| {p['connections']} | {p['depth']} | {p['payload']} B | "
+                f"{row['impl']} | {row['backend']} | ok | "
+                f"{fmt_rate(m['throughput_per_s'])} | {fmt_ns(m['p50_ns'])} | "
+                f"{fmt_ns(m['p99_ns'])} | {fmt_ns(m['max_ns'])} | "
+                f"{m['cpu_percent']:.1f}% | {fmt_rss(m['max_rss_kb'])} | |"
+            )
+        else:
+            lines.append(
+                f"| {p['connections']} | {p['depth']} | {p['payload']} B | "
+                f"{row['impl']} | {row['backend']} | failed | - | - | - | - | - | - | "
+                f"{row['reason']} |"
+            )
+    lines.append("")
+
+    file_rows = [r for r in payload["results"] if r["workload"] == "file"]
+    lines.append("## Async file read/write")
+    lines.append("")
+    lines.append("| Op | Pattern | Size | Ops | Impl | Backend | Status | Throughput (ops/s) | MB/s | p50 latency | p99 latency | CPU% | Max RSS | Notes |")
+    lines.append("| --- | --- | ---: | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
+    for row in file_rows:
+        p = row["params"]
+        if row["status"] == "ok":
+            m = row["metrics"]
+            mb_s = m.get("bytes_per_s", 0.0) / 1e6
+            lines.append(
+                f"| {p['op']} | {p['pattern']} | {p['size']} B | {p['ops']} | "
+                f"{row['impl']} | {row['backend']} | ok | "
+                f"{fmt_rate(m['throughput_per_s'])} | {mb_s:,.1f} | "
+                f"{fmt_ns(m['p50_ns'])} | {fmt_ns(m['p99_ns'])} | "
+                f"{m['cpu_percent']:.1f}% | {fmt_rss(m['max_rss_kb'])} | |"
+            )
+        else:
+            lines.append(
+                f"| {p['op']} | {p['pattern']} | {p['size']} B | {p['ops']} | "
+                f"{row['impl']} | {row['backend']} | failed | - | - | - | - | - | - | "
                 f"{row['reason']} |"
             )
     lines.append("")
@@ -876,6 +1027,29 @@ def render_markdown(payload):
         else:
             lines.append(
                 f"| {p['lookups']} | {row['impl']} | {row['backend']} | failed | "
+                f"- | - | - | - | - | - | {row['reason']} |"
+            )
+    lines.append("")
+
+    dns_cache_rows = [r for r in payload["results"] if r["workload"] == "dns_cache"]
+    lines.append("## DNS warm-cache lookups")
+    lines.append("")
+    lines.append("| Lookups | Entries | Impl | Backend | Status | Throughput (lookups/s) | p50 latency | p99 latency | Max latency | CPU% | Max RSS | Notes |")
+    lines.append("| ---: | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
+    for row in dns_cache_rows:
+        p = row["params"]
+        if row["status"] == "ok":
+            m = row["metrics"]
+            lines.append(
+                f"| {p['lookups']} | {p['entries']} | {row['impl']} | {row['backend']} | ok | "
+                f"{fmt_rate(m['throughput_per_s'])} | {fmt_ns(m['p50_ns'])} | "
+                f"{fmt_ns(m['p99_ns'])} | {fmt_ns(m['max_ns'])} | "
+                f"{m['cpu_percent']:.1f}% | {fmt_rss(m['max_rss_kb'])} | "
+                f"validated={m.get('validated', '-')} |"
+            )
+        else:
+            lines.append(
+                f"| {p['lookups']} | {p['entries']} | {row['impl']} | {row['backend']} | failed | "
                 f"- | - | - | - | - | - | {row['reason']} |"
             )
     lines.append("")
@@ -1096,9 +1270,9 @@ def main():
     dns_mock_proc = None
     dns_mock_info = None
     dns_mock_error = ""
-    need_dns = len(cfg.get("dns", {})) > 0 and any(
-        status_map.get((IMPL_META[i]["status_key"], "dns"), {}).get("status") == "ok"
-        for i in impls
+    need_dns = (len(cfg.get("dns", {})) > 0 or len(cfg.get("dns_cache", {})) > 0) and any(
+        status_map.get((IMPL_META[i]["status_key"], w), {}).get("status") == "ok"
+        for i in impls for w in ("dns", "dns_cache")
     )
     if need_dns:
         dns_mock_proc, dns_mock_info, dns_mock_error = start_dns_mock(repo, allowed_cpus)
@@ -1110,6 +1284,7 @@ def main():
     cells = []
     cells.append(("timer", dict(cfg["timer"])))
     cells.append(("timer_cancel", dict(cfg["timer_cancel"])))
+    cells.append(("timer_repeat", dict(cfg["timer_repeat"])))
     for connections in cfg["tcp"]["connections"]:
         for payload in cfg["tcp"]["payloads"]:
             cells.append(("tcp", {
@@ -1117,6 +1292,21 @@ def main():
                 "messages": cfg["tcp"]["messages"],
                 "payload": payload,
             }))
+    for extra in cfg["tcp"].get("extra_cells", []):
+        cells.append(("tcp", dict(extra)))
+    cells.append(("pipeline", dict(cfg["pipeline"])))
+    for size in cfg["file"]["sizes"]:
+        count = cfg["file"]["counts"][str(size)]
+        for pattern in cfg["file"]["patterns"]:
+            for fop in cfg["file"]["ops"]:
+                cells.append(("file", {
+                    "size": size,
+                    "ops": count,
+                    "pattern": pattern,
+                    "op": fop,
+                    "workers": cfg["file"]["workers"],
+                    "inflight": cfg["file"]["inflight"],
+                }))
     for connections in cfg["udp"]["connections"]:
         for payload in cfg["udp"]["payloads"]:
             cells.append(("udp", {
@@ -1125,6 +1315,7 @@ def main():
                 "payload": payload,
             }))
     cells.append(("dns", dict(cfg["dns"])))
+    cells.append(("dns_cache", dict(cfg["dns_cache"])))
     cells.append(("rss", {
         "kind": "timers",
         "timers": cfg["rss"]["timers"],

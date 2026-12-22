@@ -9,6 +9,40 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- Benchmark workload expansion slice (pure-AnLang drivers, matching libuv/Asio
+  reference drivers, no C/C++ engine code): repeating timer storm
+  (`bench/anl/anio_timer_repeat_bench.anl`, 10k timers x 10 fires x 10 ms,
+  ideal periodic deadline latency), pipelined request/response echo
+  (`bench/anl/anio_pipeline_echo.anl`, 1k connections x 256-deep pipeline),
+  positional async file read/write (`bench/anl/anio_file_bench.anl`, 4 KiB /
+  64 KiB / 1 MiB sequential/random read and write, 4 workers, 16 in-flight),
+  and DNS warm-cache lookups (`bench/anl/anio_dns_cache_bench.anl`, 1k lookups
+  over a warmed 64-entry `anio.dns` TTL cache) with corresponding
+  `bench/ref/{uv,asio}_*` reference drivers. `bench/run.sh` and
+  `bench/runner.py` add `timer_repeat`, `pipeline`, `file`, `dns_cache` and
+  larger TCP cells (4096 connections x 64 B, 1/64 connections x 64 KiB),
+  schema-2 metrics (`bytes_per_s`, `validated`, timer RSS), new Markdown
+  tables and updated Phase 2 target-class/unverified reporting; libuv/Asio
+  DNS warm-cache references use an equivalent in-process cache table because
+  those libraries expose no DNS cache API (caveat recorded in
+  `unverified_workloads`).
+- `anio.file` positional read/write API in `src/anio_file.anl`:
+  `submit_read_at(loop, pool, fd, buf, buf_off, max_len, offset, token,
+  deadline_ms)` and `submit_write_at(loop, pool, fd, data, offset, token,
+  deadline_ms)` plus `kind_read_at()` = `8201` and `kind_write_at()` = `8202`
+  (`io alloc task`, worker-pool `std.os.pread`/`pwrite` without changing the
+  fd offset, 1 MiB chunks, `INT64_MAX` range validation `EINVAL`, `EBADF`
+  bad-fd errors, unchanged deadline/cancel/harvest semantics).
+- `tests/anio_bench_workloads_smoke.py` and `make bench-workloads-test`:
+  validates the expanded quick harness JSON/Markdown/metrics/Phase 2 markers,
+  positional `anio.file` read/write correctness in interpreter+native modes,
+  and interpreter/native parity of the four new pure-AnLang benchmark drivers.
+  Updated `docs/API.md`, `docs/STABLE_API.md`, `docs/OP_MODEL.md`,
+  `docs/BENCHMARKS.md`, `docs/ROADMAP.md`, `docs/REFERENCE_IMPLS.md` and
+  `CHANGELOG.md`. Adds `bench/run.sh` driver build caching (mtime-based,
+  overridable with `ANIO_BENCH_REBUILD=1`) so repeated harness/test runs reuse
+  up-to-date binaries, and `--results-dir DIR` output redirection (used by the
+  smoke test so it does not clobber committed result artifacts).
 - Pure-AnLang `anio.simd` SIMD scan/copy slice (no C/C++ engine code, no
   AnLangCode `std.os` signature change): new stateless module
   `src/anio_simd.anl` with `u8x32`-based `find_byte`/`find_any`/`count_byte`,

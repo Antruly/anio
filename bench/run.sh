@@ -13,6 +13,8 @@
 #   --no-pin           do not pin the harness/children to one CPU
 #   --timeout SEC      per-process timeout in seconds (default quick 120,
 #                      full 600)
+#   --results-dir DIR  write result JSON/Markdown into DIR (default
+#                      bench/results)
 #   -h, --help         show help
 #
 # Builds bench/anl drivers with the project's anlangc and bench/ref drivers
@@ -32,6 +34,7 @@ REPS=""
 ANL_MODE="native"
 NO_PIN="0"
 TIMEOUT="0"
+RESULTS_DIR_ARG=""
 
 usage() {
   sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -82,6 +85,14 @@ while [ $# -gt 0 ]; do
       TIMEOUT="$2"
       shift 2
       ;;
+    --results-dir)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then
+        echo "bench/run.sh: --results-dir requires a value" >&2
+        exit 2
+      fi
+      RESULTS_DIR_ARG="$2"
+      shift 2
+      ;;
     -h|--help)
       usage
       exit 0
@@ -115,7 +126,7 @@ ANLANG="${ANLANG_ROOT}/build/anlangc"
 STDLIB="${ANLANG_ROOT}/anlang/lib"
 BUILD_DIR="${SCRIPT_DIR}/build"
 DEPS_DIR="${SCRIPT_DIR}/.deps"
-RESULTS_DIR="${SCRIPT_DIR}/results"
+RESULTS_DIR="${RESULTS_DIR_ARG:-${SCRIPT_DIR}/results}"
 STATUS_FILE="${BUILD_DIR}/build_status.tsv"
 META_FILE="${BUILD_DIR}/meta.tsv"
 mkdir -p "$BUILD_DIR" "$DEPS_DIR" "$RESULTS_DIR"
@@ -415,19 +426,27 @@ if [ "$ASIO_STATUS" != "ok" ] && [ -z "$ASIO_REASON" ]; then
 fi
 
 # Build AnLang drivers.
-ANL_WORKLOADS=(timer timer_cancel tcp udp dns)
+ANL_WORKLOADS=(timer timer_cancel timer_repeat tcp pipeline file udp dns dns_cache)
 declare -A ANL_SRC
 ANL_SRC[timer]="${SCRIPT_DIR}/anl/anio_timer_bench.anl"
 ANL_SRC[timer_cancel]="${SCRIPT_DIR}/anl/anio_timer_cancel_bench.anl"
+ANL_SRC[timer_repeat]="${SCRIPT_DIR}/anl/anio_timer_repeat_bench.anl"
 ANL_SRC[tcp]="${SCRIPT_DIR}/anl/anio_tcp_echo.anl"
+ANL_SRC[pipeline]="${SCRIPT_DIR}/anl/anio_pipeline_echo.anl"
+ANL_SRC[file]="${SCRIPT_DIR}/anl/anio_file_bench.anl"
 ANL_SRC[udp]="${SCRIPT_DIR}/anl/anio_udp_echo.anl"
 ANL_SRC[dns]="${SCRIPT_DIR}/anl/anio_dns_burst.anl"
+ANL_SRC[dns_cache]="${SCRIPT_DIR}/anl/anio_dns_cache_bench.anl"
 declare -A ANL_OUT
 ANL_OUT[timer]="anio_timer_bench"
 ANL_OUT[timer_cancel]="anio_timer_cancel_bench"
+ANL_OUT[timer_repeat]="anio_timer_repeat_bench"
 ANL_OUT[tcp]="anio_tcp_echo"
+ANL_OUT[pipeline]="anio_pipeline_echo"
+ANL_OUT[file]="anio_file_bench"
 ANL_OUT[udp]="anio_udp_echo"
 ANL_OUT[dns]="anio_dns_burst"
+ANL_OUT[dns_cache]="anio_dns_cache_bench"
 if [ -x "$ANLANG" ] && [ -d "$STDLIB" ]; then
   for workload in "${ANL_WORKLOADS[@]}"; do
     src="${ANL_SRC[$workload]}"
@@ -438,11 +457,21 @@ if [ -x "$ANLANG" ] && [ -d "$STDLIB" ]; then
       record_status anio-interp "$workload" failed "" "missing AnLang driver source: $src"
       continue
     fi
-    rm -f "$out"
-    if "$ANLANG" build "$src" -O2 -o "$out" >"$log" 2>&1 && [ -x "$out" ]; then
+    up_to_date="0"
+    if [ "${ANIO_BENCH_REBUILD:-0}" != "1" ] && [ -x "$out" ] && \
+       [ ! "$src" -nt "$out" ] && \
+       [ -z "$(find "$ROOT/src" -maxdepth 1 -name '*.anl' -newer "$out" -print -quit 2>/dev/null)" ]; then
+      up_to_date="1"
+    fi
+    if [ "$up_to_date" = "1" ]; then
       record_status anio-native "$workload" ok "$out" ""
     else
-      record_status anio-native "$workload" failed "$out" "$(tail -n 5 "$log")"
+      rm -f "$out"
+      if "$ANLANG" build "$src" -O2 -o "$out" >"$log" 2>&1 && [ -x "$out" ]; then
+        record_status anio-native "$workload" ok "$out" ""
+      else
+        record_status anio-native "$workload" failed "$out" "$(tail -n 5 "$log")"
+      fi
     fi
     record_status anio-interp "$workload" ok "$src" ""
   done
@@ -488,8 +517,24 @@ if [ "$LIBUV_STATUS" = "ok" ]; then
     "$CC_BIN" $REF_CFLAGS $LIBUV_CFLAGS \
     "${SCRIPT_DIR}/ref/uv_dns_burst.c" $LIBUV_LIBS \
     -o "${BUILD_DIR}/uv_dns_burst"
+  compile_ref libuv timer_repeat "${BUILD_DIR}/uv_timer_repeat" "${BUILD_DIR}/compile_uv_timer_repeat.log" \
+    "$CC_BIN" $REF_CFLAGS $LIBUV_CFLAGS \
+    "${SCRIPT_DIR}/ref/uv_timer_repeat.c" $LIBUV_LIBS \
+    -o "${BUILD_DIR}/uv_timer_repeat"
+  compile_ref libuv pipeline "${BUILD_DIR}/uv_pipeline_echo" "${BUILD_DIR}/compile_uv_pipeline.log" \
+    "$CC_BIN" $REF_CFLAGS $LIBUV_CFLAGS \
+    "${SCRIPT_DIR}/ref/uv_pipeline_echo.c" $LIBUV_LIBS \
+    -o "${BUILD_DIR}/uv_pipeline_echo"
+  compile_ref libuv file "${BUILD_DIR}/uv_file_bench" "${BUILD_DIR}/compile_uv_file.log" \
+    "$CC_BIN" $REF_CFLAGS $LIBUV_CFLAGS \
+    "${SCRIPT_DIR}/ref/uv_file_bench.c" $LIBUV_LIBS \
+    -o "${BUILD_DIR}/uv_file_bench"
+  compile_ref libuv dns_cache "${BUILD_DIR}/uv_dns_cache_bench" "${BUILD_DIR}/compile_uv_dns_cache.log" \
+    "$CC_BIN" $REF_CFLAGS $LIBUV_CFLAGS \
+    "${SCRIPT_DIR}/ref/uv_dns_cache_bench.c" $LIBUV_LIBS \
+    -o "${BUILD_DIR}/uv_dns_cache_bench"
 else
-  for workload in timer timer_cancel tcp udp dns; do
+  for workload in timer timer_cancel timer_repeat tcp pipeline file udp dns dns_cache; do
     record_status libuv "$workload" failed "" "$LIBUV_REASON"
   done
 fi
@@ -515,8 +560,24 @@ if [ "$ASIO_STATUS" = "ok" ]; then
     "$CXX_BIN" $REF_CXXFLAGS $ASIO_DEFINE -I"$ASIO_INC" \
     "${SCRIPT_DIR}/ref/asio_dns_burst.cpp" -lpthread \
     -o "${BUILD_DIR}/asio_dns_burst"
+  compile_ref asio timer_repeat "${BUILD_DIR}/asio_timer_repeat" "${BUILD_DIR}/compile_asio_timer_repeat.log" \
+    "$CXX_BIN" $REF_CXXFLAGS $ASIO_DEFINE -I"$ASIO_INC" \
+    "${SCRIPT_DIR}/ref/asio_timer_repeat.cpp" -lpthread \
+    -o "${BUILD_DIR}/asio_timer_repeat"
+  compile_ref asio pipeline "${BUILD_DIR}/asio_pipeline_echo" "${BUILD_DIR}/compile_asio_pipeline.log" \
+    "$CXX_BIN" $REF_CXXFLAGS $ASIO_DEFINE -I"$ASIO_INC" \
+    "${SCRIPT_DIR}/ref/asio_pipeline_echo.cpp" -lpthread \
+    -o "${BUILD_DIR}/asio_pipeline_echo"
+  compile_ref asio file "${BUILD_DIR}/asio_file_bench" "${BUILD_DIR}/compile_asio_file.log" \
+    "$CXX_BIN" $REF_CXXFLAGS $ASIO_DEFINE -I"$ASIO_INC" \
+    "${SCRIPT_DIR}/ref/asio_file_bench.cpp" -lpthread \
+    -o "${BUILD_DIR}/asio_file_bench"
+  compile_ref asio dns_cache "${BUILD_DIR}/asio_dns_cache_bench" "${BUILD_DIR}/compile_asio_dns_cache.log" \
+    "$CXX_BIN" $REF_CXXFLAGS $ASIO_DEFINE -I"$ASIO_INC" \
+    "${SCRIPT_DIR}/ref/asio_dns_cache_bench.cpp" -lpthread \
+    -o "${BUILD_DIR}/asio_dns_cache_bench"
 else
-  for workload in timer timer_cancel tcp udp dns; do
+  for workload in timer timer_cancel timer_repeat tcp pipeline file udp dns dns_cache; do
     record_status asio "$workload" failed "" "$ASIO_REASON"
   done
 fi

@@ -1,0 +1,310 @@
+(anl 1
+  (module anio_dns_cache_bench)
+
+  (import "../../src/anio.anl"
+    (only loop_new loop_free loop_backend loop_fallback_error
+          clear_completions))
+  (import "../../src/anio_dns.anl"
+    (only resolver_new resolver_free cache_new cache_free
+          resolve_with_cache qtype_a result_free result_answer_count
+          result_rcode rcode_noerror))
+  (import "std/args.anl" (only (count args_count) (get args_get)))
+  (import "std/time.anl" (only monotonic_ns))
+  (import "std/string.anl" (only (equals str_eq) parse_u64_or println_string))
+  (import "std/io.anl" (only eprintln_string))
+
+  ; Warm-cache DNS lookup benchmark for anio.dns. Pre-populates a bounded TTL
+  ; cache with --entries real responses from the local mock resolver, then
+  ; times --lookups resolve_with_cache() cache hits cycling over that working
+  ; set and validates every parsed result.
+  ; Usage: --lookups N --port P --entries E [--timeout-ms T]
+  ; Output: BENCH_RESULT completed=.. validated=.. lookups=.. entries=..
+  ;         elapsed_ns=.. p50_ns=.. p99_ns=.. max_ns=..
+
+  (fn fail_msg
+    (params (msg string)) (ret unit) (effects io abort)
+    (call eprintln_string msg)
+    (abort))
+
+  (fn arg_u64
+    (params (name string) (fallback u64)) (ret u64) (effects io alloc abort)
+    (let c (call args_count))
+    (let i (const u64 0))
+    (let out fallback)
+    (let done (const bool false))
+    (let cur "")
+    (while (and (not done) (lt i c)) (do
+      (set cur (call args_get i))
+      (if (call str_eq cur name)
+        (do
+          (set done (const bool true))
+          (if (lt (add i (const u64 1)) c)
+            (do
+              (set out (call parse_u64_or
+                             (call args_get (add i (const u64 1)))
+                             fallback)))
+            (do (set out fallback))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return out))
+
+  (fn qs_get
+    (params (buf i64) (i u64)) (ret u64) (effects alloc)
+    (return (bytes.load_u64_le buf (mul i (const u64 8)) (const u64 0))))
+
+  (fn qs_set
+    (params (buf i64) (i u64) (v u64)) (ret unit) (effects alloc)
+    (let ok (bytes.store_u64_le buf (mul i (const u64 8)) v))
+    (return (const unit)))
+
+  (fn qs_swap
+    (params (buf i64) (a u64) (b u64)) (ret unit) (effects alloc)
+    (if (eq a b) (do (return (const unit))) (do))
+    (let va (call qs_get buf a))
+    (let vb (call qs_get buf b))
+    (call qs_set buf a vb)
+    (call qs_set buf b va)
+    (return (const unit)))
+
+  (fn select_k
+    (params (buf i64) (n u64) (k u64)) (ret u64) (effects alloc)
+    (if (eq n (const u64 0)) (do (return (const u64 0))) (do))
+    (let lo (const u64 0))
+    (let hi (sub n (const u64 1)))
+    (let done (const bool false))
+    (let res (const u64 0))
+    (let mid (const u64 0))
+    (let pivot (const u64 0))
+    (let lt (const u64 0))
+    (let i (const u64 0))
+    (let gt (const u64 0))
+    (let v (const u64 0))
+    (while (not done) (do
+      (if (ge lo hi)
+        (do
+          (set res (call qs_get buf lo))
+          (set done (const bool true)))
+        (do
+          (set mid (add lo (shr (sub hi lo) (const u64 1))))
+          (set pivot (call qs_get buf mid))
+          (set lt lo)
+          (set i lo)
+          (set gt hi)
+          (while (le i gt) (do
+            (set v (call qs_get buf i))
+            (if (lt v pivot)
+              (do
+                (call qs_swap buf lt i)
+                (set lt (add lt (const u64 1)))
+                (set i (add i (const u64 1))))
+              (do
+                (if (gt v pivot)
+                  (do
+                    (call qs_swap buf i gt)
+                    (set gt (sub gt (const u64 1))))
+                  (do
+                    (set i (add i (const u64 1)))))))))
+          (if (lt k lt)
+            (do
+              (set hi (sub lt (const u64 1))))
+            (do
+              (if (gt k gt)
+                (do
+                  (set lo (add gt (const u64 1))))
+                (do
+                  (set res pivot)
+                  (set done (const bool true))))))))))
+    (return res))
+
+  (fn percentile_of
+    (params (buf i64) (n u64) (pct u64)) (ret u64) (effects alloc)
+    (if (eq n (const u64 0)) (do (return (const u64 0))) (do))
+    (let rank0 (div (add (mul n pct) (const u64 99)) (const u64 100)))
+    (let rank (match rank0 (ok v) v (err) (const u64 1)))
+    (if (lt rank (const u64 1)) (do (set rank (const u64 1))) (do))
+    (if (gt rank n) (do (set rank n)) (do))
+    (return (call select_k buf n (sub rank (const u64 1)))))
+
+  (fn build_line
+    (params (completed u64) (validated u64) (lookups u64) (entries u64)
+            (elapsed_ns u64) (p50 u64) (p99 u64) (max_ns u64)
+            (backend u32) (fallback_errno u64))
+    (ret string) (effects io alloc)
+    (let line "BENCH_RESULT completed=")
+    (set line (str.concat line (str.from_u64 completed)))
+    (set line (str.concat line " validated="))
+    (set line (str.concat line (str.from_u64 validated)))
+    (set line (str.concat line " lookups="))
+    (set line (str.concat line (str.from_u64 lookups)))
+    (set line (str.concat line " entries="))
+    (set line (str.concat line (str.from_u64 entries)))
+    (set line (str.concat line " elapsed_ns="))
+    (set line (str.concat line (str.from_u64 elapsed_ns)))
+    (set line (str.concat line " p50_ns="))
+    (set line (str.concat line (str.from_u64 p50)))
+    (set line (str.concat line " p99_ns="))
+    (set line (str.concat line (str.from_u64 p99)))
+    (set line (str.concat line " max_ns="))
+    (set line (str.concat line (str.from_u64 max_ns)))
+    (set line (str.concat line " backend="))
+    (set line (str.concat line (str.from_u64 (cast wrap u64 backend))))
+    (set line (str.concat line " fallback_errno="))
+    (set line (str.concat line (str.from_u64 fallback_errno)))
+    (return line))
+
+  (fn main
+    (params) (ret u32) (effects io alloc abort)
+    (let lookups (call arg_u64 "--lookups" (const u64 1000)))
+    (let port_u (call arg_u64 "--port" (const u64 0)))
+    (let entries (call arg_u64 "--entries" (const u64 64)))
+    (let timeout_ms_u (call arg_u64 "--timeout-ms" (const u64 5000)))
+    (let bad (or (eq lookups (const u64 0))
+                 (or (gt lookups (const u64 100000))
+                     (or (eq port_u (const u64 0))
+                         (or (gt port_u (const u64 65535))
+                             (or (eq entries (const u64 0))
+                                 (gt entries (const u64 64))))))))
+    (if bad
+      (do
+        (call fail_msg "anio_dns_cache_bench: invalid benchmark parameters")
+        (return (const u32 1)))
+      (do))
+    (let port (cast wrap u32 port_u))
+    (let timeout_ms (cast wrap i64 timeout_ms_u))
+    (let loop (call loop_new))
+    (if (le loop (const i64 0))
+      (do
+        (call fail_msg "anio_dns_cache_bench: loop_new failed")
+        (return (const u32 1)))
+      (do))
+    (let resolver (call resolver_new "127.0.0.1" port))
+    (if (le resolver (const i64 0))
+      (do
+        (call fail_msg "anio_dns_cache_bench: resolver_new failed")
+        (call loop_free loop)
+        (return (const u32 1)))
+      (do))
+    (let cache (call cache_new entries))
+    (if (le cache (const i64 0))
+      (do
+        (call fail_msg "anio_dns_cache_bench: cache_new failed")
+        (call resolver_free resolver)
+        (call loop_free loop)
+        (return (const u32 1)))
+      (do))
+    (let lat_bytes (mul lookups (const u64 8)))
+    (let latencies (bytes.new lat_bytes))
+    (if (le latencies (const i64 0))
+      (do
+        (call fail_msg "anio_dns_cache_bench: buffer allocation failed")
+        (call cache_free cache)
+        (call resolver_free resolver)
+        (call loop_free loop)
+        (return (const u32 1)))
+      (do))
+    (if (not (bytes.set_len latencies lat_bytes))
+      (do
+        (call fail_msg "anio_dns_cache_bench: buffer set_len failed")
+        (bytes.free latencies)
+        (call cache_free cache)
+        (call resolver_free resolver)
+        (call loop_free loop)
+        (return (const u32 1)))
+      (do))
+
+    ; Warm the cache using real loopback queries (outside the timed region).
+    (let j (const u64 0))
+    (let wok (const bool true))
+    (let host "")
+    (let r (const i64 0))
+    (let now (const u64 0))
+    (while (and wok (lt j entries)) (do
+      (set host (str.concat "h" (str.concat (str.from_u64 j) ".test")))
+      (set now (call monotonic_ns))
+      (set r (call resolve_with_cache loop resolver cache host
+                (call qtype_a) timeout_ms now))
+      (if (le r (const i64 0))
+        (do (set wok (const bool false)))
+        (do
+          (if (eq (call result_rcode r) (cast wrap u64 (call rcode_noerror)))
+            (do
+              (if (gt (call result_answer_count r) (const u64 0))
+                (do)
+                (do (set wok (const bool false)))))
+            (do (set wok (const bool false))))
+          (call result_free r)
+          (if wok (do (set j (add j (const u64 1)))) (do))))))
+    (if (not wok)
+      (do
+        (call fail_msg "anio_dns_cache_bench: cache warmup failed")
+        (bytes.free latencies)
+        (call cache_free cache)
+        (call resolver_free resolver)
+        (call loop_free loop)
+        (return (const u32 1)))
+      (do))
+    (let cleared0 (call clear_completions loop))
+
+    (let start_ns (call monotonic_ns))
+    (let i (const u64 0))
+    (let ok (const bool true))
+    (let completed (const u64 0))
+    (let max_lat (const u64 0))
+    (let t0 (const u64 0))
+    (let t1 (const u64 0))
+    (let lat (const u64 0))
+    (let idx (const u64 0))
+    (let stored (const bool false))
+    (while (and ok (lt i lookups)) (do
+      (let mres (rem i entries))
+      (set idx (match mres (ok v) v (err) (const u64 0)))
+      (set host (str.concat "h" (str.concat (str.from_u64 idx) ".test")))
+      (set t0 (call monotonic_ns))
+      (set now t0)
+      (set r (call resolve_with_cache loop resolver cache host
+                (call qtype_a) timeout_ms now))
+      (if (le r (const i64 0))
+        (do (set ok (const bool false)))
+        (do
+          (if (and (eq (call result_rcode r)
+                       (cast wrap u64 (call rcode_noerror)))
+                   (gt (call result_answer_count r) (const u64 0)))
+            (do)
+            (do (set ok (const bool false))))
+          (call result_free r)
+          (set t1 (call monotonic_ns))
+          (if ok
+            (do
+              (set lat (select (gt t1 t0) (sub t1 t0) (const u64 0)))
+              (if (gt lat max_lat) (do (set max_lat lat)) (do))
+              (set stored (bytes.store_u64_le latencies
+                             (mul completed (const u64 8)) lat))
+              (if stored
+                (do
+                  (set completed (add completed (const u64 1)))
+                  (set i (add i (const u64 1))))
+                (do (set ok (const bool false)))))
+            (do))))))
+    (let end_ns (call monotonic_ns))
+    (if (or (not ok) (ne completed lookups))
+      (do
+        (call fail_msg "anio_dns_cache_bench: incomplete cache lookups")
+        (bytes.free latencies)
+        (call cache_free cache)
+        (call resolver_free resolver)
+        (call loop_free loop)
+        (return (const u32 1)))
+      (do))
+    (let elapsed_ns (sub end_ns start_ns))
+    (let p50 (call percentile_of latencies completed (const u64 50)))
+    (let p99 (call percentile_of latencies completed (const u64 99)))
+    (let line (call build_line completed completed lookups entries
+                  elapsed_ns p50 p99 max_lat (call loop_backend loop)
+                  (cast wrap u64 (call loop_fallback_error loop))))
+    (call println_string line)
+
+    (bytes.free latencies)
+    (call cache_free cache)
+    (call resolver_free resolver)
+    (call loop_free loop)
+    (return (const u32 0))))

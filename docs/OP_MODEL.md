@@ -500,10 +500,12 @@ wrappers); worker threads never touch loop state and call `loop_wake(loop)` when
 a job finishes.
 
 - **Kinds**: `8193` open, `8194` read, `8195` write, `8196` append, `8197`
-  close, `8198` read_file, `8199` write_file (pure `kind_*` accessors). Ops are
-  plain (`aux3 == 0`); the loop does not interpret their aux fields.
-- **Submission**: `submit_open`, `submit_read`, `submit_write`,
-  `submit_close`, `submit_read_file`, `submit_write_file`,
+  close, `8198` read_file, `8199` write_file, `8200` stat, `8201` read_at,
+  `8202` write_at (pure `kind_*` accessors). Ops are plain (`aux3 == 0`); the
+  loop does not interpret their aux fields.
+- **Submission**: `submit_open`, `submit_read`, `submit_read_at`,
+  `submit_write`, `submit_write_at`, `submit_close`, `submit_stat`,
+  `submit_read_file`, `submit_write_file`,
   `submit_append_file`/`submit_append` each take `(loop, pool, ..., token,
   deadline_ms)` and return a stable op id from `op_begin`, or `-1` on
   submission refusal (invalid/freed pool, loop mismatch with the pool binding,
@@ -515,9 +517,12 @@ a job finishes.
   complete the returned op immediately with `result -1` and that error.
 - **Results**: `submit_open` result = fd > 0; `submit_read` result = bytes read
   (0 EOF) into the caller-owned `bytes` buffer (logical length unchanged);
-  `submit_write` and path `submit_write_file`/`submit_append_file` result =
-  bytes written; `submit_close` result = 0; `submit_read_file` result = owned
-  `bytes` handle (> 0, free with `bytes.free`; `op_data` copies it). Failures
+  `submit_write`/`submit_write_at` and path
+  `submit_write_file`/`submit_append_file` result = bytes written;
+  `submit_close` result = 0; `submit_stat` result = `st_size` with metadata in
+  op aux fields (`op_stat_mode`/`op_stat_mtime`/`op_stat_kind`);
+  `submit_read_file` result = owned `bytes` handle (> 0, free with
+  `bytes.free`; `op_data` copies it). Failures
   use `result -1` and `error` = positive POSIX errno (`ENOENT=2`, `EACCES=13`,
   `EISDIR=21`, `EINVAL=22`, `EFBIG=27`, `EBADF=9`, `ENAMETOOLONG=36`;
   `pool_shutdown` marks queued jobs to finish on harvest with
@@ -548,13 +553,20 @@ a job finishes.
   mutex and atomic handle, rejecting stale handles afterwards. A loop's epoch
   tombstone stays allocated as documented in §7. Whole-file operations are
   capped at 64 MiB and processed in 1 MiB chunks; `submit_read`/`submit_write`
-  use zero-copy `std.os.read_into`/`write_from` spans.
+  use zero-copy `std.os.read_into`/`write_from` spans. Positional
+  `submit_read_at`/`submit_write_at` always run on the worker pool using
+  `std.os.pread`/`pwrite` (job arg3 carries the byte offset; the fd offset is
+  never modified), so they work on every backend without a raw io_uring
+  offset-SQE route in this slice; validation rejects offsets/`max_len` ranges
+  above `INT64_MAX` with `EINVAL` and bad fds with `EBADF`.
 - **Threading caveat**: `std.thread.spawn` in the AnLangCode interpreter is
   synchronous at this snapshot, so worker file calls run inline and blocking
   files block interpreter runs; native builds run real worker threads with
   concurrent jobs. Observable op/completion semantics are identical in both.
-- **Not covered yet**: stat, rename, unlink, mkdir, directory listing and
-  native overlapped file completion on IOCP; no callback layer.
+- **Not covered yet**: rename, unlink, mkdir, directory listing and native
+  overlapped file completion on IOCP; no callback layer. `submit_stat` is
+  available (io_uring STATX or worker fallback); positional read/write use the
+  worker pool on io_uring loops as well (no raw offset-SQE route).
 
 ## 9. Non-goals
 
@@ -745,7 +757,14 @@ benchmark drivers in quick interpreter+native mode and the full matrix
 Phase 2 target status and unverified workload markers in
 `bench/results/<date>-<host>.json`/`.md`; the committed 2026-12-22 result is a
 Phase 1 gate FAIL (1k concurrent DNS burst: 0.074x throughput, 16.72x p99) and
-Phase 2 NOT_MET; all timer/cancellation/TCP/UDP/RSS cells pass. `tests/anio_evidence_smoke.py` (`make evidence-test`)
+Phase 2 NOT_MET; all timer/cancellation/TCP/UDP/RSS cells pass.
+`tests/anio_bench_workloads_smoke.py` (`make bench-workloads-test`) adds smoke
+coverage for the expanded workload classes (10k repeating timers, 256-deep
+pipelined request/response echo, 4 KiB/64 KiB/1 MiB sequential/random
+positional file read/write, 4096-connection/64 KiB TCP cells and warm-cache
+DNS lookups), positional `anio.file` read/write correctness and
+interpreter/native driver parity; full acceptance numbers are published only
+after a quiet-host matrix run. `tests/anio_evidence_smoke.py` (`make evidence-test`)
 validates the committed cross-platform logs/screenshot/benchmark artifacts and
 re-runs the portable op-model/timer/TCP consistency probe locally in both
 AnLang modes. `tests/anio_net_advanced_smoke.py` covers multiple listeners

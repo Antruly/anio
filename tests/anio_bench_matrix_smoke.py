@@ -5,9 +5,11 @@ Runs:
   1. `bench/run.sh --quick --anl-mode both` to exercise every benchmark driver
      with interpreter and native anio against libuv/Asio;
   2. `bench/run.sh --matrix --reps N` (N defaults to 5) to produce
-     `bench/results/<date>-<host>.json` + `.md` with the full matrix: 100k
-     one-shot timers, 10k timer cancellations, TCP echo, UDP echo, 1k DNS burst
-     and RSS per 1k timers/connections.
+     `bench/results/<date>-<host>.json` + `.md` with the full matrix: one-shot
+     timers, timer cancellation, repeating timers, TCP echo (including 4096
+     connections and 64 KiB payloads), pipelined request/response echo, async
+     file read/write, UDP echo, cold/warm DNS, and RSS per 1k
+     timers/connections.
 
 Then validates the generated JSON and Markdown without trusting the harness:
 medians are recomputed from the raw per-repetition runs, gate ratios and
@@ -81,9 +83,13 @@ def expected_units(workload, params):
         return params["timers"]
     if workload == "timer_cancel":
         return params["timers"]
-    if workload in ("tcp", "udp"):
+    if workload == "timer_repeat":
+        return params["timers"] * params["fires"]
+    if workload in ("tcp", "udp", "pipeline"):
         return params["connections"] * params["messages"]
-    if workload == "dns":
+    if workload == "file":
+        return params["ops"]
+    if workload in ("dns", "dns_cache"):
         return params["lookups"]
     if workload == "rss":
         if params.get("kind") == "timers":
@@ -183,12 +189,18 @@ def check_rows(payload):
                 fail(f"RSS metric {rss_key} wrong for {row['impl']}")
             if m.get("max_rss_kb", 0) <= 0:
                 fail("RSS row missing positive max_rss_kb")
-        if row["workload"] in ("timer",):
+        if row["workload"] in ("timer", "timer_repeat"):
             if "rss_kb_per_1k_timers" not in m:
-                fail("timer row missing rss_kb_per_1k_timers")
-        if row["workload"] in ("tcp", "udp"):
+                fail(f"{row['workload']} row missing rss_kb_per_1k_timers")
+        if row["workload"] in ("tcp", "udp", "pipeline"):
             if "rss_kb_per_1k_connections" not in m:
                 fail(f"{row['workload']} row missing rss_kb_per_1k_connections")
+        if row["workload"] == "file":
+            if "bytes_per_s" not in m:
+                fail("file row missing bytes_per_s")
+        if row["workload"] in ("dns_cache", "file"):
+            if m.get("validated") != expected_units(row["workload"], row["params"]):
+                fail(f"{row['workload']} row missing/wrong validated metric")
         by_impl.setdefault(row["impl"], []).append(row)
 
     def has(workload, pred):
@@ -201,6 +213,11 @@ def check_rows(payload):
         fail("missing 100k one-shot timer storm row")
     if not has("timer_cancel", lambda r: r["params"].get("timers", 0) >= 10000):
         fail("missing >=10k timer cancellation row")
+    if not has("timer_repeat", lambda r:
+               r["params"].get("timers") == 10000
+               and r["params"].get("repeat_ms") == 10
+               and r["params"].get("fires") == 10):
+        fail("missing 10k repeating timer row")
     for conns in (1, 64, 256):
         for payload in (64, 4096):
             for wl in ("tcp", "udp"):
@@ -209,8 +226,35 @@ def check_rows(payload):
                            and r["params"].get("payload") == p
                            and r["params"].get("messages") == 200):
                     fail(f"missing {wl} cell {conns}x{payload}")
+    if not has("tcp", lambda r: r["params"].get("connections") == 4096
+               and r["params"].get("payload") == 64):
+        fail("missing 4096-connection TCP cell")
+    for conns in (1, 64):
+        if not has("tcp", lambda r, c=conns:
+                   r["params"].get("connections") == c
+                   and r["params"].get("payload") == 65536):
+            fail(f"missing {conns}x65536 TCP cell")
+    if not has("pipeline", lambda r:
+               r["params"].get("connections") == 1000
+               and r["params"].get("depth") == 256
+               and r["params"].get("messages") == 256
+               and r["params"].get("payload") == 64):
+        fail("missing 1000-connection x 256-deep pipeline row")
+    for size, count in ((4096, 1024), (65536, 256), (1048576, 64)):
+        for pattern in ("seq", "rand"):
+            for fop in ("read", "write"):
+                if not has("file", lambda r, sz=size, cnt=count, pat=pattern, op=fop:
+                           r["params"].get("size") == sz
+                           and r["params"].get("ops") == cnt
+                           and r["params"].get("pattern") == pat
+                           and r["params"].get("op") == op):
+                    fail(f"missing file cell {fop} {pattern} {size}")
     if not has("dns", lambda r: r["params"].get("lookups") == 1000):
         fail("missing 1k DNS burst row")
+    if not has("dns_cache", lambda r:
+               r["params"].get("lookups") == 1000
+               and r["params"].get("entries") == 64):
+        fail("missing 1k DNS warm-cache row")
     if not has("rss", lambda r: r["params"].get("kind") == "timers"
                and r["params"].get("timers") == 1000):
         fail("missing RSS per 1k timers row")
@@ -334,13 +378,13 @@ def check_phase2(payload, gate):
     if not p2.get("unverified_workloads"):
         fail("phase2 must list unverified workload classes")
     unv = " ".join(p2["unverified_workloads"]).lower()
-    for marker in ("pipelined", "file", "unverified"):
+    for marker in ("unverified", "unix"):
         if marker not in unv:
             fail(f"phase2 unverified list missing {marker}")
-    if p2.get("target_classes", {}).get("pipelined_request_response") != "unverified":
-        fail("phase2 must mark pipelined request/response unverified")
-    if p2.get("target_classes", {}).get("file_io") != "unverified":
-        fail("phase2 must mark file I/O unverified")
+    targets = p2.get("target_classes", {})
+    for key in ("tcp_echo", "pipelined_request_response", "file_io"):
+        if targets.get(key) != "measured":
+            fail(f"phase2 must mark {key} measured")
 
     measured = [e for e in gate["rows"]
                 if e.get("kind") == "throughput" and e.get("status") in ("ok", "fail")]
@@ -412,10 +456,13 @@ def check_markdown(md_path, payload):
         fail(f"markdown result missing: {md_path}")
     text = md_path.read_text(encoding="utf-8")
     for marker in ("anio benchmark results", "Phase 1 gate", "Phase 2 target",
-                   "## Loop/timer storm", "## Timer cancellation", "## TCP echo",
-                   "## UDP echo", "## DNS burst", "## RSS per 1k",
-                   "Unverified workloads/classes", payload["gate"]["status"],
-                   payload["phase2"]["status"]):
+                   "## Loop/timer storm", "## Timer cancellation",
+                   "## Repeating timer storm", "## TCP echo",
+                   "## Pipelined request/response echo",
+                   "## Async file read/write", "## UDP echo",
+                   "## DNS burst", "## DNS warm-cache lookups",
+                   "## RSS per 1k", "Unverified workloads/classes",
+                   payload["gate"]["status"], payload["phase2"]["status"]):
         if marker not in text:
             fail(f"markdown missing marker: {marker}")
     if str(payload["kernel"]) not in text:

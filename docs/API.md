@@ -635,7 +635,10 @@ cancel, free/shutdown); accessors `pool_valid`/`pool_loop`/`pool_active_workers`
 | `pool_live_jobs(pool i64) -> u64` | Queued/running/unharvested job count (`0` for invalid/freed pools). |
 | `submit_open(loop, pool, path string, mode string, token u64, deadline_ms) -> i64` | Async open with mode `r`/`rb`, `w`/`wb` (create/truncate) or `a`/`ab` (create/append). Completion result = fd (`>0`) or `-1`, error `0` or errno. |
 | `submit_read(loop, pool, fd i64, buf i64, buf_off u64, max_len u64, token u64, deadline_ms) -> i64` | Async read from `fd` into caller-owned `bytes` handle `buf[buf_off..buf_off+max_len)` (logical length unchanged); loops chunks up to `max_len` or EOF. Completion result = bytes read (`0` EOF) or `-1`, error `0` or errno (`EINVAL` for invalid handle/range before submission, `EBADF` for bad fd from worker). |
+| `submit_read_at(loop, pool, fd i64, buf i64, buf_off u64, max_len u64, offset u64, token u64, deadline_ms) -> i64` | Async positional read from `fd` at byte `offset` (worker pool via `pread`, never changes the fd offset) into caller-owned `bytes` `buf[buf_off..buf_off+max_len)`; loops 1 MiB chunks up to `max_len` or EOF. Completion result = bytes read (`0` EOF) or `-1`, error `0` or errno (`EINVAL` invalid buffer/range or offset/range overflow before submission, `EBADF` bad fd, `EINVAL` copy range failure). |
 | `submit_write(loop, pool, fd i64, data string, token u64, deadline_ms) -> i64` | Async write of all copied `data` to `fd`. Completion result = bytes written (data length) or `-1`, error `0` or errno (`EBADF` for bad fd, `EFBIG` above 64 MiB). |
+| `submit_write_at(loop, pool, fd i64, data string, offset u64, token u64, deadline_ms) -> i64` | Async positional write of all copied `data` to `fd` at byte `offset` (worker pool via `pwrite`, never changes the fd offset). Completion result = bytes written (data length) or `-1`, error `0` or errno (`EBADF` bad fd, `EFBIG` above 64 MiB, `EINVAL` offset/range overflow). |
+| `submit_stat(loop, pool, path string, token u64, deadline_ms) -> i64` | Async stat of `path` (io_uring STATX when available or worker-pool fallback); completion result = size (`>=0`) or `-1`, error `0` or errno; mode/mtime/kind via `op_stat_mode`/`op_stat_mtime`/`op_stat_kind`. |
 | `submit_close(loop, pool, fd i64, token u64, deadline_ms) -> i64` | Async close of `fd`. Completion result = `0` or `-1`, error `0` or errno (`EBADF`). |
 | `submit_read_file(loop, pool, path string, token u64, deadline_ms) -> i64` | Async whole-file read (chunked 1 MiB, binary-safe, at most `max_bytes()` = 64 MiB). Completion result = owned `bytes` handle (`>0`; read length via `bytes.len`, free with `bytes.free` after inspection) or `-1`, error `0` or errno (`ENOENT`/`EACCES`/`EISDIR`/`EFBIG`/...). |
 | `submit_write_file(loop, pool, path string, data string, token u64, deadline_ms) -> i64` | Async create/truncate write of all `data` to `path` (at most 64 MiB). Completion result = bytes written or `-1`, error `0` or errno. |
@@ -645,8 +648,12 @@ cancel, free/shutdown); accessors `pool_valid`/`pool_loop`/`pool_active_workers`
 | `harvest(loop, pool) -> u64` | Move finished worker jobs into the loop completion queue (`op_finish`) and return the number delivered. Cancelled/timed-out results are freed and dropped; a full 4096-record completion queue defers delivery to the next harvest. |
 | `poll(loop, pool, timeout_ms i64) -> i64` | Run `anio.poll(loop, timeout_ms)` then harvest finished file jobs; returns the `anio.poll` ready-event count (`-1` on syscall error). Deadline expiry and op ids/tokens are handled by the underlying loop poll. |
 | `op_data(loop, op i64) -> string` | Copy of the result bytes of a completed `submit_read_file` op (owned string); empty for other/pending/error/cancelled/unknown ops. Does not free the result handle; free the `op_result` handle with `bytes.free` once. |
+| `op_stat_mode(loop, op i64) -> i64` / `op_stat_mtime(loop, op i64) -> i64` / `op_stat_kind(loop, op i64) -> u64` | Stat metadata for a completed successful `submit_stat` op (`mode & 07777`, realtime seconds, kind `1` regular/`2` dir/`3` symlink/`4` other); `-1`/`0` otherwise. |
 | `max_bytes() -> u64` | Maximum bytes for one whole-file read/write/append operation (`67108864`, 64 MiB). |
 | `kind_open/kind_read/kind_write/kind_append/kind_close/kind_read_file/kind_write_file() -> u32` | Operation kind constants `8193..8199`. |
+| `kind_stat() -> u32` | Operation kind `8200` (`submit_stat`). |
+| `kind_read_at() -> u32` | Operation kind `8201` (`submit_read_at`). |
+| `kind_write_at() -> u32` | Operation kind `8202` (`submit_write_at`). |
 
 Semantics and limits: validation errors (empty/NUL path `EINVAL`, path > 4096
 `ENAMETOOLONG`, invalid mode `EINVAL`, oversized data `EFBIG`, invalid read
@@ -671,8 +678,12 @@ the loop's default 64-slot `IORING_REGISTER_FILES` table (reusing a slot per
 fd and submitting `IOSQE_FIXED_FILE`), successful `close` releases that fd's
 slots before the completion is delivered, and unsupported registration/slot
 full/slot-update failure fall back that operation to the worker pool with
-recorded `uring_file_fallback_*` reason `7`/`8`/`9`. The module does not
-implement stat/rename/unlink/mkdir yet.
+recorded `uring_file_fallback_*` reason `7`/`8`/`9`. Positional
+`submit_read_at`/`submit_write_at` operations always run on the portable
+worker pool using `std.os.pread`/`pwrite` (no fd-offset mutation, no raw
+io_uring SQE route in this slice). `submit_stat` uses `IORING_OP_STATX` on
+io_uring loops or the worker-pool `stat` fallback; rename/unlink/mkdir and
+directory listing are not implemented yet.
 
 ## Module `anio.worker` (source `src/anio_worker.anl`)
 
@@ -1353,8 +1364,10 @@ compiler, flags, dependency commits, raw per-repetition runs and medians, plus:
   the better of libuv/Asio, RSS per 1k timers/connections <= 1.05x, geomean
   throughput >= 1.00x.
 - `phase2` — the +30–50% target evaluation with an explicit `unverified_workloads`
-  list (pipelined request/response, file I/O, repeating timers, larger TCP
-  cells and DNS warm-cache lookups are not implemented by the harness yet).
+  list (the harness now measures repeating timers, pipelined request/response,
+  async file read/write and warm DNS lookups; remaining unverified items are
+  Unix-domain sockets, non-loopback networking and the equivalent-cache
+  reference caveat for DNS warm lookups).
 
 The 2026-12-22 matrix (`bench/results/2026-12-22-zwy-unbuntu26.json`) reports
 anio ahead on timer storm (1.92x throughput), timer cancellation (1.61x), all
@@ -1365,6 +1378,14 @@ Phase 1 gate **FAIL**s on the 1k concurrent DNS burst (7,942 resolves/s,
 The full tables, per-cell ratios and unverified markers are in
 [BENCHMARKS.md](BENCHMARKS.md); the result is recorded as measured, not
 cherry-picked. `anio.udp` and `anio.dns` have no new API in this change.
+
+`make bench-workloads-test` (`tests/anio_bench_workloads_smoke.py`) validates
+the expanded workload drivers: 10k repeating timers, 256-deep pipelined
+request/response echo, 4 KiB/64 KiB/1 MiB sequential/random positional file
+read/write, 4096-connection and 64 KiB TCP cells, and warm-cache DNS lookups,
+plus interpreter/native parity of the pure-AnLang drivers and the positional
+`anio.file` API. Full-size matrix acceptance numbers for the new classes are
+recorded only when a full matrix run is published under `bench/results/`.
 
 ## Performance notes (Phase 2 engine slice)
 

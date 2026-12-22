@@ -1,0 +1,470 @@
+(anl 1
+  (module anio_file_bench)
+
+  (import "../../src/anio.anl"
+    (only loop_new loop_free loop_backend loop_fallback_error
+          completion_count completion_token completion_result completion_error
+          clear_completions))
+  (import "../../src/anio_file.anl"
+    (only pool_new pool_free pool_shutdown submit_read_at submit_write_at
+          poll))
+  (import "std/os.anl"
+    (only file_open_read file_open_write fd_close ftruncate pwrite unlink))
+  (import "std/args.anl" (only (count args_count) (get args_get)))
+  (import "std/process.anl" (only pid))
+  (import "std/time.anl" (only monotonic_ns))
+  (import "std/string.anl"
+    (only (equals str_eq) (repeat str_repeat) parse_u64_or println_string))
+  (import "std/io.anl" (only eprintln_string))
+
+  ; Async file read/write benchmark for anio.file positional operations.
+  ; Runs --ops positional read or write operations of --size bytes each on a
+  ; temporary file, either sequential (offset = index * size) or deterministic
+  ; pseudo-random offsets, keeping --inflight operations queued on a
+  ; --workers-thread pool. Latency is measured from submission to completion.
+  ; Usage: --size BYTES --ops N --pattern seq|rand --op read|write
+  ;        [--workers W] [--inflight K] [--path PATH]
+  ; Output: BENCH_RESULT completed=.. validated=.. size=.. ops=.. pattern=..
+  ;         op=.. bytes=.. elapsed_ns=.. p50_ns=.. p99_ns=.. max_ns=..
+  ;
+  ; Meta buffer (meta) u64 slots: 0 rng_state (others unused/reserved).
+
+  (fn fail_msg
+    (params (msg string)) (ret unit) (effects io abort)
+    (call eprintln_string msg)
+    (abort))
+
+  (fn arg_u64
+    (params (name string) (fallback u64)) (ret u64) (effects io alloc abort)
+    (let c (call args_count))
+    (let i (const u64 0))
+    (let out fallback)
+    (let done (const bool false))
+    (let cur "")
+    (while (and (not done) (lt i c)) (do
+      (set cur (call args_get i))
+      (if (call str_eq cur name)
+        (do
+          (set done (const bool true))
+          (if (lt (add i (const u64 1)) c)
+            (do
+              (set out (call parse_u64_or
+                             (call args_get (add i (const u64 1)))
+                             fallback)))
+            (do (set out fallback))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return out))
+
+  (fn arg_str
+    (params (name string) (fallback string)) (ret string)
+    (effects io alloc abort)
+    (let c (call args_count))
+    (let i (const u64 0))
+    (let out fallback)
+    (let done (const bool false))
+    (let cur "")
+    (while (and (not done) (lt i c)) (do
+      (set cur (call args_get i))
+      (if (call str_eq cur name)
+        (do
+          (set done (const bool true))
+          (if (lt (add i (const u64 1)) c)
+            (do (set out (call args_get (add i (const u64 1)))))
+            (do (set out fallback))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return out))
+
+  (fn bget
+    (params (b i64) (i u64)) (ret u64) (effects alloc)
+    (return (bytes.load_u64_le b (mul i (const u64 8)) (const u64 0))))
+
+  (fn bset
+    (params (b i64) (i u64) (v u64)) (ret bool) (effects alloc)
+    (return (bytes.store_u64_le b (mul i (const u64 8)) v)))
+
+  (fn qs_get
+    (params (buf i64) (i u64)) (ret u64) (effects alloc)
+    (return (bytes.load_u64_le buf (mul i (const u64 8)) (const u64 0))))
+
+  (fn qs_set
+    (params (buf i64) (i u64) (v u64)) (ret unit) (effects alloc)
+    (let ok (bytes.store_u64_le buf (mul i (const u64 8)) v))
+    (return (const unit)))
+
+  (fn qs_swap
+    (params (buf i64) (a u64) (b u64)) (ret unit) (effects alloc)
+    (if (eq a b) (do (return (const unit))) (do))
+    (let va (call qs_get buf a))
+    (let vb (call qs_get buf b))
+    (call qs_set buf a vb)
+    (call qs_set buf b va)
+    (return (const unit)))
+
+  (fn select_k
+    (params (buf i64) (n u64) (k u64)) (ret u64) (effects alloc)
+    (if (eq n (const u64 0)) (do (return (const u64 0))) (do))
+    (let lo (const u64 0))
+    (let hi (sub n (const u64 1)))
+    (let done (const bool false))
+    (let res (const u64 0))
+    (let mid (const u64 0))
+    (let pivot (const u64 0))
+    (let lt (const u64 0))
+    (let i (const u64 0))
+    (let gt (const u64 0))
+    (let v (const u64 0))
+    (while (not done) (do
+      (if (ge lo hi)
+        (do
+          (set res (call qs_get buf lo))
+          (set done (const bool true)))
+        (do
+          (set mid (add lo (shr (sub hi lo) (const u64 1))))
+          (set pivot (call qs_get buf mid))
+          (set lt lo)
+          (set i lo)
+          (set gt hi)
+          (while (le i gt) (do
+            (set v (call qs_get buf i))
+            (if (lt v pivot)
+              (do
+                (call qs_swap buf lt i)
+                (set lt (add lt (const u64 1)))
+                (set i (add i (const u64 1))))
+              (do
+                (if (gt v pivot)
+                  (do
+                    (call qs_swap buf i gt)
+                    (set gt (sub gt (const u64 1))))
+                  (do
+                    (set i (add i (const u64 1)))))))))
+          (if (lt k lt)
+            (do
+              (set hi (sub lt (const u64 1))))
+            (do
+              (if (gt k gt)
+                (do
+                  (set lo (add gt (const u64 1))))
+                (do
+                  (set res pivot)
+                  (set done (const bool true))))))))))
+    (return res))
+
+  (fn percentile_of
+    (params (buf i64) (n u64) (pct u64)) (ret u64) (effects alloc)
+    (if (eq n (const u64 0)) (do (return (const u64 0))) (do))
+    (let rank0 (div (add (mul n pct) (const u64 99)) (const u64 100)))
+    (let rank (match rank0 (ok v) v (err) (const u64 1)))
+    (if (lt rank (const u64 1)) (do (set rank (const u64 1))) (do))
+    (if (gt rank n) (do (set rank n)) (do))
+    (return (call select_k buf n (sub rank (const u64 1)))))
+
+  (fn build_line
+    (params (completed u64) (validated u64) (size u64) (ops u64)
+            (pattern string) (op string) (bytes u64) (elapsed_ns u64)
+            (p50 u64) (p99 u64) (max_ns u64) (backend u32)
+            (fallback_errno u64))
+    (ret string) (effects io alloc)
+    (let line "BENCH_RESULT completed=")
+    (set line (str.concat line (str.from_u64 completed)))
+    (set line (str.concat line " validated="))
+    (set line (str.concat line (str.from_u64 validated)))
+    (set line (str.concat line " size="))
+    (set line (str.concat line (str.from_u64 size)))
+    (set line (str.concat line " ops="))
+    (set line (str.concat line (str.from_u64 ops)))
+    (set line (str.concat line " pattern="))
+    (set line (str.concat line pattern))
+    (set line (str.concat line " op="))
+    (set line (str.concat line op))
+    (set line (str.concat line " bytes="))
+    (set line (str.concat line (str.from_u64 bytes)))
+    (set line (str.concat line " elapsed_ns="))
+    (set line (str.concat line (str.from_u64 elapsed_ns)))
+    (set line (str.concat line " p50_ns="))
+    (set line (str.concat line (str.from_u64 p50)))
+    (set line (str.concat line " p99_ns="))
+    (set line (str.concat line (str.from_u64 p99)))
+    (set line (str.concat line " max_ns="))
+    (set line (str.concat line (str.from_u64 max_ns)))
+    (set line (str.concat line " backend="))
+    (set line (str.concat line (str.from_u64 (cast wrap u64 backend))))
+    (set line (str.concat line " fallback_errno="))
+    (set line (str.concat line (str.from_u64 fallback_errno)))
+    (return line))
+
+  (fn alloc_buf
+    (params (size u64)) (ret i64) (effects io alloc abort)
+    (let h (bytes.new size))
+    (if (le h (const i64 0))
+      (do
+        (call fail_msg "anio_file_bench: buffer allocation failed")
+        (return (const i64 0)))
+      (do))
+    (if (not (bytes.set_len h size))
+      (do
+        (call fail_msg "anio_file_bench: buffer set_len failed")
+        (return (const i64 0)))
+      (do))
+    (return h))
+
+  (fn submit_one
+    (params (loop i64) (pool i64) (fd i64) (slot u64) (op_index u64)
+            (is_read bool) (size u64) (pattern u64) (ops u64) (data string)
+            (read_bufs i64) (slot_ts i64) (meta i64))
+    (ret i64) (effects io alloc task abort)
+    (let offset (const u64 0))
+    (if (eq pattern (const u64 0))
+      (do (set offset (mul op_index size)))
+      (do
+        (let st0 (call bget meta (const u64 0)))
+        (let st1 (add (mul st0 (const u64 1103515245)) (const u64 12345)))
+        (let mres (rem st1 (const u64 2147483648)))
+        (let st2 (match mres (ok v) v (err) (const u64 0)))
+        (if (not (call bset meta (const u64 0) st2))
+          (do
+            (call fail_msg "anio_file_bench: rng state store failed")
+            (return (const i64 -1)))
+          (do))
+        (let ires (rem st2 ops))
+        (let idx (match ires (ok v) v (err) (const u64 0)))
+        (set offset (mul idx size))))
+    (let ts (call monotonic_ns))
+    (if (not (call bset slot_ts slot ts))
+      (do
+        (call fail_msg "anio_file_bench: slot timestamp store failed")
+        (return (const i64 -1)))
+      (do))
+    (let op (const i64 0))
+    (if is_read
+      (do
+        (set op (call submit_read_at loop pool fd read_bufs (mul slot size)
+                    size offset (add slot (const u64 1)) (const i64 0))))
+      (do
+        (set op (call submit_write_at loop pool fd data offset
+                    (add slot (const u64 1)) (const i64 0)))))
+    (if (le op (const i64 0))
+      (do
+        (call fail_msg "anio_file_bench: file submission failed")
+        (return (const i64 -1)))
+      (do))
+    (return op))
+
+  (fn main
+    (params) (ret u32) (effects io alloc task abort)
+    (let size (call arg_u64 "--size" (const u64 4096)))
+    (let ops (call arg_u64 "--ops" (const u64 64)))
+    (let pattern_s (call arg_str "--pattern" "seq"))
+    (let op_s (call arg_str "--op" "read"))
+    (let workers_u (call arg_u64 "--workers" (const u64 4)))
+    (let inflight_arg (call arg_u64 "--inflight" (const u64 16)))
+    (let path_arg (call arg_str "--path" ""))
+    (let is_rand (call str_eq pattern_s "rand"))
+    (let is_seq (call str_eq pattern_s "seq"))
+    (let is_read (call str_eq op_s "read"))
+    (let is_write (call str_eq op_s "write"))
+    (let file_size (mul ops size))
+    (let bad (or (eq size (const u64 0))
+                 (or (gt size (const u64 16777216))
+                     (or (eq ops (const u64 0))
+                         (or (gt ops (const u64 100000))
+                             (or (gt file_size (const u64 268435456))
+                                 (or (not (or is_rand is_seq))
+                                     (or (not (or is_read is_write))
+                                         (or (lt workers_u (const u64 1))
+                                             (or (gt workers_u (const u64 16))
+                                                 (or (eq inflight_arg (const u64 0))
+                                                     (gt inflight_arg (const u64 256)))))))))))))
+    (if bad
+      (do
+        (call fail_msg "anio_file_bench: invalid benchmark parameters")
+        (return (const u32 1)))
+      (do))
+    (let inflight (select (gt inflight_arg ops) ops inflight_arg))
+    (let pat "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    (let pat_reps (match (div (add size (const u64 15)) (const u64 16))
+                     (ok v) v (err) (const u64 0)))
+    (let data "")
+    (if is_write
+      (do (set data (str.slice (call str_repeat pat pat_reps)
+                     (const u64 0) size)))
+      (do))
+    (let pidv (call pid))
+    (let path path_arg)
+    (if (eq (str.len path_arg) (const u64 0))
+      (do
+        (set path (str.concat "/tmp/anio_file_bench_"
+                     (str.concat (str.from_u64 pidv) ".tmp"))))
+      (do))
+
+    ; File setup outside the timed region.
+    (let fill_chunk (call str_repeat pat (const u64 1024)))
+    (let setup_fd (call file_open_write path))
+    (if (le setup_fd (const i64 0))
+      (do
+        (call fail_msg "anio_file_bench: file open failed")
+        (return (const u32 1)))
+      (do))
+    (if (not (call ftruncate setup_fd (cast wrap i64 file_size)))
+      (do
+        (call fail_msg "anio_file_bench: ftruncate failed")
+        (let c0 (call fd_close setup_fd))
+        (return (const u32 1)))
+      (do))
+    (let fill_ok (const bool true))
+    (if is_read
+      (do
+        (let off (const u64 0))
+        (let chunk (const u64 0))
+        (let piece "")
+        (let n (const i64 0))
+        (while (and fill_ok (lt off file_size)) (do
+          (set chunk (select (gt (sub file_size off) (const u64 65536))
+                         (const u64 65536) (sub file_size off)))
+          (set piece (select (eq chunk (const u64 65536))
+                         fill_chunk (str.slice fill_chunk (const u64 0) chunk)))
+          (set n (call pwrite setup_fd (cast wrap i64 off) piece))
+          (if (ne n (cast wrap i64 chunk))
+            (do (set fill_ok (const bool false)))
+            (do (set off (add off chunk)))))))
+      (do))
+    (if (not fill_ok)
+      (do
+        (call fail_msg "anio_file_bench: file fill failed")
+        (let c1 (call fd_close setup_fd))
+        (return (const u32 1)))
+      (do))
+    (let c2 (call fd_close setup_fd))
+    (let fd (const i64 0))
+    (if is_read
+      (do (set fd (call file_open_read path)))
+      (do (set fd (call file_open_write path))))
+    (if (le fd (const i64 0))
+      (do
+        (call fail_msg "anio_file_bench: timed file open failed")
+        (return (const u32 1)))
+      (do))
+
+    (let loop (call loop_new))
+    (if (le loop (const i64 0))
+      (do
+        (call fail_msg "anio_file_bench: loop_new failed")
+        (return (const u32 1)))
+      (do))
+    (let pool (call pool_new loop (cast wrap u32 workers_u) (const u32 1024)))
+    (if (le pool (const i64 0))
+      (do
+        (call fail_msg "anio_file_bench: pool_new failed")
+        (return (const u32 1)))
+      (do))
+
+    (let read_bufs (call alloc_buf (select is_read (mul inflight size) (const u64 1))))
+    (let latencies (call alloc_buf (mul ops (const u64 8))))
+    (let slot_ts (call alloc_buf (mul inflight (const u64 8))))
+    (let meta (call alloc_buf (const u64 64)))
+    (if (not (call bset meta (const u64 0) (const u64 1)))
+      (do
+        (call fail_msg "anio_file_bench: meta init failed")
+        (return (const u32 1)))
+      (do))
+
+    (let start_ns (call monotonic_ns))
+    (let initial (select (gt inflight ops) ops inflight))
+    (let s (const u64 0))
+    (while (lt s initial) (do
+      (let op0 (call submit_one loop pool fd s s is_read size
+                  (select is_rand (const u64 1) (const u64 0)) ops data
+                  read_bufs slot_ts meta))
+      (set s (add s (const u64 1)))))
+    (let next_op initial)
+    (let completed (const u64 0))
+    (let sample_count (const u64 0))
+    (let max_lat (const u64 0))
+    (let end_ns (const u64 0))
+    (let polls (const u64 0))
+    (let poll_ok (const bool true))
+    (let max_polls (add (mul ops (const u64 8)) (const u64 1000)))
+    (while (and poll_ok (and (lt completed ops) (lt polls max_polls))) (do
+      (let batch (call poll loop pool (const i64 1000)))
+      (if (lt batch (const i64 0))
+        (do (set poll_ok (const bool false)))
+        (do
+          (let cc (call completion_count loop))
+          (let ci (const u64 0))
+          (while (lt ci cc) (do
+            (let tok (call completion_token loop ci))
+            (let res (call completion_result loop ci))
+            (let err (call completion_error loop ci))
+            (if (or (eq tok (const u64 0)) (gt tok inflight))
+              (do
+                (call fail_msg "anio_file_bench: invalid completion token")
+                (return (const u32 1)))
+              (do))
+            (if (ne err (const i64 0))
+              (do
+                (call fail_msg "anio_file_bench: file op error")
+                (return (const u32 1)))
+              (do))
+            (if (ne res (cast wrap i64 size))
+              (do
+                (call fail_msg "anio_file_bench: short file op")
+                (return (const u32 1)))
+              (do))
+            (let slot (sub tok (const u64 1)))
+            (let now (call monotonic_ns))
+            (let ts0 (call bget slot_ts slot))
+            (let lat (select (gt now ts0) (sub now ts0) (const u64 0)))
+            (if (not (call bset latencies sample_count lat))
+              (do
+                (call fail_msg "anio_file_bench: latency store failed")
+                (return (const u32 1)))
+              (do))
+            (set sample_count (add sample_count (const u64 1)))
+            (set completed (add completed (const u64 1)))
+            (if (gt lat max_lat) (do (set max_lat lat)) (do))
+            (if (lt next_op ops)
+              (do
+                (let opn (call submit_one loop pool fd slot next_op is_read
+                             size (select is_rand (const u64 1) (const u64 0))
+                             ops data read_bufs slot_ts meta))
+                (set next_op (add next_op (const u64 1))))
+              (do))
+            (if (and (eq completed ops) (eq end_ns (const u64 0)))
+              (do (set end_ns now))
+              (do))
+            (set ci (add ci (const u64 1)))))
+          (let cleared (call clear_completions loop))))
+      (set polls (add polls (const u64 1)))))
+    (if (or (not poll_ok)
+            (or (ne completed ops) (ne sample_count ops)))
+      (do
+        (call fail_msg "anio_file_bench: incomplete run")
+        (return (const u32 1)))
+      (do))
+    (if (eq end_ns (const u64 0))
+      (do
+        (call fail_msg "anio_file_bench: missing end time")
+        (return (const u32 1)))
+      (do))
+    (let elapsed_ns (sub end_ns start_ns))
+    (let p50 (call percentile_of latencies sample_count (const u64 50)))
+    (let p99 (call percentile_of latencies sample_count (const u64 99)))
+    (let nbytes (mul ops size))
+    (let line (call build_line completed sample_count size ops
+                  (select is_rand "rand" "seq") op_s nbytes elapsed_ns
+                  p50 p99 max_lat (call loop_backend loop)
+                  (cast wrap u64 (call loop_fallback_error loop))))
+    (call println_string line)
+
+    (let cl0 (call fd_close fd))
+    (let ps (call pool_shutdown pool))
+    (let pf (call pool_free pool))
+    (call loop_free loop)
+    (bytes.free read_bufs)
+    (bytes.free latencies)
+    (bytes.free slot_ts)
+    (bytes.free meta)
+    (let ul (call unlink path))
+    (return (const u32 0))))

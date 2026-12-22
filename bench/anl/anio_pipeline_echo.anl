@@ -1,0 +1,965 @@
+(anl 1
+  (module anio_pipeline_echo)
+
+  (import "../../src/anio.anl"
+    (only loop_new loop_free loop_backend loop_fallback_error
+          add_fd remove_fd poll ready_count ready_token
+          ready_events event_read event_write event_error))
+  (import "../../src/anio_tcp.anl"
+    (only socket_v4 listen_v4 local_port accept connect_start close))
+  (import "std/os.anl"
+    (only (errno os_errno) (recv_into os_recv_into)
+          (send_from os_send_from) (socket_error os_socket_error)))
+  (import "std/errno.anl" (only eagain))
+  (import "std/args.anl" (only (count args_count) (get args_get)))
+  (import "std/time.anl" (only monotonic_ns))
+  (import "std/string.anl"
+    (only (equals str_eq) (repeat str_repeat) parse_u64_or println_string))
+  (import "std/io.anl" (only eprintln_string))
+
+  ; Loopback pipelined request/response echo benchmark for anio + anio.tcp.
+  ; One loop owns a listener, N accepted server sockets and N clients. Each
+  ; client queues a full depth-frame pipeline (depth * payload bytes) in one
+  ; contiguous write, the server echoes the byte stream back, and the client
+  ; records one latency sample per completed payload-sized frame.
+  ; Usage: --connections N --depth D --messages M --payload BYTES
+  ;        (messages must equal depth: one pipeline fill per connection)
+  ; Output: BENCH_RESULT completed=.. connections=.. depth=.. messages=..
+  ;         payload=.. elapsed_ns=.. p50_ns=.. p99_ns=.. max_ns=..
+  ;
+  ; Context buffer (ctx) u64 slots:
+  ;   0 payload_buf   1 scratch_buf  2 lat_buf      3 client_fds
+  ;   4 server_fds    5 client_sent  6 client_recv  7 client_ts
+  ;   8 server_state  9 server_bufs 10 listener    11 conns
+  ;  12 payload_size 13 depth       14 messages    15 pipeline_bytes
+  ;  16 total_msgs   17 listener_tok 18 client_base 19 server_base
+  ;  20 chunk_size   21 scratch_size 22 client_state
+  ; State buffer (state) u64 slots:
+  ;   0 accepted  1 connected  2 completed  3 sample_count
+  ;   4 max_lat   5 started    6 start_ns   7 end_ns
+
+  (fn fail_msg
+    (params (msg string)) (ret unit) (effects io abort)
+    (call eprintln_string msg)
+    (abort))
+
+  (fn arg_u64
+    (params (name string) (fallback u64)) (ret u64) (effects io alloc abort)
+    (let c (call args_count))
+    (let i (const u64 0))
+    (let out fallback)
+    (let done (const bool false))
+    (let cur "")
+    (while (and (not done) (lt i c)) (do
+      (set cur (call args_get i))
+      (if (call str_eq cur name)
+        (do
+          (set done (const bool true))
+          (if (lt (add i (const u64 1)) c)
+            (do
+              (set out (call parse_u64_or
+                             (call args_get (add i (const u64 1)))
+                             fallback)))
+            (do (set out fallback))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return out))
+
+  (fn bget
+    (params (b i64) (i u64)) (ret u64) (effects alloc)
+    (return (bytes.load_u64_le b (mul i (const u64 8)) (const u64 0))))
+
+  (fn bset
+    (params (b i64) (i u64) (v u64)) (ret bool) (effects alloc)
+    (return (bytes.store_u64_le b (mul i (const u64 8)) v)))
+
+  (fn qs_get
+    (params (buf i64) (i u64)) (ret u64) (effects alloc)
+    (return (bytes.load_u64_le buf (mul i (const u64 8)) (const u64 0))))
+
+  (fn qs_set
+    (params (buf i64) (i u64) (v u64)) (ret unit) (effects alloc)
+    (let ok (bytes.store_u64_le buf (mul i (const u64 8)) v))
+    (return (const unit)))
+
+  (fn qs_swap
+    (params (buf i64) (a u64) (b u64)) (ret unit) (effects alloc)
+    (if (eq a b) (do (return (const unit))) (do))
+    (let va (call qs_get buf a))
+    (let vb (call qs_get buf b))
+    (call qs_set buf a vb)
+    (call qs_set buf b va)
+    (return (const unit)))
+
+  (fn select_k
+    (params (buf i64) (n u64) (k u64)) (ret u64) (effects alloc)
+    (if (eq n (const u64 0)) (do (return (const u64 0))) (do))
+    (let lo (const u64 0))
+    (let hi (sub n (const u64 1)))
+    (let done (const bool false))
+    (let res (const u64 0))
+    (let mid (const u64 0))
+    (let pivot (const u64 0))
+    (let lt (const u64 0))
+    (let i (const u64 0))
+    (let gt (const u64 0))
+    (let v (const u64 0))
+    (while (not done) (do
+      (if (ge lo hi)
+        (do
+          (set res (call qs_get buf lo))
+          (set done (const bool true)))
+        (do
+          (set mid (add lo (shr (sub hi lo) (const u64 1))))
+          (set pivot (call qs_get buf mid))
+          (set lt lo)
+          (set i lo)
+          (set gt hi)
+          (while (le i gt) (do
+            (set v (call qs_get buf i))
+            (if (lt v pivot)
+              (do
+                (call qs_swap buf lt i)
+                (set lt (add lt (const u64 1)))
+                (set i (add i (const u64 1))))
+              (do
+                (if (gt v pivot)
+                  (do
+                    (call qs_swap buf i gt)
+                    (set gt (sub gt (const u64 1))))
+                  (do
+                    (set i (add i (const u64 1)))))))))
+          (if (lt k lt)
+            (do
+              (set hi (sub lt (const u64 1))))
+            (do
+              (if (gt k gt)
+                (do
+                  (set lo (add gt (const u64 1))))
+                (do
+                  (set res pivot)
+                  (set done (const bool true))))))))))
+    (return res))
+
+  (fn percentile_of
+    (params (buf i64) (n u64) (pct u64)) (ret u64) (effects alloc)
+    (if (eq n (const u64 0)) (do (return (const u64 0))) (do))
+    (let rank0 (div (add (mul n pct) (const u64 99)) (const u64 100)))
+    (let rank (match rank0 (ok v) v (err) (const u64 1)))
+    (if (lt rank (const u64 1)) (do (set rank (const u64 1))) (do))
+    (if (gt rank n) (do (set rank n)) (do))
+    (return (call select_k buf n (sub rank (const u64 1)))))
+
+  (fn build_line
+    (params (completed u64) (conns u64) (depth u64) (messages u64)
+            (payload u64) (elapsed_ns u64) (p50 u64) (p99 u64)
+            (max_ns u64) (backend u32) (fallback_errno u64))
+    (ret string) (effects io alloc)
+    (let line "BENCH_RESULT completed=")
+    (set line (str.concat line (str.from_u64 completed)))
+    (set line (str.concat line " connections="))
+    (set line (str.concat line (str.from_u64 conns)))
+    (set line (str.concat line " depth="))
+    (set line (str.concat line (str.from_u64 depth)))
+    (set line (str.concat line " messages="))
+    (set line (str.concat line (str.from_u64 messages)))
+    (set line (str.concat line " payload="))
+    (set line (str.concat line (str.from_u64 payload)))
+    (set line (str.concat line " elapsed_ns="))
+    (set line (str.concat line (str.from_u64 elapsed_ns)))
+    (set line (str.concat line " p50_ns="))
+    (set line (str.concat line (str.from_u64 p50)))
+    (set line (str.concat line " p99_ns="))
+    (set line (str.concat line (str.from_u64 p99)))
+    (set line (str.concat line " max_ns="))
+    (set line (str.concat line (str.from_u64 max_ns)))
+    (set line (str.concat line " backend="))
+    (set line (str.concat line (str.from_u64 (cast wrap u64 backend))))
+    (set line (str.concat line " fallback_errno="))
+    (set line (str.concat line (str.from_u64 fallback_errno)))
+    (return line))
+
+  (fn switch_interest
+    (params (loop i64) (fd i64) (tok u64) (mask u32)) (ret unit)
+    (effects io alloc abort)
+    (let r0 (call remove_fd loop fd))
+    (if (not r0)
+      (do
+        (call fail_msg "anio_pipeline_echo: remove_fd failed")
+        (return (const unit)))
+      (do))
+    (let a0 (call add_fd loop fd mask tok))
+    (if (not a0)
+      (do
+        (call fail_msg "anio_pipeline_echo: add_fd failed")
+        (return (const unit)))
+      (do))
+    (return (const unit)))
+
+  (fn accept_all
+    (params (loop i64) (ctx i64) (state i64))
+    (ret unit) (effects io alloc abort)
+    (let listener (cast wrap i64 (call bget ctx (const u64 10))))
+    (let conns (call bget ctx (const u64 11)))
+    (let sbufs (cast wrap i64 (call bget ctx (const u64 9))))
+    (let sstate (cast wrap i64 (call bget ctx (const u64 8))))
+    (let sfds (cast wrap i64 (call bget ctx (const u64 4))))
+    (let sbase (call bget ctx (const u64 19)))
+    (let chunk_size (call bget ctx (const u64 20)))
+    (let accepted (call bget state (const u64 0)))
+    (let busy (const bool true))
+    (let s (const i64 0))
+    (let tok (const u64 0))
+    (let err (const i64 0))
+    (while busy (do
+      (set s (call accept listener))
+      (if (gt s (const i64 0))
+        (do
+          (if (ge accepted conns)
+            (do
+              (call close s)
+              (call fail_msg "anio_pipeline_echo: too many accepts")
+              (return (const unit)))
+            (do))
+          (set tok (add sbase accepted))
+          (if (not (call add_fd loop s (call event_read) tok))
+            (do
+              (call close s)
+              (call fail_msg "anio_pipeline_echo: add_fd(server) failed")
+              (return (const unit)))
+            (do))
+          (if (not (call bset sfds accepted (cast wrap u64 s)))
+            (do
+              (call fail_msg "anio_pipeline_echo: server fd store failed")
+              (return (const unit)))
+            (do))
+          (if (not (call bset sstate (mul accepted (const u64 2))
+                        (mul accepted chunk_size)))
+            (do
+              (call fail_msg "anio_pipeline_echo: server state store failed")
+              (return (const unit)))
+            (do))
+          (if (not (call bset sstate
+                        (add (mul accepted (const u64 2)) (const u64 1))
+                        (const u64 0)))
+            (do
+              (call fail_msg "anio_pipeline_echo: server state init failed")
+              (return (const unit)))
+            (do))
+          (set accepted (add accepted (const u64 1))))
+        (do
+          (set err (call os_errno))
+          (if (eq err (call eagain))
+            (do (set busy (const bool false)))
+            (do
+              (call fail_msg "anio_pipeline_echo: accept failed")
+              (return (const unit))))))))
+    (if (not (call bset state (const u64 0) accepted))
+      (do
+        (call fail_msg "anio_pipeline_echo: accept count store failed")
+        (return (const unit)))
+      (do))
+    (if (eq accepted conns)
+      (do
+        (let r0 (call remove_fd loop listener))
+        (if (not r0)
+          (do
+            (call fail_msg "anio_pipeline_echo: remove_fd(listener) failed")
+            (return (const unit)))
+          (do)))
+      (do))
+    (return (const unit)))
+
+  (fn client_try_send
+    (params (loop i64) (ctx i64) (state i64) (ci u64) (from_write bool))
+    (ret unit) (effects io alloc abort)
+    (let cfds (cast wrap i64 (call bget ctx (const u64 3))))
+    (let sent_buf (cast wrap i64 (call bget ctx (const u64 5))))
+    (let payload_buf (cast wrap i64 (call bget ctx (const u64 0))))
+    (let total (call bget ctx (const u64 15)))
+    (let fd (cast wrap i64 (call bget cfds ci)))
+    (let cbase (call bget ctx (const u64 18)))
+    (let tok (add cbase ci))
+    (let sent (call bget sent_buf ci))
+    (let cont (const bool true))
+    (let n (const i64 0))
+    (let err (const i64 0))
+    (while (and cont (lt sent total))
+      (do
+        (let rem (sub total sent))
+        (set n (call os_send_from fd payload_buf sent rem))
+        (if (gt n (const i64 0))
+          (do
+            (set sent (add sent (cast wrap u64 n)))
+            (if (not (call bset sent_buf ci sent))
+              (do
+                (call fail_msg "anio_pipeline_echo: sent store failed")
+                (return (const unit)))
+              (do)))
+          (do
+            (if (lt n (const i64 0))
+              (do
+                (set err (call os_errno))
+                (if (ne err (call eagain))
+                  (do
+                    (call fail_msg "anio_pipeline_echo: client send failed")
+                    (return (const unit)))
+                  (do (set cont (const bool false)))))
+              (do
+                (call fail_msg "anio_pipeline_echo: client send returned 0")
+                (return (const unit))))))))
+    (if (eq sent total)
+      (do
+        (if from_write
+          (do (call switch_interest loop fd tok (call event_read)))
+          (do)))
+      (do
+        (if (not from_write)
+          (do
+            (call switch_interest loop fd tok
+              (bor (call event_read) (call event_write))))
+          (do))))
+    (return (const unit)))
+
+  (fn client_read_event
+    (params (ctx i64) (state i64) (ci u64))
+    (ret unit) (effects io alloc abort)
+    (let cfds (cast wrap i64 (call bget ctx (const u64 3))))
+    (let recv_buf (cast wrap i64 (call bget ctx (const u64 6))))
+    (let lat_buf (cast wrap i64 (call bget ctx (const u64 2))))
+    (let ts_buf (cast wrap i64 (call bget ctx (const u64 7))))
+    (let fd (cast wrap i64 (call bget cfds ci)))
+    (let scratch (cast wrap i64 (call bget ctx (const u64 1))))
+    (let scratch_size (call bget ctx (const u64 21)))
+    (let payload_size (call bget ctx (const u64 12)))
+    (let total (call bget ctx (const u64 15)))
+    (let total_msgs (call bget ctx (const u64 16)))
+    (let got (call bget recv_buf ci))
+    (let rem (sub total got))
+    (let want (select (gt rem scratch_size) scratch_size rem))
+    (let n (const i64 0))
+    (let err (const i64 0))
+    (let now (const u64 0))
+    (let newgot (const u64 0))
+    (let prev_f (const u64 0))
+    (let new_f (const u64 0))
+    (let f (const u64 0))
+    (let ts_val (const u64 0))
+    (let lat (const u64 0))
+    (let max_lat (const u64 0))
+    (let sample_count (const u64 0))
+    (let completed (const u64 0))
+    (if (gt want (const u64 0))
+      (do
+        (set n (call os_recv_into fd scratch (const u64 0) want))
+        (if (gt n (const i64 0))
+          (do
+            (set now (call monotonic_ns))
+            (set newgot (add got (cast wrap u64 n)))
+            (if (not (call bset recv_buf ci newgot))
+              (do
+                (call fail_msg "anio_pipeline_echo: recv store failed")
+                (return (const unit)))
+              (do))
+            (let df0 (div got payload_size))
+            (set prev_f (match df0 (ok v) v (err) (const u64 0)))
+            (let df1 (div newgot payload_size))
+            (set new_f (match df1 (ok v) v (err) (const u64 0)))
+            (set f prev_f)
+            (set sample_count (call bget state (const u64 3)))
+            (set completed (call bget state (const u64 2)))
+            (set max_lat (call bget state (const u64 4)))
+            (set ts_val (call bget ts_buf ci))
+            (set lat (select (gt now ts_val) (sub now ts_val) (const u64 0)))
+            (while (lt f new_f)
+              (do
+                (if (not (call bset lat_buf sample_count lat))
+                  (do
+                    (call fail_msg "anio_pipeline_echo: latency store failed")
+                    (return (const unit)))
+                  (do))
+                (if (gt lat max_lat) (do (set max_lat lat)) (do))
+                (set sample_count (add sample_count (const u64 1)))
+                (set completed (add completed (const u64 1)))
+                (set f (add f (const u64 1)))))
+            (if (not (call bset state (const u64 3) sample_count))
+              (do
+                (call fail_msg "anio_pipeline_echo: sample store failed")
+                (return (const unit)))
+              (do))
+            (if (not (call bset state (const u64 4) max_lat))
+              (do
+                (call fail_msg "anio_pipeline_echo: max latency store failed")
+                (return (const unit)))
+              (do))
+            (if (not (call bset state (const u64 2) completed))
+              (do
+                (call fail_msg "anio_pipeline_echo: completed store failed")
+                (return (const unit)))
+              (do))
+            (if (and (eq completed total_msgs)
+                     (eq (call bget state (const u64 7)) (const u64 0)))
+              (do
+                (if (not (call bset state (const u64 7) now))
+                  (do
+                    (call fail_msg "anio_pipeline_echo: end time store failed")
+                    (return (const unit)))
+                  (do)))
+              (do)))
+          (do
+            (if (eq n (const i64 0))
+              (do
+                (if (lt got total)
+                  (do
+                    (call fail_msg "anio_pipeline_echo: unexpected client EOF")
+                    (return (const unit)))
+                  (do)))
+              (do
+                (set err (call os_errno))
+                (if (ne err (call eagain))
+                  (do
+                    (call fail_msg "anio_pipeline_echo: client recv failed")
+                    (return (const unit)))
+                  (do)))))))
+      (do))
+    (return (const unit)))
+
+  (fn client_event
+    (params (loop i64) (ctx i64) (state i64) (ci u64) (evs u32))
+    (ret unit) (effects io alloc abort)
+    (let cstate_buf (cast wrap i64 (call bget ctx (const u64 22))))
+    (let cfds (cast wrap i64 (call bget ctx (const u64 3))))
+    (let fd (cast wrap i64 (call bget cfds ci)))
+    (let cbase (call bget ctx (const u64 18)))
+    (let tok (add cbase ci))
+    (let cs (call bget cstate_buf ci))
+    (let ev_r (call event_read))
+    (let ev_w (call event_write))
+    (let ev_e (call event_error))
+    (let err (const i64 0))
+    (if (eq cs (const u64 0))
+      (do
+        (set err (call os_socket_error fd))
+        (if (ne err (const i64 0))
+          (do
+            (call fail_msg "anio_pipeline_echo: client connect failed")
+            (return (const unit)))
+          (do))
+        (call switch_interest loop fd tok ev_r)
+        (if (not (call bset cstate_buf ci (const u64 1)))
+          (do
+            (call fail_msg "anio_pipeline_echo: client state store failed")
+            (return (const unit)))
+          (do))
+        (let connected (add (call bget state (const u64 1)) (const u64 1)))
+        (if (not (call bset state (const u64 1) connected))
+          (do
+            (call fail_msg "anio_pipeline_echo: connected store failed")
+            (return (const unit)))
+          (do)))
+      (do
+        (if (ne (band evs ev_w) (const u32 0))
+          (do (call client_try_send loop ctx state ci (const bool true)))
+          (do))
+        (if (ne (band evs ev_r) (const u32 0))
+          (do (call client_read_event ctx state ci))
+          (do))
+        (if (ne (band evs ev_e) (const u32 0))
+          (do
+            (if (lt (call bget state (const u64 2))
+                    (call bget ctx (const u64 16)))
+              (do
+                (call fail_msg "anio_pipeline_echo: client error event")
+                (return (const unit)))
+              (do)))
+          (do))))
+    (return (const unit)))
+
+  (fn server_flush
+    (params (loop i64) (ctx i64) (si u64) (from_write bool))
+    (ret unit) (effects io alloc abort)
+    (let sfds (cast wrap i64 (call bget ctx (const u64 4))))
+    (let sstate (cast wrap i64 (call bget ctx (const u64 8))))
+    (let sbufs (cast wrap i64 (call bget ctx (const u64 9))))
+    (let sbase (call bget ctx (const u64 19)))
+    (let fd (cast wrap i64 (call bget sfds si)))
+    (let tok (add sbase si))
+    (let ioff (mul si (const u64 2)))
+    (let soff (call bget sstate ioff))
+    (let slen (call bget sstate (add ioff (const u64 1))))
+    (let cont (const bool true))
+    (let n (const i64 0))
+    (let err (const i64 0))
+    (while (and cont (gt slen (const u64 0))) (do
+      (set n (call os_send_from fd sbufs soff slen))
+      (if (gt n (const i64 0))
+        (do
+          (let nu (cast wrap u64 n))
+          (set soff (add soff nu))
+          (set slen (sub slen nu)))
+        (do
+          (if (lt n (const i64 0))
+            (do
+              (set err (call os_errno))
+              (if (ne err (call eagain))
+                (do
+                  (call fail_msg "anio_pipeline_echo: server send failed")
+                  (return (const unit)))
+                (do (set cont (const bool false)))))
+            (do
+              (call fail_msg "anio_pipeline_echo: server send returned 0")
+              (return (const unit))))))))
+    (if (not (call bset sstate ioff soff))
+      (do
+        (call fail_msg "anio_pipeline_echo: server soff store failed")
+        (return (const unit)))
+      (do))
+    (if (not (call bset sstate (add ioff (const u64 1)) slen))
+      (do
+        (call fail_msg "anio_pipeline_echo: server slen store failed")
+        (return (const unit)))
+      (do))
+    (if (eq slen (const u64 0))
+      (do
+        (if from_write
+          (do (call switch_interest loop fd tok (call event_read)))
+          (do)))
+      (do
+        (if (not from_write)
+          (do
+            (call switch_interest loop fd tok (call event_write)))
+          (do))))
+    (return (const unit)))
+
+  (fn server_event
+    (params (loop i64) (ctx i64) (si u64) (evs u32))
+    (ret unit) (effects io alloc abort)
+    (let sfds (cast wrap i64 (call bget ctx (const u64 4))))
+    (let sstate (cast wrap i64 (call bget ctx (const u64 8))))
+    (let sbufs (cast wrap i64 (call bget ctx (const u64 9))))
+    (let chunk_size (call bget ctx (const u64 20)))
+    (let fd (cast wrap i64 (call bget sfds si)))
+    (let ev_r (call event_read))
+    (let ev_w (call event_write))
+    (let ev_e (call event_error))
+    (let ioff (mul si (const u64 2)))
+    (let slen (call bget sstate (add ioff (const u64 1))))
+    (let base (mul si chunk_size))
+    (let n (const i64 0))
+    (let err (const i64 0))
+    (if (and (ne (band evs ev_r) (const u32 0)) (eq slen (const u64 0)))
+      (do
+        (set n (call os_recv_into fd sbufs base chunk_size))
+        (if (gt n (const i64 0))
+          (do
+            (let nu (cast wrap u64 n))
+            (if (not (call bset sstate ioff base))
+              (do
+                (call fail_msg "anio_pipeline_echo: server base store failed")
+                (return (const unit)))
+              (do))
+            (if (not (call bset sstate (add ioff (const u64 1)) nu))
+              (do
+                (call fail_msg "anio_pipeline_echo: server len store failed")
+                (return (const unit)))
+              (do))
+            (call server_flush loop ctx si (const bool false)))
+          (do
+            (if (eq n (const i64 0))
+              (do
+                (call fail_msg "anio_pipeline_echo: unexpected server EOF")
+                (return (const unit)))
+              (do
+                (set err (call os_errno))
+                (if (ne err (call eagain))
+                  (do
+                    (call fail_msg "anio_pipeline_echo: server recv failed")
+                    (return (const unit)))
+                  (do)))))))
+      (do))
+    (if (ne (band evs ev_w) (const u32 0))
+      (do (call server_flush loop ctx si (const bool true)))
+      (do))
+    (if (ne (band evs ev_e) (const u32 0))
+      (do
+        (call fail_msg "anio_pipeline_echo: server error event")
+        (return (const unit)))
+      (do))
+    (return (const unit)))
+
+  (fn start_benchmark
+    (params (loop i64) (ctx i64) (state i64))
+    (ret unit) (effects io alloc abort)
+    (let conns (call bget ctx (const u64 11)))
+    (let accepted (call bget state (const u64 0)))
+    (let connected (call bget state (const u64 1)))
+    (let started (call bget state (const u64 5)))
+    (let cfds (cast wrap i64 (call bget ctx (const u64 3))))
+    (let sent_buf (cast wrap i64 (call bget ctx (const u64 5))))
+    (let recv_buf (cast wrap i64 (call bget ctx (const u64 6))))
+    (let ts_buf (cast wrap i64 (call bget ctx (const u64 7))))
+    (let i (const u64 0))
+    (let ts_val (const u64 0))
+    (let fd (const i64 0))
+    (if (and (eq started (const u64 0))
+             (and (eq accepted conns) (eq connected conns)))
+      (do
+        (if (not (call bset state (const u64 5) (const u64 1)))
+          (do
+            (call fail_msg "anio_pipeline_echo: started store failed")
+            (return (const unit)))
+          (do))
+        (set ts_val (call monotonic_ns))
+        (if (not (call bset state (const u64 6) ts_val))
+          (do
+            (call fail_msg "anio_pipeline_echo: start time store failed")
+            (return (const unit)))
+          (do))
+        (while (lt i conns) (do
+          (if (not (call bset ts_buf i ts_val))
+            (do
+              (call fail_msg "anio_pipeline_echo: ts store failed")
+              (return (const unit)))
+            (do))
+          (if (not (call bset sent_buf i (const u64 0)))
+            (do
+              (call fail_msg "anio_pipeline_echo: sent init failed")
+              (return (const unit)))
+            (do))
+          (if (not (call bset recv_buf i (const u64 0)))
+            (do
+              (call fail_msg "anio_pipeline_echo: recv init failed")
+              (return (const unit)))
+            (do))
+          (set fd (cast wrap i64 (call bget cfds i)))
+          (call client_try_send loop ctx state i (const bool false))
+          (set i (add i (const u64 1))))))
+      (do))
+    (return (const unit)))
+
+  (fn process_event
+    (params (loop i64) (ctx i64) (state i64) (token u64) (evs u32))
+    (ret unit) (effects io alloc abort)
+    (let lt (call bget ctx (const u64 17)))
+    (let cb (call bget ctx (const u64 18)))
+    (let sb (call bget ctx (const u64 19)))
+    (let conns (call bget ctx (const u64 11)))
+    (let ev_r (call event_read))
+    (if (eq token lt)
+      (do
+        (if (ne (band evs ev_r) (const u32 0))
+          (do (call accept_all loop ctx state))
+          (do)))
+      (do
+        (if (and (ge token cb) (lt token (add cb conns)))
+          (do (call client_event loop ctx state (sub token cb) evs))
+          (do
+            (if (and (ge token sb) (lt token (add sb conns)))
+              (do (call server_event loop ctx (sub token sb) evs))
+              (do
+                (call fail_msg "anio_pipeline_echo: unknown ready token")
+                (return (const unit))))))))
+    (return (const unit)))
+
+  (fn cleanup_all
+    (params (loop i64) (ctx i64))
+    (ret unit) (effects io alloc)
+    (let conns (call bget ctx (const u64 11)))
+    (let listener (cast wrap i64 (call bget ctx (const u64 10))))
+    (let cfds (cast wrap i64 (call bget ctx (const u64 3))))
+    (let sfds (cast wrap i64 (call bget ctx (const u64 4))))
+    (let j (const u64 0))
+    (let cfd (const i64 0))
+    (let sfd (const i64 0))
+    (let removed (const bool false))
+    (set removed (call remove_fd loop listener))
+    (while (lt j conns) (do
+      (set cfd (cast wrap i64 (call bget cfds j)))
+      (if (gt cfd (const i64 0))
+        (do
+          (set removed (call remove_fd loop cfd))
+          (call close cfd))
+        (do))
+      (set sfd (cast wrap i64 (call bget sfds j)))
+      (if (gt sfd (const i64 0))
+        (do
+          (set removed (call remove_fd loop sfd))
+          (call close sfd))
+        (do))
+      (set j (add j (const u64 1)))))
+    (call close listener)
+    (bytes.free (cast wrap i64 (call bget ctx (const u64 0))))
+    (bytes.free (cast wrap i64 (call bget ctx (const u64 1))))
+    (bytes.free (cast wrap i64 (call bget ctx (const u64 2))))
+    (bytes.free cfds)
+    (bytes.free sfds)
+    (bytes.free (cast wrap i64 (call bget ctx (const u64 5))))
+    (bytes.free (cast wrap i64 (call bget ctx (const u64 6))))
+    (bytes.free (cast wrap i64 (call bget ctx (const u64 7))))
+    (bytes.free (cast wrap i64 (call bget ctx (const u64 8))))
+    (bytes.free (cast wrap i64 (call bget ctx (const u64 9))))
+    (bytes.free (cast wrap i64 (call bget ctx (const u64 22))))
+    (call loop_free loop)
+    (bytes.free ctx)
+    (return (const unit)))
+
+  (fn alloc_buf
+    (params (size u64)) (ret i64) (effects io alloc abort)
+    (let h (bytes.new size))
+    (if (le h (const i64 0))
+      (do
+        (call fail_msg "anio_pipeline_echo: buffer allocation failed")
+        (return (const i64 0)))
+      (do))
+    (if (not (bytes.set_len h size))
+      (do
+        (call fail_msg "anio_pipeline_echo: buffer set_len failed")
+        (return (const i64 0)))
+      (do))
+    (return h))
+
+  (fn main
+    (params) (ret u32) (effects io alloc abort)
+    (let conns (call arg_u64 "--connections" (const u64 4)))
+    (let depth (call arg_u64 "--depth" (const u64 8)))
+    (let messages (call arg_u64 "--messages" (const u64 8)))
+    (let payload_size (call arg_u64 "--payload" (const u64 64)))
+    (let pipeline_bytes (mul depth payload_size))
+    (let bad (or (eq conns (const u64 0))
+                 (or (gt conns (const u64 65536))
+                     (or (eq depth (const u64 0))
+                         (or (ne messages depth)
+                             (or (eq payload_size (const u64 0))
+                                 (or (gt payload_size (const u64 1048576))
+                                     (gt pipeline_bytes (const u64 16777216)))))))))
+    (if bad
+      (do
+        (call fail_msg "anio_pipeline_echo: invalid benchmark parameters")
+        (return (const u32 1)))
+      (do))
+
+    (let total_msgs (mul conns messages))
+    (let meta_bytes (mul conns (const u64 8)))
+    (let ctx (cast wrap i64 (bytes.new (const u64 184))))
+    (let state (cast wrap i64 (bytes.new (const u64 64))))
+    (if (not (and (gt ctx (const i64 0)) (gt state (const i64 0))))
+      (do
+        (call fail_msg "anio_pipeline_echo: context allocation failed")
+        (return (const u32 1)))
+      (do))
+    (if (not (and (bytes.set_len ctx (const u64 184))
+                  (bytes.set_len state (const u64 64))))
+      (do
+        (call fail_msg "anio_pipeline_echo: context set_len failed")
+        (return (const u32 1)))
+      (do))
+    (let chunk_size (select (gt pipeline_bytes (const u64 16384))
+                      (const u64 16384) pipeline_bytes))
+    (let scratch_size chunk_size)
+    (let payload_buf (call alloc_buf pipeline_bytes))
+    (let scratch_buf (call alloc_buf scratch_size))
+    (let lat_buf (call alloc_buf (mul total_msgs (const u64 8))))
+    (let client_fds (call alloc_buf meta_bytes))
+    (let server_fds (call alloc_buf meta_bytes))
+    (let client_sent (call alloc_buf meta_bytes))
+    (let client_recv (call alloc_buf meta_bytes))
+    (let client_ts (call alloc_buf meta_bytes))
+    (let client_state (call alloc_buf meta_bytes))
+    (let server_state (call alloc_buf (mul meta_bytes (const u64 2))))
+    (let server_bufs (call alloc_buf (mul conns chunk_size)))
+
+    (let pat "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    (let rres (div (add pipeline_bytes (const u64 63)) (const u64 64)))
+    (let repeats (match rres (ok v) v (err) (const u64 0)))
+    (let full (call str_repeat pat repeats))
+    (if (or (lt (str.len full) pipeline_bytes)
+            (not (bytes.copy_from_str payload_buf (const u64 0) full
+                    (const u64 0) pipeline_bytes)))
+      (do
+        (call fail_msg "anio_pipeline_echo: payload fill failed")
+        (return (const u32 1)))
+      (do))
+
+    (let listener (call listen_v4 "127.0.0.1" (const u32 0) (const u32 4096)))
+    (if (le listener (const i64 0))
+      (do
+        (call fail_msg "anio_pipeline_echo: listen_v4 failed")
+        (return (const u32 1)))
+      (do))
+    (let port_i (call local_port listener))
+    (if (le port_i (const i64 0))
+      (do
+        (call fail_msg "anio_pipeline_echo: local_port failed")
+        (return (const u32 1)))
+      (do))
+    (let port (cast wrap u32 port_i))
+    (let loop (call loop_new))
+    (if (le loop (const i64 0))
+      (do
+        (call fail_msg "anio_pipeline_echo: loop_new failed")
+        (return (const u32 1)))
+      (do))
+
+    (let listener_token (const u64 1))
+    (let client_base (const u64 2))
+    (let server_base (add client_base conns))
+    (let ctx_set (const bool true))
+    (if (call bset ctx (const u64 0) (cast wrap u64 payload_buf))
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 1) (cast wrap u64 scratch_buf))
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 2) (cast wrap u64 lat_buf))
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 3) (cast wrap u64 client_fds))
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 4) (cast wrap u64 server_fds))
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 5) (cast wrap u64 client_sent))
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 6) (cast wrap u64 client_recv))
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 7) (cast wrap u64 client_ts))
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 8) (cast wrap u64 server_state))
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 9) (cast wrap u64 server_bufs))
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 10) (cast wrap u64 listener))
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 11) conns)
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 12) payload_size)
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 13) depth)
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 14) messages)
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 15) pipeline_bytes)
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 16) total_msgs)
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 17) listener_token)
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 18) client_base)
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 19) server_base)
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 20) chunk_size)
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 21) scratch_size)
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (call bset ctx (const u64 22) (cast wrap u64 client_state))
+      (do)
+      (do (set ctx_set (const bool false))))
+    (if (not ctx_set)
+      (do
+        (call fail_msg "anio_pipeline_echo: context store failed")
+        (return (const u32 1)))
+      (do))
+    (if (not (call add_fd loop listener (call event_read) listener_token))
+      (do
+        (call fail_msg "anio_pipeline_echo: add_fd(listener) failed")
+        (return (const u32 1)))
+      (do))
+
+    (let i (const u64 0))
+    (let fd (const i64 0))
+    (let tok (const u64 0))
+    (let setup_ok (const bool true))
+    (while (and setup_ok (lt i conns)) (do
+      (set fd (call socket_v4))
+      (if (le fd (const i64 0))
+        (do (set setup_ok (const bool false)))
+        (do
+          (if (not (call connect_start fd "127.0.0.1" port))
+            (do (set setup_ok (const bool false)))
+            (do
+              (set tok (add client_base i))
+              (if (not (call add_fd loop fd (call event_write) tok))
+                (do (set setup_ok (const bool false)))
+                (do
+                  (if (and (call bset client_fds i (cast wrap u64 fd))
+                           (and (call bset client_state i (const u64 0))
+                                (and (call bset client_sent i (const u64 0))
+                                     (call bset client_recv i (const u64 0)))))
+                    (do (set i (add i (const u64 1))))
+                    (do (set setup_ok (const bool false))))))))))))
+    (if (not setup_ok)
+      (do
+        (call fail_msg "anio_pipeline_echo: client socket setup failed")
+        (return (const u32 1)))
+      (do))
+
+    (let batch (const i64 0))
+    (let rc (const i64 0))
+    (let idx (const u64 0))
+    (let token (const u64 0))
+    (let evs (const u32 0))
+    (let completed (const u64 0))
+    (let running (const bool true))
+    (while running (do
+      (set batch (call poll loop (const i64 1000)))
+      (if (lt batch (const i64 0))
+        (do
+          (call fail_msg "anio_pipeline_echo: poll failed")
+          (return (const u32 1)))
+        (do))
+      (set rc (call ready_count loop))
+      (set idx (const u64 0))
+      (while (lt idx (cast wrap u64 rc)) (do
+        (set token (call ready_token loop idx))
+        (set evs (call ready_events loop idx))
+        (call process_event loop ctx state token evs)
+        (set idx (add idx (const u64 1)))))
+      (call start_benchmark loop ctx state)
+      (set completed (call bget state (const u64 2)))
+      (if (ge completed total_msgs)
+        (do (set running (const bool false)))
+        (do))))
+
+    (let started (call bget state (const u64 5)))
+    (let sample_count (call bget state (const u64 3)))
+    (let finished_ok (and (and (ne started (const u64 0))
+                               (eq completed total_msgs))
+                          (gt sample_count (const u64 0))))
+    (if (not finished_ok)
+      (do
+        (call fail_msg "anio_pipeline_echo: incomplete run")
+        (return (const u32 1)))
+      (do))
+    (let start_ns (call bget state (const u64 6)))
+    (let end_ns (call bget state (const u64 7)))
+    (let max_lat (call bget state (const u64 4)))
+    (let elapsed_ns (sub end_ns start_ns))
+    (let p50 (call percentile_of lat_buf sample_count (const u64 50)))
+    (let p99 (call percentile_of lat_buf sample_count (const u64 99)))
+    (let line (call build_line completed conns depth messages payload_size
+                  elapsed_ns p50 p99 max_lat (call loop_backend loop)
+                  (cast wrap u64 (call loop_fallback_error loop))))
+    (call println_string line)
+
+    (call cleanup_all loop ctx)
+    (bytes.free state)
+    (return (const u32 0))))

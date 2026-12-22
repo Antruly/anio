@@ -110,6 +110,23 @@ queries=88, dropped=12, silent queries=8)`, raw log
 now reports `failed_slices=0` while keeping the historical failure markers for
 traceability. Docs/evidence/test only; no engine or public API change.
 
+### Benchmark workload slice (2026-12-22)
+
+The benchmark harness now implements the previously missing workload classes
+with pure-AnLang drivers plus matching libuv/Asio references:
+`timer_repeat` (10k repeating timers, 10 fires each, exact tick count),
+`pipeline` (1k connections x 256-deep request/response echo), `file`
+(4 KiB/64 KiB/1 MiB sequential/random positional read/write, 4 workers),
+larger TCP cells (4096 connections x 64 B, 1/64 connections x 64 KiB) and
+`dns_cache` (1k warm-cache lookups over a 64-entry TTL cache). To support
+random positional file I/O without mutating the shared fd offset,
+`anio.file` adds `submit_read_at`/`submit_write_at` (kinds `8201`/`8202`,
+worker-pool `pread`/`pwrite`, `kind_read_at`/`kind_write_at`). `bench/runner.py`
+records the new rows/metrics and Phase 2 target classes; the quick harness and
+driver parity are validated by `make bench-workloads-test`
+(`tests/anio_bench_workloads_smoke.py`). Unix-domain sockets and non-loopback
+workloads remain unverified, and a fresh quiet-host full matrix run is still
+required before any new Phase 1/Phase 2 acceptance claim.
 DNS slice status: `anio.dns` implements the wire codec (A/AAAA/CNAME,
 compressed names, TTL/TC/rcode, EDNS(0) OPT requests with default UDP payload
 1232 and configurable payload, response OPT/extended-rcode/DO parsing),
@@ -229,6 +246,17 @@ keeps the functional/security gates green.
   (`make uring-busypoll-test`) in interpreter and native modes with
   ASan/LSan when available. Full Phase 2 still requires the remaining bullets
   and three workload classes.
+- Benchmark workload expansion slice: pure-AnLang drivers and libuv/Asio
+  references for repeating timers, pipelined request/response echo, positional
+  async file read/write (4 KiB/64 KiB/1 MiB x sequential/random), 4096-connection
+  and 64 KiB TCP cells, and warm-cache DNS lookups; `anio.file`
+  `submit_read_at`/`submit_write_at` (kinds `8201`/`8202`); Phase 2 target
+  classes `pipelined_request_response` and `file_io` marked measured in the
+  harness schema; `make bench-workloads-test`
+  (`tests/anio_bench_workloads_smoke.py`) validates quick harness rows,
+  positional file API correctness in interpreter+native modes and
+  interpreter/native driver parity. Only the existing local benchmarks are
+  claimed; full matrix acceptance for the new classes awaits a quiet-host run.
 - Deterministic randomized op-model parity fuzz: `bench/anl/anio_parity_fuzz.anl`
   executes the same fixed-seed pseudo-random operation sequence on an epoll
   loop and an io_uring loop (or `ANIO_IO_URING_DISABLE=1` epoll fallback) and

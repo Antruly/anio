@@ -41,9 +41,16 @@ ANLANG_ROOT=$HOME/AnLangCode ./bench/run.sh --matrix
 # validates medians, gate ratios, Phase 1/Phase 2 statuses and Markdown:
 ANLANG_ROOT=$HOME/AnLangCode make bench-matrix-test
 
+# Expanded workload slice smoke: quick native harness (repeating timers,
+# pipelined request/response, async file read/write, large TCP cells, DNS
+# warm-cache), positional anio.file API checks and interpreter/native driver
+# parity:
+ANLANG_ROOT=$HOME/AnLangCode make bench-workloads-test
+
 # Options:
 ./bench/run.sh --full --reps 3 --no-pin --timeout 900
 ./bench/run.sh --quick --anl-mode interpreter
+./bench/run.sh --quick --results-dir /path/to/out
 
 # Linux io_uring vs epoll benchmark (pure AnLang drivers, results JSON with
 # linux- prefix, default gate throughput >= 0.97x and p50/p99 <= 1.05x):
@@ -116,8 +123,14 @@ Workloads implemented by this harness:
   (`--timers 100000` full, 200 quick), drive the loop until all fire, and report
   `timers/s` over the full schedule+run interval, plus p50/p99/max wake latency
   (`fire time - scheduled deadline`). `schedule_ns` is recorded separately in
-  JSON. Repeating timers (10k) remain on the matrix below but are not yet
-  implemented by the harness.
+  JSON.
+- **Repeating timer storm (`timer_repeat`):** schedule N repeating timers
+  (`--timers 10000`, `--repeat-ms 10`, `--fires 10` full; 50/2/3 quick), drive
+  until every timer fires K times (stopping each on its K-th firing), and
+  report ticks/s plus p50/p99/max per-tick latency against the ideal periodic
+  deadline `initial_deadline + tick_index * repeat_ns`. All stacks use the
+  same work loop; the anio driver stops each timer on its K-th firing so the
+  tick count is exact.
 - **Timer cancellation:** schedule N one-shot timers due one hour in the
   future, cancel every timer in creation order, verify none fire and record
   per-cancel call latency plus total cancel-phase throughput. JSON records
@@ -128,8 +141,30 @@ Workloads implemented by this harness:
   server streams, and N client streams on `127.0.0.1`; each client keeps one
   payload-sized message in flight and RTT is measured from send to full echo
   receive. Full/matrix: connections `1`, `64`, `256` x payloads `64 B`,
-  `4096 B`, 200 messages per connection. Quick: same connection/payload cells
-  with 1 message per connection. JSON rows also include `bytes_per_s`.
+  `4096 B`, 200 messages per connection, plus larger cells at `4096`
+  connections x 20 messages x 64 B, `1` connection x 50 messages x 64 KiB and
+  `64` connections x 20 messages x 64 KiB. Quick: core connection/payload cells
+  with 1 message plus small `16`-connection and `1`-connection/64 KiB smoke
+  cells. JSON rows also include `bytes_per_s`.
+- **Pipelined request/response echo (`pipeline`):** one loop owns a listener,
+  N accepted server streams and N clients; each client queues a full
+  `depth * payload` byte pipeline in one contiguous write and the server echoes
+  the stream back; the client records one latency sample per completed
+  payload-sized frame from the common start timestamp. Full/matrix:
+  `1000` connections x `256`-deep pipeline x `64 B` payload (messages must
+  equal depth: one full pipeline fill per connection). Quick: `4` connections
+  x `8`-deep x `64 B`. JSON rows include `bytes_per_s`.
+- **Async file read/write (`file`):** positional `read` and `write`
+  operations of `4 KiB`, `64 KiB` and `1 MiB` in sequential and deterministic
+  pseudo-random offset patterns against a pre-sized temporary file. Full/matrix
+  cells: all three sizes x `seq`/`rand` x `read`/`write` with `1024`/`256`/`64`
+  operations respectively, `4` worker threads and `16` in-flight operations.
+  Quick: `4 KiB` x `seq`/`rand` x `read`/`write`, 16 operations, 4 workers,
+  4 in-flight. anio uses `anio.file` `submit_read_at`/`submit_write_at`
+  (worker pool via `pread`/`pwrite`); libuv uses `uv_fs_read`/`uv_fs_write`
+  on `UV_THREADPOOL_SIZE=4`; Asio uses a 4-thread `asio::thread_pool`
+  completing blocking `pread`/`pwrite` back on `asio::io_context`. JSON rows
+  include `bytes_per_s` (MB/s) and `validated=ops`.
 - **UDP echo:** a single loop owns N connected loopback client/server UDP
   socket pairs on `127.0.0.1`; each client keeps one payload-sized datagram in
   flight, the server echoes it, and RTT is measured from send to receive.
@@ -145,9 +180,16 @@ Workloads implemented by this harness:
   DNS wire query/response over raw UDP sockets against the same local mock
   resolver. Full/matrix: 1,000 lookups. This compares the async query transport
   workload; `anio.dns` performs its AnLang wire parse while the reference
-  drivers perform equivalent header/name/A-answer validation in C/C++. Warm
-  TTL-cache lookups are not benchmarked against libuv/Asio (no cache API in
-  the reference drivers) and remain unverified.
+  drivers perform equivalent header/name/A-answer validation in C/C++.
+- **DNS warm-cache lookups (`dns_cache`):** pre-populates the bounded
+  `anio.dns` TTL cache with `entries` (64 full, 8 quick) real loopback mock
+  resolver responses, then times `lookups` (1000 full, 16 quick)
+  `resolve_with_cache` hits cycling over that working set and validates every
+  parsed result. libuv/Asio expose no DNS TTL cache API, so their reference
+  drivers implement the equivalent application-level workload: an in-process
+  table of the same entries, per-lookup host formatting, linear cache lookup
+  and wire response validation. This measures cache-hit/validation overhead,
+  not cross-stack network cache parity (recorded in `unverified_workloads`).
 - **RSS per 1k timers/connections:** explicit 1,000-timer and 1,000-connection
   cells (64 B, one message per connection) measure process max RSS via GNU
   time / `wait4`; JSON metrics include `rss_kb_per_1k_timers` and
@@ -156,12 +198,14 @@ Workloads implemented by this harness:
   relative comparison.
 - Quick mode is a harness/functional smoke (1 repetition, tiny counts, runs
   both AnLang backends), not a Phase 1 acceptance result. Full/matrix modes
-  default to 5 repetitions as required below. The remaining rows of the
-  workload matrix (repeating timers 10k, pipelined request/response, file I/O,
-  Unix sockets, TCP 4096 connections / 64 KiB payloads and DNS warm-cache
-  lookups) are not implemented by `bench/run.sh` and are labeled unverified in
-  every result's `phase2.unverified_workloads`; the matrix and acceptance gates
-  below remain the target.
+  default to 5 repetitions as required below. The expanded workload classes
+  (repeating timers 10k, pipelined request/response, async file read/write,
+  TCP 4096 connections / 64 KiB payloads and DNS warm-cache lookups) are
+  implemented by `bench/run.sh` and smoke-validated by
+  `make bench-workloads-test`; Unix-domain sockets, non-loopback workloads and
+  the DNS warm-cache equivalent-cache reference caveat remain listed under
+  `phase2.unverified_workloads`. Full acceptance numbers for the new classes
+  require a quiet-host matrix run and are not claimed from smoke counts.
 
 Linux io_uring vs epoll harness (`bench/run_uring.sh` / `bench/uring_runner.py`):
 
@@ -271,12 +315,17 @@ max RSS.
 | Workload | Metric | Sizes |
 | --- | --- | --- |
 | Loop/timer storm | ticks/s, p99 wake latency | 100k one-shot timers, 10k repeating timers |
-| TCP echo | msg/s, p50/p99 RTT, CPU%, RSS | 1 / 64 / 4096 connections, 64 B / 4 KiB / 64 KiB payloads |
+| TCP echo | msg/s, p50/p99 RTT, CPU%, RSS | 1 / 64 / 256 / 4096 connections, 64 B / 4 KiB / 64 KiB payloads (64 KiB cells at 1/64 connections) |
 | Pipelined request/response | req/s, p99 | 256-deep pipeline, 1k connections |
-| UDP echo | pkt/s, loss | 1k sockets |
-| File read/write | MB/s, p99 latency | 4 KiB / 64 KiB / 1 MiB, random and sequential |
+| UDP echo | pkt/s, loss | 1 / 64 / 256 sockets (1k not yet run) |
+| File read/write | MB/s, p99 latency | 4 KiB / 64 KiB / 1 MiB, random and sequential, read and write |
 | DNS burst | resolves/s | 1k lookups, warm and cold |
 | Cancellation stress | cancel latency, leak count | 10k in-flight cancels |
+
+All matrix rows except Unix-domain sockets and 1k-UDP sockets are implemented
+by the harness; the expanded rows are smoke-tested by
+`make bench-workloads-test` and require a fresh full matrix run for
+acceptance-scale results.
 
 ## Phase 1 acceptance
 
@@ -305,10 +354,12 @@ max RSS.
   claim is made here.
 - Results stored under `bench/results/<yyyy-mm-dd>-<machine>.json` with kernel,
   compiler, flags, command line, dependency commits, raw runs and medians;
-  summary table copied into this file. The matrix currently covers TCP echo,
-  UDP echo, timer storm, timer cancellation and DNS burst; pipelined
-  request/response and file I/O required by this target remain unverified
-  until their drivers exist.
+  summary table copied into this file. The matrix now covers one-shot and
+  repeating timer storms, timer cancellation, TCP echo (including 4096
+  connections and 64 KiB payloads), UDP echo, cold and warm DNS, pipelined
+  request/response and async file read/write; the last two plus the expanded
+  cells are implemented and smoke-tested, and need a fresh full matrix result
+  before any Phase 2 claim.
 
 ## Reproducibility requirements
 
@@ -323,6 +374,26 @@ max RSS.
   benchmark run without green functional tests is not an acceptance result.
 
 ## Current results
+
+### Expanded bench workloads slice — 2026-12-22, zwy-unbuntu26
+
+Status: **implemented and smoke-validated; no new full acceptance claim**.
+The harness now includes pure-AnLang drivers with matching libuv/Asio
+reference drivers for repeating timers (`timer_repeat`), pipelined
+request/response echo (`pipeline`), positional async file read/write (`file`,
+4 KiB/64 KiB/1 MiB x sequential/random x read/write) and warm-cache DNS
+(`dns_cache`), larger TCP cells (4096 connections x 20 messages x 64 B, 1 and
+64 connections x 64 KiB payloads) and the portable `anio.file`
+`submit_read_at`/`submit_write_at` API (kinds `8201`/`8202`). `bench/runner.py`
+adds the corresponding schema-2 rows/metrics (`bytes_per_s`, `validated`,
+timer RSS) and updates Phase 2 target-class reporting. `make
+bench-workloads-test` (`tests/anio_bench_workloads_smoke.py`) runs the quick
+native harness, validates the new rows/metrics/Markdown/Phase 2 markers,
+checks positional file read/write correctness in interpreter and native modes,
+and verifies interpreter/native parity of the four new AnLang drivers. The
+committed full-matrix artifact below predates these rows; it is retained as
+historical evidence and no full acceptance result is claimed for the new
+classes until a quiet-host `--matrix` run is published.
 
 ### Phase 1/2 acceptance matrix — 2026-12-22, zwy-unbuntu26
 
@@ -479,13 +550,16 @@ Phase 2 claim is made.
 | timer_cancel | 1 | 1.6066x | +0.6066 | 0.7541x | +0.2459 | pass |
 | udp | 6 | 1.2131x | +0.2131 | 0.7201x | +0.2799 | pass |
 
-Unverified workload classes (from `phase2.unverified_workloads`):
+Unverified workload classes in that historical artifact (the expanded slice
+above now implements repeating timers, pipelined request/response, file
+read/write, larger TCP cells and warm-cache DNS lookups; the artifact itself
+predates those drivers):
 
-- pipelined request/response (no bench driver; workload class unverified)
-- file read/write (no async file module in this tree; workload class unverified)
-- repeating timers 10k (driver not implemented; unverified)
-- TCP 4096 connections / 64 KiB payloads (cells not in harness; unverified)
-- DNS warm-cache lookups (cache benchmark not compared; unverified)
+- pipelined request/response (no bench driver in that run; workload class unverified)
+- file read/write (no async file module in that tree snapshot; workload class unverified)
+- repeating timers 10k (driver not implemented in that run; unverified)
+- TCP 4096 connections / 64 KiB payloads (cells not in that run; unverified)
+- DNS warm-cache lookups (cache benchmark not compared in that run; unverified)
 
 Notes, root cause and gaps:
 
@@ -507,11 +581,13 @@ Notes, root cause and gaps:
 - **RSS cells**: anio is below both references on the 1,000-timer and
   1,000-connection cells (see table); RSS numbers include
   runtime/process baseline.
-- **Unverified classes and platforms**: repeating timers (10k),
-  pipelined request/response, file I/O, Unix sockets, TCP 4096
-  connections / 64 KiB payloads, DNS warm-cache lookups and a
-  sanitizer gate remain unimplemented/unverified; only Linux x86_64
-  epoll was measured, other platforms remain unknown.
+- **Unverified classes and platforms (historical run)**: repeating timers
+  (10k), pipelined request/response, file I/O, Unix sockets, TCP 4096
+  connections / 64 KiB payloads, DNS warm-cache lookups and a sanitizer gate
+  were unimplemented/unverified in that run; the expanded slice implements the
+  first five and smoke-tests them, while Unix sockets, non-loopback workloads,
+  sanitizer gates and other platforms remain unverified; only Linux x86_64
+  epoll was measured here, other platforms remain unknown.
 
 ### Phase 1 baseline — 2026-12-21, zwy-unbuntu26
 
