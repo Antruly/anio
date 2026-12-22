@@ -238,6 +238,17 @@ observed through explicit poll steps. No public API changed for this slice.
 | `timer_stop(loop i64, id i64) -> bool` | Cancel a pending timer. |
 | `timer_count(loop i64) -> i64` | Pending timer count. |
 | `poll(loop i64, timeout_ms i64) -> i64` | One loop iteration. `timeout_ms` < 0 waits for I/O/wakeup, 0 non-blocking, > 0 max wait; the wait is shortened to the earliest timer or pending operation deadline. Fires due timers, expires due operations (up to 64 per poll, deterministic order), collects I/O readiness, and dispatches ready entries to pending event-driven ops (kind `anio.op_tcp` helpers) before returning. Returns ready-event count or -1 on syscall error. |
+| `hook_prepare()/hook_idle()/hook_check() -> u32` | Pure hook-kind constants `1`/`2`/`3`. |
+| `loop_hook_register(loop i64, kind u32, ctx u64) -> i64` | Register an ordered hook slot for `kind` (`1` prepare, `2` idle, `3` check) with user `ctx`. Returns a positive loop-tagged handle, or `0` for invalid/freed/stopped loop, invalid kind, duplicate active `(kind, ctx)`, full 64-slot table or allocation failure. |
+| `loop_hook_unregister(loop i64, handle i64) -> bool` | Remove an active hook slot; `true` when removed, `false` for invalid/freed loop or unknown/stale/already-removed/cross-loop handle. |
+| `loop_hook_count(loop i64, kind u32) -> u64` | Active hooks for `kind`; `0` for invalid kind/loop. |
+| `loop_hook_total(loop i64) -> u64` | Total active hooks on the loop; `0` invalid/freed. |
+| `loop_hook_handle(loop i64, kind u32, index u64) -> i64` | Handle of the `index`-th active hook of `kind` in registration order; `0` out of range/invalid. |
+| `loop_hook_ctx(loop i64, handle i64) -> u64` | Stored user ctx for an active handle; `0` invalid/stale. |
+| `loop_hook_kind(loop i64, handle i64) -> u32` | Hook kind `1`/`2`/`3` for an active handle; `0` invalid/stale. |
+| `loop_hook_valid(loop i64, handle i64) -> bool` | True when `handle` is an active hook on `loop`; false invalid/freed/stale/cross-loop. |
+| `run_once(loop i64, timeout_ms i64, prepare_cb fn, idle_cb fn, check_cb fn) -> i64` | Run one hooked iteration: prepare hooks in registration order at start; when there are no pending timers and no ready events and idle hooks exist, invoke idle hooks in order and poll non-blocking (`0`), otherwise poll with `timeout_ms` (bounded by timers/deadlines); then invoke check hooks in order. Callbacks have type `(fn (params u64) (ret unit) (effects io alloc abort))` and receive each registered slot's `ctx`. Returns ready-event count, `-1` on invalid/freed loop, nested reentry or syscall error, `0` when stopped (stopped loops short-circuit without invoking hooks). |
+| `run(loop i64, timeout_ms i64, prepare_cb fn, idle_cb fn, check_cb fn) -> i64` | Drive `run_once` iterations until the loop is stopped or an iteration fails; returns the summed ready-event count, `-1` on invalid/freed loop, nested reentry or syscall error. Stops requested in prepare/idle skip poll and check for that iteration; a stop requested during poll still runs the check phase before the loop exits. |
 | `ready_count(loop i64) -> i64` | Events stored by the last poll. |
 | `ready_token(loop i64, index u64) -> u64` | Event token (timer id for timers, user token for I/O); 0 out of range. |
 | `ready_events(loop i64, index u64) -> u32` | Event mask; 0 out of range. |
@@ -256,6 +267,21 @@ observed through explicit poll steps. No public API changed for this slice.
 | `signal_stop(loop i64, watch i64) -> bool` | Cancel a pending signal watch without a completion; `false` when unknown, not kind `4120`, or already terminal. |
 | `signal_count(loop i64) -> u64` | Pending signal-watch op count; `0` for invalid/freed loops. |
 | `remove_fd(loop i64, fd i64) -> bool` | Unregister `fd` from the loop. On IOCP also cancels a pending submission on that fd; on io_uring drops the registration and marks any in-flight poll_add completion dead-letter. False on invalid loop/fd, unknown registration or backend error. |
+
+Loop hooks follow the existing static-callback convention (`(fnref NAME)` +
+`ctx u64`, as in `anio.signal.dispatch` / `std.sched.run_once`): AnLang v1
+function values cannot be stored in `bytes` state, so the loop stores ordered
+hook slots (`kind`, `ctx`) and `run`/`run_once` take the per-phase callback
+function values, invoking them once per registered slot in registration order
+with that slot's `ctx`. Registration/iteration are reentrancy-safe: hooks added
+during a phase become visible on the next phase/iteration and hooks removed
+during a phase are skipped before invocation; nested `run`/`run_once` on the
+same loop returns `-1` without corrupting state. Hook handles are loop-tag,
+slot and order tagged, so stale, forged and cross-loop handles are rejected.
+The lazy per-loop 64-slot table is released by `loop_free`. `make
+loop-hooks-test` covers order, idle/timeout semantics, unregister/stale/query
+cases, reentrancy/stop/wakeup, epoll + io_uring + `ANIO_IO_URING_DISABLE=1`
+fallback parity, `/proc/self/fd` leak checks and ASan/LSan.
 
 ## POSIX signal integration (`anio.signal`, `src/anio_signal.anl`)
 
@@ -1217,8 +1243,11 @@ perf-test` runs the optimized-path regression smoke.
   ticket resumption, record read/write, partial writes/EAGAIN, deadlines,
   cancellation and error/close states; a stepwise `close_notify` primitive is
   still missing from `std.tls`.
-- Higher-level callback API once AnLang has first-class function values; the
-  standard library coroutine scheduler wraps the polling API in the meantime.
+- Loop idle/prepare/check hooks and `run`/`run_once` are implemented with
+  static `(fnref NAME)` + `ctx u64` callbacks (`make loop-hooks-test`); a
+  higher-level captured-closure callback API awaits language closure support,
+  and the standard library coroutine scheduler wraps the polling API in the
+  meantime.
 - The opt-in Phase 2 io_uring slice (batched submit/harvest, registered
   files/buffers, SQPOLL with idle configuration and recorded standard-submit-path
   degradation, SINGLE_ISSUER, deferred taskrun, multishot accept/recv with

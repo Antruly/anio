@@ -55,6 +55,38 @@ Entries are generated from conventional commit subjects.
   (`tests/anio_uring_file_fixed_smoke.py`, raw `URING_FILE_FIXED_CAP`/
   `URING_FILE_FIXED_PASS` markers for fixed read/write, slots-full fallback,
   file/ring disable, fixed unsupported, fd leak and interpreter/native parity).
+- Pure-AnLang loop idle/prepare/check hook slice (no C/C++ engine code, no new
+  AnLangCode primitive): `hook_prepare()`/`hook_idle()`/`hook_check()` kind
+  constants (`1`/`2`/`3`), `loop_hook_register(loop, kind, ctx)` returning
+  loop-tag/slot/order-tagged positive handles (duplicate active `(kind, ctx)`,
+  invalid kind, invalid/freed/stopped loop and full 64-slot table rejected),
+  `loop_hook_unregister` (stale/forged/cross-loop/already-removed handles
+  rejected), and `loop_hook_count`/`loop_hook_total`/`loop_hook_handle`
+  (registration-order index)/`loop_hook_ctx`/`loop_hook_kind`/
+  `loop_hook_valid` queries. New `run_once(loop, timeout_ms, prepare_cb,
+  idle_cb, check_cb)` and `run(...)` drive hooked iterations with static
+  `(fnref NAME)` + `ctx u64` callbacks (existing `anio.signal.dispatch` /
+  `std.sched.run_once` convention, since AnLang v1 function values cannot be
+  stored in `bytes` state): prepare hooks run in registration order at
+  iteration start; when there are no pending timers and no ready events and
+  idle hooks exist, idle hooks run in order and poll uses timeout `0`
+  (non-blocking), otherwise poll uses `timeout_ms` bounded by timers/deadlines;
+  check hooks run in registration order after poll returns. Stop from
+  prepare/idle skips poll and check; stop during poll still runs check before
+  exit; `run` loops until stopped and returns the summed ready-event count.
+  Hooks registered/unregistered during a phase take effect safely on later
+  entries (snapshot high-water order mark, active re-validation), nested
+  `run`/`run_once` on the same loop returns `-1`, and the lazy hook table is
+  freed by `loop_free`. Works identically on epoll, io_uring and
+  io_uring-to-epoll fallback (`ANIO_IO_URING_DISABLE=1`). Added
+  `tests/anio_loop_hooks_smoke.py` and `make loop-hooks-test` (interpreter and
+  native line-by-line parity on epoll/io_uring/fallback, raw
+  `LOOP_HOOKS_PASS case=...` + `LOOP_HOOKS_OK` markers covering order,
+  idle/timeout semantics, unregister/query/stale/cross-loop rejection,
+  reentrancy/stop/wakeup, `/proc/self/fd` leak check and ASan/LSan); updated
+  `docs/API.md`, `docs/STABLE_API.md`, `docs/OP_MODEL.md`, `docs/ROADMAP.md`
+  and `docs/ANLANG.md`.
+
 - Pure-AnLang Linux io_uring regular-file slice (no C/C++ engine code, no new
   AnLangCode primitive): `io_uring_file_probe()`/`io_uring_file_capabilities()`/
   `io_uring_file_capability_error(feature)` probe raw `OPENAT`/`READ`/`WRITE`/

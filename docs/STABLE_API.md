@@ -10,7 +10,7 @@ window slice), POSIX signal-wakeup and async-file surfaces — baseline snapshot
 `ecb4328` — 2026-12-21; DNS, network-advanced, TLS-transport, io_uring, Phase 2
 opt-in io_uring, multishot/provided-buffer io_uring,
 SQPOLL/SINGLE_ISSUER/deferred-taskrun loop options, busy-poll io_uring
-regular-file io_uring operations (including registered fixed-file slot reuse), signal-wakeup and async-file surfaces
+regular-file io_uring operations (including registered fixed-file slot reuse), signal-wakeup, async-file and loop idle/prepare/check hook (`run`/`run_once`) surfaces
 added 2026-12-22; the negative-case and
 error-code matrix evidence slice (`tests/anio_negative_matrix_smoke.py`,
 `make negative-matrix-test`) is a test/evidence addition with no engine or
@@ -177,6 +177,16 @@ Handle and value conventions:
 - **Timer id**: positive `i64`, allocated per loop starting at 1; `0` means
   failure and is never a valid id. Ids are not reused while a timer is pending
   and remain unique until the loop is freed (the counter skips 0 on wraparound).
+- **Hook handle**: positive `i64` returned by `loop_hook_register`; opaque and
+  loop-tag/slot/order tagged. `0` is invalid; stale, removed, forged and
+  cross-loop handles are rejected by unregister/queries (`false`/`0`). At most
+  64 active hook slots exist per loop (all kinds combined); the table is
+  lazily allocated and freed by `loop_free`. Hook slots are ordered by
+  registration sequence within each kind; a duplicate active `(kind, ctx)` is
+  rejected with `0`. AnLang v1 static function values cannot be stored in
+  `bytes` state, so `run`/`run_once` take the per-phase callbacks
+  `(fn (params u64) (ret unit) (effects io alloc abort))` and invoke them with
+  each slot's `ctx`; `loop_hook_register` takes no function value.
 - **Operation id (`op_id`)**: positive `i64` returned by `op_begin`. Encoded as
   `(seq << 32) | loop_tag`, strictly increasing per loop, never reused for the
   lifetime of the loop; `-1` is the failure sentinel. Loop tags isolate ids
@@ -274,8 +284,8 @@ Exported count in the current source (baseline snapshot `ecb4328` plus the
 unreleased op model, TCP-op helpers, IOCP slice, DNS surface,
 network-advanced/worker surface, TLS-transport surface, io_uring surface,
 Phase 2 hot-path slice, Phase 2 opt-in io_uring surface, signal-wakeup surface,
-async-file surface and UDP unconnected slice):
-**122** functions in module `anio` (plus **159** private helpers), **10**
+async-file surface and loop idle/prepare/check hook surface):
+**190** functions in module `anio` (plus **210** private helpers), **10**
 functions in module `anio.signal`, **10** functions in module `anio.tcp`,
 **19** functions in module `anio.udp` (plus **3** private helpers), **9**
 functions in module `anio.op_tcp` (plus **6** private helpers), **3**
@@ -314,6 +324,17 @@ growth.
 | `timer_start(loop i64, delay_ms u64, repeat_ms u64) -> i64` | `io alloc` | Schedule a timer due after `delay_ms` monotonic milliseconds; `repeat_ms == 0` is one-shot, `> 0` repeats every `repeat_ms` after each firing. Returns positive timer id, or `0` on invalid/freed loop, stopped loop, or heap growth failure. | stable |
 | `timer_stop(loop i64, id i64) -> bool` | `io alloc` | Remove a pending timer from the heap. `true` when removed; `false` for invalid/freed loop, non-positive id, unknown id, or a timer already fired/removed. | stable |
 | `timer_count(loop i64) -> i64` | `io alloc` | Number of timers currently pending in the heap; `0` for invalid/freed loops. | stable |
+| `hook_prepare()/hook_idle()/hook_check() -> u32` | `(effects)` | Pure hook-kind constants `1` prepare, `2` idle, `3` check. | stable (additive) |
+| `loop_hook_register(loop i64, kind u32, ctx u64) -> i64` | `io alloc` | Register an ordered hook slot for `kind` with user `ctx`; returns a positive loop-tag/slot/order-tagged handle or `0` for invalid/freed/stopped loop, invalid kind, duplicate active `(kind, ctx)`, full 64-slot table or allocation failure. | stable (additive) |
+| `loop_hook_unregister(loop i64, handle i64) -> bool` | `io alloc` | Remove an active hook slot; `true` when removed, `false` for invalid/freed loop or unknown/stale/already-removed/cross-loop handle. | stable (additive) |
+| `loop_hook_count(loop i64, kind u32) -> u64` | `io alloc` | Active hooks for `kind`; `0` for invalid kind/loop. | stable (additive) |
+| `loop_hook_total(loop i64) -> u64` | `io alloc` | Total active hooks on the loop; `0` for invalid/freed loops. | stable (additive) |
+| `loop_hook_handle(loop i64, kind u32, index u64) -> i64` | `io alloc` | Handle of the `index`-th active hook of `kind` in registration order; `0` out of range/invalid. | stable (additive) |
+| `loop_hook_ctx(loop i64, handle i64) -> u64` | `io alloc` | Stored user ctx for an active handle; `0` invalid/freed/stale. | stable (additive) |
+| `loop_hook_kind(loop i64, handle i64) -> u32` | `io alloc` | Hook kind `1`/`2`/`3` for an active handle; `0` invalid/freed/stale. | stable (additive) |
+| `loop_hook_valid(loop i64, handle i64) -> bool` | `io alloc` | True when `handle` is an active hook on `loop`; false for invalid/freed loop or unknown/stale/cross-loop handle. | stable (additive) |
+| `run_once(loop i64, timeout_ms i64, prepare_cb fn, idle_cb fn, check_cb fn) -> i64` | `io alloc abort` | One hooked iteration: prepare hooks in registration order; if there are no pending timers and no ready events and at least one idle hook, invoke idle hooks in order and poll with timeout `0`, otherwise poll with `timeout_ms` (bounded by timers/deadlines); then invoke check hooks in order after poll returns. Callbacks have type `(fn (params u64) (ret unit) (effects io alloc abort))` and receive each slot's `ctx`. Returns ready-event count, `-1` for invalid/freed loop, nested reentry or syscall error, and `0` for stopped loops (short-circuit without invoking hooks). Hooks registered during a phase apply from the next phase/iteration; hooks unregistered before their turn are skipped. | stable (additive) |
+| `run(loop i64, timeout_ms i64, prepare_cb fn, idle_cb fn, check_cb fn) -> i64` | `io alloc abort` | Drive `run_once` iterations until stopped or an iteration fails; returns the summed ready-event count or `-1` for invalid/freed loop, nested reentry or syscall error. A stop requested in prepare/idle skips poll and check for that iteration; a stop processed during poll still runs the check phase before exit. | stable (additive) |
 | `poll(loop i64, timeout_ms i64) -> i64` | `io alloc` | Run one loop iteration: wait up to `timeout_ms` (bounded by the earliest timer or pending operation deadline), fire due timers, expire up to 64 due operations in deterministic `(deadline_ns, op_id)` order, collect I/O readiness (epoll readiness or IOCP completions), drain the wakeup eventfd and epoll post queue into ready entries up to the 128-entry cap, then dispatch ready I/O entries to pending event-driven action ops (op token = epoll token) including `anio.op_tcp` connect/accept/recv/send, leaving the ready entries visible. Internal token 0 wakeup events and IOCP key-0 wake packets are never reported; IOCP posted packets with a nonzero key are delivered as ready entries. When a stop request was applied (for example `loop_post_stop` processed in the same poll), ready state is cleared and `poll` returns `0`. Returns ready-event count (`>= 0`), `-1` on syscall wait error, and `0` on invalid/freed or stopped loops. | stable |
 | `ready_count(loop i64) -> i64` | `io alloc` | Number of ready entries stored by the last `poll`; `0` for invalid/freed loops. | stable |
 | `ready_token(loop i64, index u64) -> u64` | `io alloc` | Token for ready entry `index` (timer id for timer events, user token for I/O); `0` for invalid/freed loop or out-of-range index. | stable |
@@ -1390,6 +1411,7 @@ ANLANG_ROOT=/home/zwy/AnLangCode make dns-test      # tests/anio_dns_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make dns-cache-test # tests/anio_dns_cache_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make net-advanced-test # tests/anio_net_advanced_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make signal-wakeup-test # tests/anio_signal_wakeup_smoke.py
+ANLANG_ROOT=/home/zwy/AnLangCode make loop-hooks-test # tests/anio_loop_hooks_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make tls-transport-test # tests/anio_tls_transport_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make file-test     # tests/anio_file_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make iocp-test     # tests/anio_iocp_smoke.py
@@ -1412,6 +1434,18 @@ unregister, DNS invalid hostnames/timeouts, UDP/TCP invalid addresses/ports/fds
 and worker invalid parameters; every case asserts its stable return/errno and
 fd/pending/timer/completion invariants and prints `NEG_CASE ok=<api>.<case>
 errno=<n>` followed by `NEG_MATRIX_OK cases=104`.
+
+`make loop-hooks-test` runs `tests/anio_loop_hooks_smoke.py` in interpreter
+and native modes with identical line-by-line output on explicit epoll,
+io_uring and `ANIO_IO_URING_DISABLE=1` epoll-fallback loops: prepare/check
+registration order, idle non-blocking branch and skip with pending timers or
+ready events, timer/timeout wait computation, registration/duplicate/invalid
+kind/handle/loop rejection, queries and slot-reuse ordering, stale/forged/
+cross-loop handles, nested run/run_once rejection, register/unregister during
+a phase, stop from prepare/idle/check and `run` until stop, wakeup
+interrupting poll, `/proc/self/fd` leak checks, raw `LOOP_HOOKS_PASS case=...`
+markers and `LOOP_HOOKS_OK`, with a native ASan/LSan pass when `libasan` is
+available.
 
 `make test` builds and runs an interpreter and native AnLang program covering
 one-shot timers, repeating timers, cancellation, ordering, timeout, stop-before
@@ -1601,7 +1635,7 @@ Pre-vendor checklist for any standard-library vendor PR:
 5. `make test`, `make negative-matrix-test`, `make tcp-test`, `make op-test`, `make op-tcp-test`,
    `make udp-test`, `make udp-unconnected-test`,
    `make dns-test`, `make dns-cache-test`, `make net-advanced-test`,
-   `make signal-wakeup-test`, `make tls-transport-test`, `make uring-test`,
+   `make signal-wakeup-test`, `make loop-hooks-test`, `make tls-transport-test`, `make uring-test`,
    `make uring-bench-test`, `make uring-busypoll-test`, `make uring-stress-test`
    and `make file-test` green
    here, and the AnLangCode

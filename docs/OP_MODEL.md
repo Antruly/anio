@@ -29,7 +29,10 @@ network-advanced slice adds graceful bulk cancellation (`loop_shutdown`),
 cross-thread ready-event posts (`loop_post`) and cross-thread cancel/stop
 requests (`loop_post_cancel`/`loop_post_stop`) processed by the loop thread on
 its next `poll` (epoll and io_uring), plus `anio.worker` helpers for one loop
-per `std.thread` worker; operations themselves remain loop-thread owned.
+per `std.thread` worker; operations themselves remain loop-thread owned. The
+loop hook slice adds ordered idle/prepare/check hook slots and hooked
+`run`/`run_once` iterations using static `(fnref NAME)` + `ctx u64` callbacks
+(§12).
 ## 1. Public API
 
 All functions below are in module `anio` (`src/anio.anl`) and have effects
@@ -62,6 +65,17 @@ queue; its functions are listed in §8 and [STABLE_API.md](STABLE_API.md).
 | `signal_start(loop i64, sig i64, token u64, ctx u64) -> i64` | Register a one-shot POSIX signal watch (kind `4120`, `aux0 = sig`, `aux1 = ctx`); returns watch op id or `0`. |
 | `signal_stop(loop i64, watch i64) -> bool` | Cancel a pending signal watch without completion (alias in `anio.signal` is `cancel`). |
 | `signal_count(loop i64) -> u64` | Pending signal-watch operation count. |
+| `hook_prepare()/hook_idle()/hook_check() -> u32` | Pure hook-kind constants `1`/`2`/`3` (effects `(effects)`). |
+| `loop_hook_register(loop i64, kind u32, ctx u64) -> i64` | Register an ordered hook slot (kind `1` prepare, `2` idle, `3` check) with user `ctx`; returns a loop-tag/slot/order-tagged positive handle or `0` for invalid/freed/stopped loop, invalid kind, duplicate active `(kind, ctx)`, 64-slot table full or allocation failure. |
+| `loop_hook_unregister(loop i64, handle i64) -> bool` | Remove an active hook; `false` for invalid/freed loop or unknown/stale/removed/cross-loop handle. |
+| `loop_hook_count(loop i64, kind u32) -> u64` | Active hooks for `kind`; `0` invalid kind/loop. |
+| `loop_hook_total(loop i64) -> u64` | Total active hooks; `0` invalid/freed. |
+| `loop_hook_handle(loop i64, kind u32, index u64) -> i64` | Handle of the `index`-th active hook of `kind` in registration order; `0` out of range/invalid. |
+| `loop_hook_ctx(loop i64, handle i64) -> u64` | Stored ctx for an active handle; `0` invalid/stale. |
+| `loop_hook_kind(loop i64, handle i64) -> u32` | Hook kind for an active handle; `0` invalid/stale. |
+| `loop_hook_valid(loop i64, handle i64) -> bool` | Active handle membership query. |
+| `run_once(loop i64, timeout_ms i64, prepare_cb fn, idle_cb fn, check_cb fn) -> i64` | One hooked iteration: prepare -> idle/conditional timeout -> poll -> check; returns ready-event count, `-1` invalid/freed/nested/syscall error, `0` stopped. |
+| `run(loop i64, timeout_ms i64, prepare_cb fn, idle_cb fn, check_cb fn) -> i64` | Repeat hooked iterations until stopped or failure; returns summed ready-event count or `-1`. |
 | `err_timeout() -> i64` | Stable deadline-expiry completion error code `110` (`ANIO_ERR_TIMEOUT`). |
 
 Cross-thread control APIs interacting with this model (module `anio`):
@@ -324,7 +338,9 @@ see §8.
   ready-metadata arena offset, `200` full tagged loop handle, `208` loop magic,
   `216` post-pipe read fd (epoll/io_uring; `0` on IOCP), `224` post-pipe write
   fd (epoll/io_uring; `0` on IOCP), `232` 4 KiB post drain buffer `bytes`
-  handle, `240..248` reserved, `256` io_uring ctl arena offset, `264` recorded
+  handle, `240` lazy hook-table `bytes` handle (`0` until first registration),
+  `248` run/run_once in-progress reentrancy flag (`0` idle, `1` running),
+  `256` io_uring ctl arena offset, `264` recorded
   provider fallback errno, `272` requested provider id, `280` signal self-pipe
   read fd (`UINT64_MAX` when uninitialized; `0` on IOCP), `288` signal
   self-pipe write fd (`UINT64_MAX` when uninitialized; `0` on IOCP), `296`
@@ -424,6 +440,13 @@ see §8.
   fds and drain buffer, unmaps the raw ring/scratch/pool host mappings, closes
   the wake eventfd and host fd, frees the request table, rbuf, raw CQE buffer
   and timer heap, then releases the arena.
+- **Hook table**: the first `loop_hook_register` lazily allocates one
+  2080-byte `bytes` buffer (32-byte header: magic, next registration order;
+  64 x 32-byte slots: active, kind, ctx, order) stored at state field `240`
+  (absolute arena offset `272`). Iteration snapshots the current next-order
+  high-water mark and walks active slots of the phase kind in ascending
+  registration order, re-validating active state on each step; `loop_free`
+  frees the table before releasing the arena.
 - **Memory boundedness**: a loop that repeatedly begins/finishes/cancels
   operations reuses slots and keeps its tables at the peak-concurrency size;
   clearing completions resets the queue count without allocation. Repeated
@@ -537,9 +560,12 @@ a job finishes.
   dispatch and member operations in `anio.tcp` are separate surfaces. UDP,
   datagram operations and native overlapped file I/O are not integrated with
   IOCP; `anio.file` uses the portable worker-pool path on both backends.
-- No general callback layer built on the op model beyond `anio.signal.dispatch`
-  for signal ready entries (`fnref` callbacks; callback runs on the loop thread
-  after `poll`). Signal watches are one-shot, loop-thread owned and use the
+- No general stored-callback layer or closures: `anio.signal.dispatch`
+  invokes `fnref` callbacks for signal ready entries, and loop
+  idle/prepare/check hooks invoke the static `(fnref NAME)` + `ctx u64`
+  callbacks passed to `run`/`run_once` (§12); function values are never stored
+  in engine state (AnLang v1 static function values cannot be stored in
+  `bytes` state). Signal watches are one-shot, loop-thread owned and use the
   self-pipe wrapped by `std.process.signal_watch`/`signal_unwatch`; there is
   no `signalfd`, signal mask, repeating signal watch or IOCP/Windows signal
   support, and bytes may be dropped if the self-pipe fills.
@@ -622,7 +648,19 @@ ANLANG_ROOT=/home/zwy/AnLangCode make udp-test    # connected UDP smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make udp-unconnected-test # unconnected UDP sendto/recvfrom/multicast-boundary smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make net-advanced-test # workers/cross-thread post/shutdown smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make signal-wakeup-test # cross-thread wakeup + POSIX signal smoke
+ANLANG_ROOT=/home/zwy/AnLangCode make loop-hooks-test # idle/prepare/check hooks + run/run_once smoke
 ```
+
+`tests/anio_loop_hooks_smoke.py` (`make loop-hooks-test`) covers the hook
+surface in interpreter and native modes on explicit epoll, io_uring and
+`ANIO_IO_URING_DISABLE=1` epoll-fallback loops with raw `LOOP_HOOKS_PASS
+case=...` markers and `LOOP_HOOKS_OK`: prepare/check order, idle non-blocking
+branch and skip with timers/ready events, timeout wait computation,
+registration/duplicate/invalid-kind/handle/loop/query/stale/cross-loop cases,
+slot reuse with registration-order iteration, hook reentrancy and
+register/unregister during a phase, stop from prepare/idle/check and `run`
+until stop, wakeup interrupting poll, `/proc/self/fd` leak checks and a native
+ASan/LSan pass.
 
 `tests/anio_op_tcp_smoke.py` covers `anio.op_tcp` loopback
 connect/accept/recv/send through the completion queue, `op_data`, readiness
@@ -1176,3 +1214,62 @@ paths on interpreter and native with fd-leak checks (raw
 `slots_full_fallback`, `file_disable`, `ring_disable`, `fixed_unsupported`,
 fd leaks and interpreter/native parity (raw
 `URING_FILE_FIXED_CAP`/`URING_FILE_FIXED_PASS` markers).
+
+## 12. Loop idle/prepare/check hooks and `run`/`run_once`
+
+This pure-AnLang slice fills the roadmap Loop hook gap without adding C/C++
+engine code or new AnLangCode primitives. AnLang v1 static function values
+(`(fnref NAME)`) cannot be stored in `bytes` state, so following the existing
+callback convention (`anio.signal.dispatch` and `std.sched.run_once`), the
+loop stores ordered hook slots and `run`/`run_once` accept the static
+per-phase callbacks:
+
+```text
+(fn (params u64) (ret unit) (effects io alloc abort))
+```
+
+Hook kinds are `hook_prepare() = 1`, `hook_idle() = 2` and
+`hook_check() = 3`. `loop_hook_register(loop, kind, ctx)` returns a positive
+handle encoding the loop tag, 6-bit slot index and 25-bit registration
+order; `0` is returned for invalid/freed/stopped loops, invalid kinds,
+duplicate active `(kind, ctx)` pairs, a full 64-slot table or allocation
+failure. `loop_hook_unregister` removes an active slot and returns `false`
+for unknown, stale, removed, forged or cross-loop handles; queries
+(`loop_hook_count`, `loop_hook_total`, `loop_hook_handle`,
+`loop_hook_ctx`, `loop_hook_kind`, `loop_hook_valid`) validate the same
+handle/loop rules and return `0`/`false` on failure. Slots are ordered by
+monotonic registration sequence, so slot reuse after unregister never
+changes iteration order.
+
+Iteration semantics (`run_once` and each `run` iteration):
+
+1. At iteration start, invoke every active prepare hook in registration
+   order with its `ctx` (snapshot of the order high-water mark at phase
+   start).
+2. If the loop is stopped after prepare, clear ready state and return `0`
+   without polling or invoking idle/check hooks.
+3. Otherwise compute the poll timeout: when there are no pending timers
+   (`timer_count == 0`), no ready events (`ready_count == 0`) and at least
+   one idle hook, invoke idle hooks in registration order and call `poll`
+   with timeout `0` (non-blocking) instead of waiting; otherwise call `poll`
+   with `timeout_ms`, which `poll` bounds by the earliest timer/operation
+   deadline. If idle hooks request stop, clear ready state and return `0`
+   without polling/checking.
+4. After `poll` returns a non-negative ready count, invoke every active
+   check hook in registration order with its `ctx`. A stop processed during
+   `poll` still runs the check phase before the iteration finishes; a
+   `poll` error (`-1`) skips check and is returned.
+
+Modifications made by a callback take effect safely: hooks registered during
+a phase have a newer order than the phase snapshot and run from the next
+phase/iteration; hooks unregistered before their turn are skipped;
+unregistering the currently executing hook is safe. Nested `run`/`run_once`
+on the same loop is rejected with `-1` via the per-loop in-progress flag
+(state field `248`); distinct loops are independent. Invalid/freed loops
+return `-1` from `run`/`run_once` and `0`/`false` from hook queries;
+`loop_free` releases the lazy hook table. `run` loops until
+`loop_stopped` or error and returns the saturated sum of ready-event counts;
+the semantics are identical on epoll, io_uring and io_uring-to-epoll
+fallback loops. Covered by `tests/anio_loop_hooks_smoke.py`
+(`make loop-hooks-test`) in interpreter and native modes with ASan/LSan when
+available.

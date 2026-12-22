@@ -57,6 +57,9 @@ Module `anio` (source `src/anio.anl`):
 | `timer_stop(loop i64, id i64) -> bool` | Cancel a pending timer; false if unknown/already fired. |
 | `timer_count(loop i64) -> i64` | Pending timer count. |
 | `poll(loop i64, timeout_ms i64) -> i64` | Run one iteration. `timeout_ms` < 0 waits for I/O or wakeup, 0 is non-blocking, >0 waits at most that long. Returns ready event count (>=0) or negative error. |
+| `hook_prepare/idle/check() -> u32` | Hook-kind constants `1`/`2`/`3`; `loop_hook_register/unregister/count/total/handle/ctx/kind/valid` manage ordered hook slots with user `ctx` (duplicate `(kind, ctx)`, stale/forged/cross-loop handles rejected). |
+| `run_once(loop, timeout_ms, prepare_cb, idle_cb, check_cb) -> i64` | One hooked iteration: prepare hooks in registration order, idle hooks + non-blocking poll when no pending timers and no ready events exist, otherwise timeout-bounded poll, then check hooks in registration order; static `(fnref NAME)` + `ctx u64` callbacks. |
+| `run(loop, timeout_ms, prepare_cb, idle_cb, check_cb) -> i64` | Repeat hooked iterations until stopped or error; returns summed ready-event count. |
 | `ready_count(loop i64) -> i64` | Number of events available from the last `poll`. |
 | `ready_token(loop i64, index u64) -> u64` | Event token: timer id for timer events, user token for I/O. |
 | `ready_events(loop i64, index u64) -> u32` | Bitmask: 1 read, 2 write, 4 error/hangup, 8 timer, 16 signal. |
@@ -199,7 +202,7 @@ computation and op deadline/readiness scans.
    async file path in `anio.file`
    (`make test`, `make tcp-test`, `make op-test`, `make op-tcp-test`,
    `make pipe-test`, `make dns-test`, `make mem-test`,
-   `make net-advanced-test`, `make tls-transport-test`, `make uring-test`,
+   `make net-advanced-test`, `make loop-hooks-test`, `make tls-transport-test`, `make uring-test`,
    `make uring-opt-test`, `make uring-multishot-test`,
    `make uring-sqpoll-test`, `make uring-stress-test`, `make file-test`).
    The io_uring slice is covered by `tests/anio_uring_smoke.py` on real Linux

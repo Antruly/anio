@@ -77,7 +77,7 @@
   ;   128 op_tag        136 op_used       144 reuse_head   152 backend_tag
   ;   160 reg_offset    168 pending_offset 176 recv_handle 184 pending_order
   ;   192 ready_meta_offset 200 self_handle 208 loop_magic 216 post_read_fd
-  ;   224 post_write_fd 232 post_drain_buf 240..248 reserved
+  ;   224 post_write_fd 232 post_drain_buf 240 hook_table_handle 248 in_run
   ;   256 io_uring ctl arena offset 264 recorded fallback errno
   ;   272 requested provider id 280..296 io_uring opt state (fallback reason,
   ;   opt-in feature mask, batch size) 304 signal_read_fd 312 signal_write_fd
@@ -1863,6 +1863,10 @@
     (if (gt link_state (const i64 0))
       (do (bytes.free link_state))
       (do (const unit)))
+    (let hook_table (cast wrap i64 (call load_field loop (const u64 272))))
+    (if (gt hook_table (const i64 0))
+      (do (bytes.free hook_table))
+      (do (const unit)))
     ; Release action-op owned buffers before freeing the arena that holds the table.
     (let s (const u64 0))
     (while (lt s opused) (do
@@ -2344,6 +2348,508 @@
       (do (return (const i64 0)))
       (do))
     (return (cast wrap i64 (call load_field loop (const u64 56)))))
+
+  ; --- loop idle/prepare/check hooks and run/run_once ---
+  ; Hook slots are stored in a lazily allocated 2080-byte bytes table
+  ; (loop state field 272, freed by loop_free): 32-byte header
+  ; (magic @0, next_order @8) followed by 64 slots of 32 bytes
+  ; (active @0, kind @8, ctx @16, order @24). A positive handle encodes
+  ; ((order << 38) | ((slot + 1) << 32) | loop_tag) so stale/forged/cross-loop
+  ; handles and reused slots are rejected without tombstones. AnLang v1 static function values cannot be
+  ; stored in bytes state; following the existing anio.signal.dispatch /
+  ; std.sched.run_once convention, run/run_once take the per-phase callback
+  ; function values and invoke them once per registered slot in registration
+  ; order with that slot's ctx. State field 280 holds the run/run_once
+  ; in-progress reentrancy flag.
+
+  (fn hook_prepare
+    (doc "hook kind 1: prepare phase (called in registration order at run/run_once iteration start)")
+    (params) (ret u32) (effects)
+    (return (const u32 1)))
+
+  (fn hook_idle
+    (doc "hook kind 2: idle phase (called non-blocking when no pending timers and no ready events exist)")
+    (params) (ret u32) (effects)
+    (return (const u32 2)))
+
+  (fn hook_check
+    (doc "hook kind 3: check phase (called in registration order after poll returns)")
+    (params) (ret u32) (effects)
+    (return (const u32 3)))
+
+  (fn hook_table_get
+    (private)
+    (params (loop i64)) (ret i64) (effects io alloc)
+    (return (cast wrap i64 (call load_field loop (const u64 272)))))
+
+  (fn hook_table_ensure
+    (private)
+    (params (loop i64)) (ret i64) (effects io alloc)
+    (let cur (call hook_table_get loop))
+    (if (gt cur (const i64 0))
+      (do (return cur))
+      (do))
+    (let h (bytes.new (const u64 2080)))
+    (if (le h (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (if (not (bytes.set_len h (const u64 2080)))
+      (do
+        (bytes.free h)
+        (return (const i64 0)))
+      (do))
+    (let w1 (bytes.store_u64_le h (const u64 0) (const u64 4705782555407626291)))
+    (let w2 (bytes.store_u64_le h (const u64 8) (const u64 1)))
+    (call store_field loop (const u64 272) (cast wrap u64 h))
+    (return h))
+
+  (fn hook_make_handle
+    (private)
+    (params (loop i64) (slot u64) (order u64)) (ret i64) (effects io alloc)
+    (let tag (band (call load_field loop (const u64 160)) (const u64 4294967295)))
+    (let low (bor tag (bor (shl (band slot (const u64 63)) (const u64 32))
+                           (shl order (const u64 38)))))
+    (return (cast wrap i64 low)))
+
+  (fn hook_find_handle
+    (private)
+    (params (loop i64) (handle i64)) (ret u64) (effects io alloc)
+    (if (le handle (const i64 0))
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let hu (cast wrap u64 handle))
+    (let tag (band hu (const u64 4294967295)))
+    (let want_tag (band (call load_field loop (const u64 160)) (const u64 4294967295)))
+    (if (ne tag want_tag)
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let slot (band (shr hu (const u64 32)) (const u64 63)))
+    (let order (shr hu (const u64 38)))
+    (if (eq order (const u64 0))
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let table (call hook_table_get loop))
+    (if (le table (const i64 0))
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (if (not (bytes.is_live table))
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let base (add (const u64 32) (mul slot (const u64 32))))
+    (let active (bytes.load_u64_le_unchecked table base))
+    (let stored (bytes.load_u64_le_unchecked table (add base (const u64 24))))
+    (if (and (eq active (const u64 1)) (eq stored order))
+      (do (return slot))
+      (do))
+    (return (const u64 18446744073709551615)))
+
+  (fn hook_find_duplicate
+    (private)
+    (params (loop i64) (kind u64) (ctx u64)) (ret u64) (effects io alloc)
+    (let table (call hook_table_get loop))
+    (if (or (le table (const i64 0)) (not (bytes.is_live table)))
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let i (const u64 0))
+    (let found (const u64 18446744073709551615))
+    (while (and (eq found (const u64 18446744073709551615))
+                (lt i (const u64 64))) (do
+      (let base (add (const u64 32) (mul i (const u64 32))))
+      (if (eq (bytes.load_u64_le_unchecked table base) (const u64 1))
+        (do
+          (let k (bytes.load_u64_le_unchecked table (add base (const u64 8))))
+          (let c (bytes.load_u64_le_unchecked table (add base (const u64 16))))
+          (if (and (eq k kind) (eq c ctx))
+            (do (set found i))
+            (do (const unit))))
+        (do (const unit)))
+      (set i (add i (const u64 1)))))
+    (return found))
+
+  (fn hook_find_free
+    (private)
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (let table (call hook_table_get loop))
+    (if (or (le table (const i64 0)) (not (bytes.is_live table)))
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let i (const u64 0))
+    (let found (const u64 18446744073709551615))
+    (while (and (eq found (const u64 18446744073709551615))
+                (lt i (const u64 64))) (do
+      (let base (add (const u64 32) (mul i (const u64 32))))
+      (if (eq (bytes.load_u64_le_unchecked table base) (const u64 0))
+        (do (set found i))
+        (do (const unit)))
+      (set i (add i (const u64 1)))))
+    (return found))
+
+  (fn hook_next_slot
+    (private)
+    (params (loop i64) (kind u64) (cursor u64) (limit u64)) (ret u64)
+    (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let table (call hook_table_get loop))
+    (if (or (le table (const i64 0)) (not (bytes.is_live table)))
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let i (const u64 0))
+    (let best (const u64 18446744073709551615))
+    (let best_order (const u64 0))
+    (while (lt i (const u64 64)) (do
+      (let base (add (const u64 32) (mul i (const u64 32))))
+      (if (eq (bytes.load_u64_le_unchecked table base) (const u64 1))
+        (do
+          (let k (bytes.load_u64_le_unchecked table (add base (const u64 8))))
+          (if (eq k kind)
+            (do
+              (let ord (bytes.load_u64_le_unchecked table (add base (const u64 24))))
+              (if (and (gt ord cursor) (lt ord limit))
+                (do
+                  (if (or (eq best (const u64 18446744073709551615))
+                          (lt ord best_order))
+                    (do
+                      (set best i)
+                      (set best_order ord))
+                    (do (const unit))))
+                (do (const unit))))
+            (do (const unit))))
+        (do (const unit)))
+      (set i (add i (const u64 1)))))
+    (return best))
+
+  (fn hook_count_kind
+    (private)
+    (params (loop i64) (kind u64)) (ret u64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const u64 0)))
+      (do))
+    (let table (call hook_table_get loop))
+    (if (or (le table (const i64 0)) (not (bytes.is_live table)))
+      (do (return (const u64 0)))
+      (do))
+    (let i (const u64 0))
+    (let count (const u64 0))
+    (while (lt i (const u64 64)) (do
+      (let base (add (const u64 32) (mul i (const u64 32))))
+      (if (eq (bytes.load_u64_le_unchecked table base) (const u64 1))
+        (do
+          (let k (bytes.load_u64_le_unchecked table (add base (const u64 8))))
+          (if (eq k kind)
+            (do (set count (add count (const u64 1))))
+            (do (const unit))))
+        (do (const unit)))
+      (set i (add i (const u64 1)))))
+    (return count))
+
+  (fn loop_hook_register
+    (doc "register a hook slot (kind 1 prepare, 2 idle, 3 check) with user ctx; returns a positive handle or 0 on invalid/freed/stopped loop, invalid kind, duplicate (kind, ctx), table full or allocation failure")
+    (params (loop i64) (kind u32) (ctx u64)) (ret i64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const i64 0)))
+      (do))
+    (if (ne (call load_field loop (const u64 72)) (const u64 0))
+      (do (return (const i64 0)))
+      (do))
+    (let ku (cast wrap u64 kind))
+    (if (or (lt ku (const u64 1)) (gt ku (const u64 3)))
+      (do (return (const i64 0)))
+      (do))
+    (let table (call hook_table_ensure loop))
+    (if (le table (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (if (ne (call hook_find_duplicate loop ku ctx) (const u64 18446744073709551615))
+      (do (return (const i64 0)))
+      (do))
+    (let slot (call hook_find_free loop))
+    (if (eq slot (const u64 18446744073709551615))
+      (do (return (const i64 0)))
+      (do))
+    (let order (bytes.load_u64_le_unchecked table (const u64 8)))
+    (if (ge order (const u64 33554432))
+      (do (return (const i64 0)))
+      (do))
+    (let base (add (const u64 32) (mul slot (const u64 32))))
+    (let w1 (bytes.store_u64_le_unchecked table base (const u64 1)))
+    (let w2 (bytes.store_u64_le_unchecked table (add base (const u64 8)) ku))
+    (let w3 (bytes.store_u64_le_unchecked table (add base (const u64 16)) ctx))
+    (let w4 (bytes.store_u64_le_unchecked table (add base (const u64 24)) order))
+    (let w5 (bytes.store_u64_le_unchecked table (const u64 8) (add order (const u64 1))))
+    (return (call hook_make_handle loop slot order)))
+
+  (fn loop_hook_unregister
+    (doc "unregister an active hook by handle; true when removed, false for invalid/freed loop or unknown/stale/already-removed handle")
+    (params (loop i64) (handle i64)) (ret bool) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const bool false)))
+      (do))
+    (let slot (call hook_find_handle loop handle))
+    (if (eq slot (const u64 18446744073709551615))
+      (do (return (const bool false)))
+      (do))
+    (let table (call hook_table_get loop))
+    (let base (add (const u64 32) (mul slot (const u64 32))))
+    (let w1 (bytes.store_u64_le_unchecked table base (const u64 0)))
+    (let w2 (bytes.store_u64_le_unchecked table (add base (const u64 8)) (const u64 0)))
+    (let w3 (bytes.store_u64_le_unchecked table (add base (const u64 16)) (const u64 0)))
+    (let w4 (bytes.store_u64_le_unchecked table (add base (const u64 24)) (const u64 0)))
+    (return (const bool true)))
+
+  (fn loop_hook_count
+    (doc "number of active hooks for kind (1 prepare, 2 idle, 3 check); 0 for invalid kind/loop")
+    (params (loop i64) (kind u32)) (ret u64) (effects io alloc)
+    (let ku (cast wrap u64 kind))
+    (if (or (lt ku (const u64 1)) (gt ku (const u64 3)))
+      (do (return (const u64 0)))
+      (do))
+    (return (call hook_count_kind loop ku)))
+
+  (fn loop_hook_total
+    (doc "total number of active hooks on the loop; 0 for invalid/freed loops")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (let c1 (call hook_count_kind loop (const u64 1)))
+    (let c2 (call hook_count_kind loop (const u64 2)))
+    (let c3 (call hook_count_kind loop (const u64 3)))
+    (return (add c1 (add c2 c3))))
+
+  (fn loop_hook_handle
+    (doc "handle of the index-th active hook of kind in registration order; 0 out of range/invalid")
+    (params (loop i64) (kind u32) (index u64)) (ret i64) (effects io alloc)
+    (let ku (cast wrap u64 kind))
+    (if (or (lt ku (const u64 1)) (gt ku (const u64 3)))
+      (do (return (const i64 0)))
+      (do))
+    (if (not (call valid_loop loop))
+      (do (return (const i64 0)))
+      (do))
+    (let table (call hook_table_get loop))
+    (if (or (le table (const i64 0)) (not (bytes.is_live table)))
+      (do (return (const i64 0)))
+      (do))
+    (let limit (bytes.load_u64_le_unchecked table (const u64 8)))
+    (let cursor (const u64 0))
+    (let step (const u64 0))
+    (let result (const i64 0))
+    (let doing (const bool true))
+    (while doing (do
+      (let slot (call hook_next_slot loop ku cursor limit))
+      (if (eq slot (const u64 18446744073709551615))
+        (do (set doing (const bool false)))
+        (do
+          (let t (call hook_table_get loop))
+          (let base (add (const u64 32) (mul slot (const u64 32))))
+          (let ord (bytes.load_u64_le_unchecked t (add base (const u64 24))))
+          (if (eq step index)
+            (do
+              (set result (call hook_make_handle loop slot ord))
+              (set doing (const bool false)))
+            (do
+              (set step (add step (const u64 1)))
+              (set cursor ord)))))))
+    (return result))
+
+  (fn loop_hook_ctx
+    (doc "stored user ctx for an active hook handle; 0 for invalid/freed loop or unknown/stale handle")
+    (params (loop i64) (handle i64)) (ret u64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const u64 0)))
+      (do))
+    (let slot (call hook_find_handle loop handle))
+    (if (eq slot (const u64 18446744073709551615))
+      (do (return (const u64 0)))
+      (do))
+    (let table (call hook_table_get loop))
+    (let base (add (const u64 32) (mul slot (const u64 32))))
+    (return (bytes.load_u64_le_unchecked table (add base (const u64 16)))))
+
+  (fn loop_hook_kind
+    (doc "hook kind (1/2/3) for an active hook handle; 0 for invalid/freed loop or unknown/stale handle")
+    (params (loop i64) (handle i64)) (ret u32) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const u32 0)))
+      (do))
+    (let slot (call hook_find_handle loop handle))
+    (if (eq slot (const u64 18446744073709551615))
+      (do (return (const u32 0)))
+      (do))
+    (let table (call hook_table_get loop))
+    (let base (add (const u64 32) (mul slot (const u64 32))))
+    (return (cast wrap u32
+      (bytes.load_u64_le_unchecked table (add base (const u64 8))))))
+
+  (fn loop_hook_valid
+    (doc "true when handle is an active hook on the loop; false for invalid/freed loop or unknown/stale/removed handle")
+    (params (loop i64) (handle i64)) (ret bool) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const bool false)))
+      (do))
+    (return (ne (call hook_find_handle loop handle) (const u64 18446744073709551615))))
+
+  (fn hook_run_phase
+    (private)
+    (params (loop i64) (kind u64)
+            (cb (fn (params u64) (ret unit) (effects io alloc abort))))
+    (ret unit) (effects io alloc abort)
+    (if (not (call valid_loop loop))
+      (do (return (const unit)))
+      (do))
+    (let table (call hook_table_get loop))
+    (if (gt table (const i64 0))
+      (do
+        (if (bytes.is_live table)
+          (do
+            (let limit (bytes.load_u64_le_unchecked table (const u64 8)))
+            (let cursor (const u64 0))
+            (let doing (const bool true))
+            (while doing (do
+              (let slot (call hook_next_slot loop kind cursor limit))
+              (if (eq slot (const u64 18446744073709551615))
+                (do (set doing (const bool false)))
+                (do
+                  (let t (call hook_table_get loop))
+                  (if (le t (const i64 0))
+                    (do (set doing (const bool false)))
+                    (do
+                      (let base (add (const u64 32) (mul slot (const u64 32))))
+                      (let ord (bytes.load_u64_le_unchecked t (add base (const u64 24))))
+                      (let ctx (bytes.load_u64_le_unchecked t (add base (const u64 16))))
+                      (call.fn cb ctx)
+                      (set cursor ord))))))))
+          (do (const unit))))
+      (do (const unit)))
+    (return (const unit)))
+
+  (fn hook_iteration_impl
+    (private)
+    (params (loop i64) (timeout_ms i64)
+            (prepare_cb (fn (params u64) (ret unit) (effects io alloc abort)))
+            (idle_cb (fn (params u64) (ret unit) (effects io alloc abort)))
+            (check_cb (fn (params u64) (ret unit) (effects io alloc abort))))
+    (ret i64) (effects io alloc abort)
+    (call hook_run_phase loop (const u64 1) prepare_cb)
+    (if (not (call valid_loop loop))
+      (do (return (const i64 -1)))
+      (do))
+    (let result (const i64 0))
+    (if (ne (call load_field loop (const u64 72)) (const u64 0))
+      (do
+        (call store_field loop (const u64 80) (const u64 0))
+        (call store_field loop (const u64 88) (const u64 0)))
+      (do
+        (let idle_n (call hook_count_kind loop (const u64 2)))
+        (let timer_n (call load_field loop (const u64 56)))
+        (let ready_n (call load_field loop (const u64 80)))
+        (let idle_branch (and (gt idle_n (const u64 0))
+                              (and (eq timer_n (const u64 0))
+                                   (eq ready_n (const u64 0)))))
+        (if idle_branch
+          (do
+            (call hook_run_phase loop (const u64 2) idle_cb)
+            (if (not (call valid_loop loop))
+              (do (return (const i64 -1)))
+              (do))
+            (if (ne (call load_field loop (const u64 72)) (const u64 0))
+              (do
+                (call store_field loop (const u64 80) (const u64 0))
+                (call store_field loop (const u64 88) (const u64 0)))
+              (do
+                (set result (call poll loop (const i64 0)))
+                (if (ge result (const i64 0))
+                  (do (call hook_run_phase loop (const u64 3) check_cb))
+                  (do)))))
+          (do
+            (set result (call poll loop timeout_ms))
+            (if (ge result (const i64 0))
+              (do (call hook_run_phase loop (const u64 3) check_cb))
+              (do))))))
+    (return result))
+
+  (fn run_once
+    (doc "run one hooked loop iteration: prepare hooks in registration order, idle hooks + non-blocking poll when no pending timers and no ready events, otherwise poll with timeout_ms (bounded by timers/deadlines), then check hooks; returns ready-event count, -1 on invalid/freed loop, nested reentry or syscall error, 0 when stopped")
+    (params (loop i64) (timeout_ms i64)
+            (prepare_cb (fn (params u64) (ret unit) (effects io alloc abort)))
+            (idle_cb (fn (params u64) (ret unit) (effects io alloc abort)))
+            (check_cb (fn (params u64) (ret unit) (effects io alloc abort))))
+    (ret i64) (effects io alloc abort)
+    (if (not (call valid_loop loop))
+      (do (return (const i64 -1)))
+      (do))
+    (if (ne (call load_field loop (const u64 72)) (const u64 0))
+      (do
+        (call store_field loop (const u64 80) (const u64 0))
+        (call store_field loop (const u64 88) (const u64 0))
+        (return (const i64 0)))
+      (do))
+    (if (ne (call load_field loop (const u64 280)) (const u64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (call store_field loop (const u64 280) (const u64 1))
+    (let r (call hook_iteration_impl loop timeout_ms prepare_cb idle_cb check_cb))
+    (if (call valid_loop loop)
+      (do (call store_field loop (const u64 280) (const u64 0)))
+      (do))
+    (return r))
+
+  (fn run
+    (doc "run hooked iterations until the loop is stopped or an iteration fails; returns total ready-event count, -1 on invalid/freed loop, nested reentry or syscall error (stopped loop returns 0 without invoking hooks)")
+    (params (loop i64) (timeout_ms i64)
+            (prepare_cb (fn (params u64) (ret unit) (effects io alloc abort)))
+            (idle_cb (fn (params u64) (ret unit) (effects io alloc abort)))
+            (check_cb (fn (params u64) (ret unit) (effects io alloc abort))))
+    (ret i64) (effects io alloc abort)
+    (if (not (call valid_loop loop))
+      (do (return (const i64 -1)))
+      (do))
+    (if (ne (call load_field loop (const u64 72)) (const u64 0))
+      (do
+        (call store_field loop (const u64 80) (const u64 0))
+        (call store_field loop (const u64 88) (const u64 0))
+        (return (const i64 0)))
+      (do))
+    (if (ne (call load_field loop (const u64 280)) (const u64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (call store_field loop (const u64 280) (const u64 1))
+    (let total (const u64 0))
+    (let running (const bool true))
+    (let failed (const bool false))
+    (while running (do
+      (if (not (call valid_loop loop))
+        (do
+          (set failed (const bool true))
+          (set running (const bool false)))
+        (do
+          (if (ne (call load_field loop (const u64 72)) (const u64 0))
+            (do (set running (const bool false)))
+            (do
+              (let r (call hook_iteration_impl loop timeout_ms prepare_cb idle_cb check_cb))
+              (if (lt r (const i64 0))
+                (do
+                  (set failed (const bool true))
+                  (set running (const bool false)))
+                (do
+                  (set total (add.sat total (cast wrap u64 r)))
+                  (if (not (call valid_loop loop))
+                    (do
+                      (set failed (const bool true))
+                      (set running (const bool false)))
+                    (do
+                      (if (ne (call load_field loop (const u64 72)) (const u64 0))
+                        (do (set running (const bool false)))
+                        (do))))))))))))
+    (if (and (not failed) (call valid_loop loop))
+      (do (call store_field loop (const u64 280) (const u64 0)))
+      (do))
+    (if failed
+      (do (return (const i64 -1)))
+      (do))
+    (if (gt total (const u64 9223372036854775807))
+      (do (return (const i64 9223372036854775807)))
+      (do))
+    (return (cast wrap i64 total)))
 
   (fn op_find_slot
     (private)

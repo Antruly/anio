@@ -46,7 +46,7 @@ reference implementation and must not be extended.
 
 | Area | Phase 1 scope |
 | --- | --- |
-| Loop | `run`, `run_once`, `poll`, `stop`, thread-safe `wakeup`, idle/prepare/check hooks |
+| Loop | `run`, `run_once`, `poll`, `stop`, thread-safe `wakeup`, idle/prepare/check hooks (implemented in pure AnLang: ordered static-callback hook slots plus hooked `run`/`run_once`; `make loop-hooks-test`) |
 | Timers | monotonic one-shot and repeating timers, millisecond and nanosecond resolution, cancel from callbacks |
 | TCP | listen, accept, connect, read/write, shutdown, half-close, dial by hostname (resolver integration) |
 | UDP | bind, sendto, recvfrom, multicast basics |
