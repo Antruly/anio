@@ -9,6 +9,27 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- Evidence refresh attempt 4 for the 2026-12-22 baseline
+  (`dcbfc5444ae8901cc8297a103c515f10735eaf5f`, docs/evidence and test scripts
+  only, no engine or public API change): `docs/evidence/ANIO_EVIDENCE.md`
+  records the refreshed baseline commit/source hashes and adds local-measured
+  slice rows with commands, exit codes, raw output and raw logs for
+  cancellation semantics (`make cancel-semantics-test`,
+  `CANCEL_SEMANTICS_OK cases=41`, `docs/evidence/linux-cancel-semantics.log`),
+  fire-and-forget CQE_SKIP_SUCCESS (`make uring-cqe-skip-test`,
+  `URING_CQE_SKIP_OK`, `docs/evidence/linux-uring-cqe-skip.log`), pure-AnLang
+  SIMD scan/copy (`make simd-scan-test`, `SIMD_SCAN_CAPS`,
+  `docs/evidence/linux-simd-scan.log`) and expanded benchmark workloads
+  (`make bench-workloads-test`, `anio bench workloads smoke ok`,
+  `docs/evidence/linux-bench-workloads.log`). It also states the merged
+  slices included in the baseline and removes stale "not implemented" wording
+  for the benchmark workload classes while keeping quiet-host Phase 1/Phase 2
+  claims unverified. `tests/anio_evidence_refresh_smoke.py` now requires the
+  refresh-4 baseline commit, merged slice commits, raw logs/markers and the
+  four new slice entries (`slices=21`, `failed_slices=0`) without deleting
+  existing assertions. Updated `docs/ROADMAP.md`, `docs/API.md`,
+  `docs/STABLE_API.md`, `docs/OP_MODEL.md` and `CHANGELOG.md`.
+
 - Benchmark workload expansion slice (pure-AnLang drivers, matching libuv/Asio
   reference drivers, no C/C++ engine code): repeating timer storm
   (`bench/anl/anio_timer_repeat_bench.anl`, 10k timers x 10 fires x 10 ms,

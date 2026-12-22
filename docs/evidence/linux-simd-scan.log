@@ -1,0 +1,46 @@
+== ANIO EVIDENCE LINUX SIMD SCAN ==
+collected_utc: 2026-12-22T09:54:41Z
+host: zwy-unbuntu26
+kernel: Linux 7.3.0-15-generic #15-Ubuntu SMP PREEMPT_DYNAMIC Mon Nov 30 18:49:54 UTC 2026 x86_64
+anio_commit: dcbfc5444ae8901cc8297a103c515f10735eaf5f
+anio_worktree_status: clean
+anio_src_simd_sha256: 835e8946047ea6bd6855c8bc208a13189018274db1f39e439db11c69864615a4
+anlangc: /home/zwy/AnLangCode/build/anlangc
+anlangc_version: anlangc 0.1.0
+anlangc_sha256: 0146acbdb8292ad7c1d71d3f2709ab4011574ace4600aca7ece98b8359e74dee
+anlangcode_root: /home/zwy/AnLangCode
+anlangcode_commit: 6dc366e622685f6bfdb693df4e0ab1c1003ca59e
+command: ANLANG_ROOT=/home/zwy/AnLangCode make simd-scan-test
+== raw output ==
+ANLANG_ROOT="/home/zwy/AnLangCode" python3 tests/anio_simd_scan_smoke.py
+default output (interpreter == native):
+SIMD_SCAN_CAPS features=7 path=1 width=32
+SIMD_SCAN_PASS case=capabilities
+SIMD_SCAN_PASS case=find_scan
+SIMD_SCAN_PASS case=classify
+SIMD_SCAN_PASS case=header_newline
+SIMD_SCAN_PASS case=utf8
+SIMD_SCAN_PASS case=copy_fill
+SIMD_SCAN_DIGEST fnv=3133840051263642973 adler=2861118793
+SIMD_SCAN_PASS case=checksum
+SIMD_SCAN_PASS case=fd_leak
+SIMD_SCAN_OK
+ANIO_SIMD_DISABLE=1 output (interpreter == native):
+SIMD_SCAN_CAPS features=1 path=0 width=0
+SIMD_SCAN_PASS case=capabilities
+SIMD_SCAN_PASS case=find_scan
+SIMD_SCAN_PASS case=classify
+SIMD_SCAN_PASS case=header_newline
+SIMD_SCAN_PASS case=utf8
+SIMD_SCAN_PASS case=copy_fill
+SIMD_SCAN_DIGEST fnv=3133840051263642973 adler=2861118793
+SIMD_SCAN_PASS case=checksum
+SIMD_SCAN_PASS case=fd_leak
+SIMD_SCAN_OK
+default caps: SIMD_SCAN_CAPS features=7 path=1 width=32
+disabled caps: SIMD_SCAN_CAPS features=1 path=0 width=0
+sanitizer check: LSan/ASan preload
+native --cpu native output matched baseline
+anio simd scan smoke ok (interpreter + native, default path=1 features=7, disabled path=0 features=1)
+rc=0
+== END LINUX SIMD SCAN ==

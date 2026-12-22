@@ -1,0 +1,22 @@
+== ANIO EVIDENCE LINUX BENCH WORKLOADS ==
+collected_utc: 2026-12-22T09:54:41Z
+host: zwy-unbuntu26
+kernel: Linux 7.3.0-15-generic #15-Ubuntu SMP PREEMPT_DYNAMIC Mon Nov 30 18:49:54 UTC 2026 x86_64
+anio_commit: dcbfc5444ae8901cc8297a103c515f10735eaf5f
+anio_worktree_status: clean
+anio_src_anio_sha256: 28e4a3944b676f215cd5ef40976a059b0a9ba054891d5384351abc1a92174b2a
+anio_src_file_sha256: b20c4488a86b17b715c9867682d63723bb1bd8f65c197d9cb461731ccf693847
+anlangc: /home/zwy/AnLangCode/build/anlangc
+anlangc_version: anlangc 0.1.0
+anlangc_sha256: 0146acbdb8292ad7c1d71d3f2709ab4011574ace4600aca7ece98b8359e74dee
+anlangcode_root: /home/zwy/AnLangCode
+anlangcode_commit: 6dc366e622685f6bfdb693df4e0ab1c1003ca59e
+command: ANLANG_ROOT=/home/zwy/AnLangCode make bench-workloads-test
+== raw output ==
+ANLANG_ROOT="/home/zwy/AnLangCode" python3 tests/anio_bench_workloads_smoke.py
+positional file API ok (interpreter + native)
+quick harness ok (2026-12-22-zwy-unbuntu26.json, rows=66)
+new driver interpreter/native parity ok (timer_repeat, pipeline, file read/write, dns_cache)
+anio bench workloads smoke ok
+rc=0
+== END LINUX BENCH WORKLOADS ==

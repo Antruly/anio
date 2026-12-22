@@ -15,6 +15,11 @@ Checks (pure documentation/evidence validation; no engine execution):
   - attempt-3 state: `dns-cache-test` is local-measured (not a failed slice),
     its raw pass line and log are present, and the `uring-batch-test` slice
     exposes its raw log and markers;
+  - attempt-4 state: baseline `dcbfc5444ae8901cc8297a103c515f10735eaf5f` is
+    recorded, cancellation semantics (`CANCEL_SEMANTICS_OK`), CQE_SKIP_SUCCESS
+    (`URING_CQE_SKIP_OK`), SIMD scan/copy (`SIMD_SCAN_CAPS`) and benchmark
+    workload (`anio bench workloads smoke ok`) slices expose raw logs/markers,
+    and no merged slice is counted as failed;
   - prints ANIO_EVIDENCE_REFRESH_OK and an evidence summary line on success.
 
 Run from the repository root:
@@ -53,6 +58,10 @@ REQUIRED_ARTIFACT_MARKERS = (
     "bench/results/2026-12-22-zwy-unbuntu26.json",
     "docs/evidence/linux-uring-batch.log",
     "docs/evidence/linux-dns-cache.log",
+    "docs/evidence/linux-cancel-semantics.log",
+    "docs/evidence/linux-uring-cqe-skip.log",
+    "docs/evidence/linux-simd-scan.log",
+    "docs/evidence/linux-bench-workloads.log",
 )
 
 # (slice label, slice commit, Makefile target, raw marker(s))
@@ -134,6 +143,33 @@ REQUIRED_SLICES = (
       "URING_BATCH_PASS case=linked_chain_batch",
       "URING_BATCH_PASS case=epoll_fallback_parity",
       "URING_BATCH_OK")),
+    ("cancellation semantics",
+     "823c301738392506de6fa13b8abed56ad0ddfbe9",
+     "cancel-semantics-test",
+     ("CANCEL_SEMANTICS_OK cases=41",
+      "CANCEL_PASS case=timer.cancel_pending errno=0",
+      "CANCEL_PASS case=uring_read.cancel_pending errno=0",
+      "anio cancel semantics smoke ok")),
+    ("fire-and-forget CQE_SKIP_SUCCESS",
+     "98aa81c380fcc0e5340c439e2c7fd9fe716e9a51",
+     "uring-cqe-skip-test",
+     ("URING_CQE_SKIP_OK",
+      "URING_CQE_SKIP_PASS case=nop_marker",
+      "URING_CQE_SKIP_PASS case=epoll_fallback_parity",
+      "anio uring cqe skip smoke ok")),
+    ("pure-AnLang SIMD scan/copy",
+     "18b06e963a55ac6ae8805cdc070905d426122f24",
+     "simd-scan-test",
+     ("SIMD_SCAN_CAPS features=7 path=1 width=32",
+      "SIMD_SCAN_CAPS features=1 path=0 width=0",
+      "SIMD_SCAN_OK",
+      "anio simd scan smoke ok")),
+    ("benchmark workload expansion",
+     "754ba802e656c78acb4c804c7bb2fedd2ef9dd09",
+     "bench-workloads-test",
+     ("anio bench workloads smoke ok",
+      "quick harness ok (2026-12-22-zwy-unbuntu26.json, rows=66)",
+      "new driver interpreter/native parity ok")),
 )
 
 # Slices whose latest local run failed at the current baseline. Attempt 3
@@ -149,6 +185,14 @@ REQUIRED_FAILURE_MARKERS = (
 
 REFRESH2_SNAPSHOT = "063d9926a3b059d27d2f8afb808386a019bdb6fc"
 REFRESH3_SNAPSHOT = "5922b27521c13f6d5200233f31e15d92ae93d779"
+REFRESH4_SNAPSHOT = "dcbfc5444ae8901cc8297a103c515f10735eaf5f"
+MERGED_SLICE_COMMITS = (
+    "18b06e963a55ac6ae8805cdc070905d426122f24",
+    "754ba802e656c78acb4c804c7bb2fedd2ef9dd09",
+    "98aa81c380fcc0e5340c439e2c7fd9fe716e9a51",
+    "124cf4be6385ae718186a6c7ef3bb6f6d39bac94",
+    "59c76ae5990dd3ccefb9cf66a0baad6ec3ae711a",
+)
 DNS_CACHE_PASS_MARKER = (
     "anio dns cache smoke ok (interpreter + native, backends=[1, 3], "
     "mock queries=88, dropped=12, silent queries=8)"
@@ -160,6 +204,41 @@ EVAL_ABORT_PASS_MARKER = (
 REQUIRED_SLICE_LOGS = {
     "uring-batch-test": "docs/evidence/linux-uring-batch.log",
     "dns-cache-test": "docs/evidence/linux-dns-cache.log",
+    "cancel-semantics-test": "docs/evidence/linux-cancel-semantics.log",
+    "uring-cqe-skip-test": "docs/evidence/linux-uring-cqe-skip.log",
+    "simd-scan-test": "docs/evidence/linux-simd-scan.log",
+    "bench-workloads-test": "docs/evidence/linux-bench-workloads.log",
+}
+
+REQUIRED_LOG_MARKERS = {
+    "cancel-semantics-test": (
+        "CANCEL_SEMANTICS_OK cases=41",
+        "CANCEL_PASS case=timer.cancel_pending errno=0",
+        "CANCEL_PASS case=uring_read.cancel_pending errno=0",
+        "anio cancel semantics smoke ok",
+        "rc=0",
+    ),
+    "uring-cqe-skip-test": (
+        "URING_CQE_SKIP_OK",
+        "URING_CQE_SKIP_PASS case=nop_marker",
+        "URING_CQE_SKIP_PASS case=epoll_fallback_parity",
+        "anio uring cqe skip smoke ok",
+        "rc=0",
+    ),
+    "simd-scan-test": (
+        "SIMD_SCAN_CAPS features=7 path=1 width=32",
+        "SIMD_SCAN_CAPS features=1 path=0 width=0",
+        "SIMD_SCAN_OK",
+        "anio simd scan smoke ok",
+        "rc=0",
+    ),
+    "bench-workloads-test": (
+        "positional file API ok (interpreter + native)",
+        "quick harness ok (2026-12-22-zwy-unbuntu26.json, rows=66)",
+        "new driver interpreter/native parity ok",
+        "anio bench workloads smoke ok",
+        "rc=0",
+    ),
 }
 
 REQUIRED_TARGETS = {
@@ -181,6 +260,10 @@ REQUIRED_TARGETS = {
     "negative-matrix-test",
     "parity-fuzz-test",
     "uring-batch-test",
+    "cancel-semantics-test",
+    "uring-cqe-skip-test",
+    "simd-scan-test",
+    "bench-workloads-test",
     "evidence-test",
 }
 
@@ -266,6 +349,11 @@ def main():
         fail(f"{DOC} missing refresh-2 baseline commit {REFRESH2_SNAPSHOT}")
     if REFRESH3_SNAPSHOT not in doc_text:
         fail(f"{DOC} missing refresh-3 baseline commit {REFRESH3_SNAPSHOT}")
+    if REFRESH4_SNAPSHOT not in doc_text:
+        fail(f"{DOC} missing refresh-4 baseline commit {REFRESH4_SNAPSHOT}")
+    for commit in MERGED_SLICE_COMMITS:
+        if commit not in doc_text:
+            fail(f"{DOC} missing merged slice commit {commit}")
     for marker in REQUIRED_FAILURE_MARKERS:
         if marker not in doc_text:
             fail(f"{DOC} missing required failure marker: {marker}")
@@ -291,6 +379,9 @@ def main():
                            "rc=0"):
                 if marker not in log_text:
                     fail(f"{rel_log} missing marker: {marker!r}")
+        for marker in REQUIRED_LOG_MARKERS.get(target, ()):
+            if marker not in log_text:
+                fail(f"{rel_log} missing marker: {marker!r}")
     if "2026-12-22" not in doc_text:
         fail(f"{DOC} missing 2026-12-22 date marker")
     for required in ("本地实测", "未验证", "unverified", "Phase 1", "Phase 2"):
@@ -403,7 +494,8 @@ def main():
           f"unverified_items={len(checklist_lines)}")
     print(f"  doc={DOC.relative_to(REPO)} snapshot={SNAPSHOT[:12]} "
           f"baseline={REFRESH2_SNAPSHOT[:12]} "
-          f"refresh3={REFRESH3_SNAPSHOT[:12]}")
+          f"refresh3={REFRESH3_SNAPSHOT[:12]} "
+          f"refresh4={REFRESH4_SNAPSHOT[:12]}")
     print("ANIO_EVIDENCE_REFRESH_OK")
 
 

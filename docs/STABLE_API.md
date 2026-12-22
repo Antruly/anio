@@ -50,23 +50,31 @@ io_uring backend/provider and async-file (`anio.file` worker pool) surfaces
 are tracked under `Unreleased` in [CHANGELOG.md](../CHANGELOG.md).
 Verification status and raw platform evidence are recorded in
 [evidence/ANIO_EVIDENCE.md](evidence/ANIO_EVIDENCE.md). The 2026-12-22 slice
-evidence refreshes at snapshot commits `4d98c0a` and `5922b27` are validated by
-`tests/anio_evidence_refresh_smoke.py` (wired into `make evidence-test`), which
-checks required evidence sections/markers, cited Makefile targets, cited commit
-SHAs in `git log`, explicit local-measured/unverified labels and the non-empty
-unverified checklist. Local-measured on Linux x86_64 in interpreter + native:
-Linux epoll, Linux io_uring (real kernel run; multishot accept/recv + provided
-buffers, `IO_LINK` + `CQE_SKIP_SUCCESS`, `SQPOLL`/`SINGLE_ISSUER`/deferred
-taskrun, bounded busy-poll, batch submit/harvest coalescing with
-`URING_BATCH_PASS`/`URING_BATCH_OK` evidence), DNS cache/resolver fallback
-(local pass at the `5922b27` baseline after the `2262d84` expiry-vs-harvest
-fix), POSIX signal wakeup, network-advanced workers/cross-thread post/shutdown,
-TLS transport, async file worker pool, and the bench-matrix conclusion of
-Phase 1 gate FAIL / Phase 2 NOT_MET. Unverified (not claimed): macOS/BSD kqueue,
-Windows native codegen, Windows IOCP paths for the new slices, real
-old-kernel multishot/PBUF/registered-file/batch-partial fallback, linux
-io_uring directly completed file I/O, TSan/UBSan gates and quiet-host
-benchmark reruns. Windows 10 IOCP interpreter (overlapped subset) remains
+evidence refreshes at snapshot commits `4d98c0a`, `5922b27` and `dcbfc54` are
+validated by `tests/anio_evidence_refresh_smoke.py` (wired into
+`make evidence-test`), which checks required evidence sections/markers, cited
+Makefile targets, cited commit SHAs in `git log`, explicit
+local-measured/unverified labels and the non-empty unverified checklist.
+Local-measured on Linux x86_64 in interpreter + native: Linux epoll, Linux
+io_uring (real kernel run; multishot accept/recv + provided buffers, `IO_LINK`
++ `CQE_SKIP_SUCCESS`, fire-and-forget `IOSQE_CQE_SKIP_SUCCESS`
+(`URING_CQE_SKIP_OK`), `SQPOLL`/`SINGLE_ISSUER`/deferred taskrun, bounded
+busy-poll, batch submit/harvest coalescing with
+`URING_BATCH_PASS`/`URING_BATCH_OK` evidence), cancellation semantics across
+timers/ops/TCP/UDP/pipe/io_uring (`CANCEL_SEMANTICS_OK cases=41`), DNS
+cache/resolver fallback (local pass at the `5922b27` baseline after the
+`2262d84` expiry-vs-harvest fix), POSIX signal wakeup, network-advanced
+workers/cross-thread post/shutdown, TLS transport, async file worker pool,
+pure-AnLang SIMD scan/copy (`SIMD_SCAN_CAPS` scalar/native parity, no
+performance speedup claim), expanded benchmark workload smoke
+(`bench-workloads-test`, quiet-host acceptance still pending), and the
+bench-matrix conclusion of Phase 1 gate FAIL / Phase 2 NOT_MET. Unverified
+(not claimed): macOS/BSD kqueue, Windows native codegen, Windows IOCP paths
+for the new slices (including cancellation, CQE-skip, SIMD and expanded
+benchmark workloads), real old-kernel multishot/PBUF/CQE-skip/registered-file/
+batch-partial fallback, linux io_uring directly completed file I/O,
+TSan/UBSan gates, an anio-specific SIMD benchmark and quiet-host benchmark
+reruns. Windows 10 IOCP interpreter (overlapped subset) remains
 backed by the archived VM log/screenshot. kqueue is unverified
 and not part of the exported backend contract yet (`loop_backend` returns `1`
 epoll, `2` IOCP or `3` io_uring). The snapshot vendored into AnLangCode is

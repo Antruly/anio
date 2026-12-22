@@ -1,0 +1,67 @@
+== ANIO EVIDENCE LINUX IO_URING CQE_SKIP_SUCCESS ==
+collected_utc: 2026-12-22T09:54:41Z
+host: zwy-unbuntu26
+kernel: Linux 7.3.0-15-generic #15-Ubuntu SMP PREEMPT_DYNAMIC Mon Nov 30 18:49:54 UTC 2026 x86_64
+anio_commit: dcbfc5444ae8901cc8297a103c515f10735eaf5f
+anio_worktree_status: clean
+anio_src_anio_sha256: 28e4a3944b676f215cd5ef40976a059b0a9ba054891d5384351abc1a92174b2a
+anio_src_uring_sha256: ceff6b8bc68a61088efc64bbc6bddc49868a0171af1819b93b68df5407f651ae
+anio_src_pipe_sha256: 63c7392b0e7475f6c8324bdcad737ac33f1ff0fd6f8bfdfb5c1e7416c4c08da5
+anlangc: /home/zwy/AnLangCode/build/anlangc
+anlangc_version: anlangc 0.1.0
+anlangc_sha256: 0146acbdb8292ad7c1d71d3f2709ab4011574ace4600aca7ece98b8359e74dee
+anlangcode_root: /home/zwy/AnLangCode
+anlangcode_commit: 6dc366e622685f6bfdb693df4e0ab1c1003ca59e
+command: ANLANG_ROOT=/home/zwy/AnLangCode make uring-cqe-skip-test
+== raw output ==
+ANLANG_ROOT="/home/zwy/AnLangCode" python3 tests/anio_uring_cqe_skip_smoke.py
+functional output (interpreter == native):
+URING_CQE_SKIP_PASS case=opt_in_switch
+nop marker ok epoll
+nop marker ok io_uring
+URING_CQE_SKIP_PASS case=nop_marker
+write skip ok epoll
+write skip ok io_uring
+URING_CQE_SKIP_PASS case=write_fire_and_forget
+close skip ok epoll
+close skip ok io_uring
+URING_CQE_SKIP_PASS case=close_fire_and_forget
+rejection degrade ok epoll
+rejection degrade ok io_uring
+URING_CQE_SKIP_PASS case=kernel_rejection_degrade
+parity ok epoll
+parity ok fallback
+parity ok fallback-direct
+uring-cqe-skip fallback parity ok
+URING_CQE_SKIP_PASS case=epoll_fallback_parity
+URING_CQE_SKIP_PASS case=boundaries_negatives
+URING_CQE_SKIP_PASS case=fd_leak
+URING_CQE_SKIP_OK
+ANIO_IO_URING_DISABLE=1 output (interpreter == native):
+URING_CQE_SKIP_SKIP target=io_uring_switch errno=38
+URING_CQE_SKIP_PASS case=opt_in_switch
+nop marker ok epoll
+URING_CQE_SKIP_SKIP target=io_uring_nop errno=38
+URING_CQE_SKIP_PASS case=nop_marker
+write skip ok epoll
+URING_CQE_SKIP_SKIP target=io_uring_write errno=38
+URING_CQE_SKIP_PASS case=write_fire_and_forget
+close skip ok epoll
+URING_CQE_SKIP_SKIP target=io_uring_close errno=38
+URING_CQE_SKIP_PASS case=close_fire_and_forget
+rejection degrade ok epoll
+URING_CQE_SKIP_SKIP target=io_uring_reject errno=38
+URING_CQE_SKIP_PASS case=kernel_rejection_degrade
+parity ok epoll
+parity ok fallback
+parity ok fallback-direct
+uring-cqe-skip fallback parity ok
+URING_CQE_SKIP_PASS case=epoll_fallback_parity
+URING_CQE_SKIP_SKIP target=io_uring_boundaries errno=38
+URING_CQE_SKIP_PASS case=boundaries_negatives
+URING_CQE_SKIP_PASS case=fd_leak
+URING_CQE_SKIP_OK
+sanitizer check: LSan/ASan preload
+anio uring cqe skip smoke ok
+rc=0
+== END LINUX IO_URING CQE_SKIP_SUCCESS ==

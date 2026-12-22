@@ -109,6 +109,21 @@ queries=88, dropped=12, silent queries=8)`, raw log
 `docs/evidence/linux-dns-cache.log`); `tests/anio_evidence_refresh_smoke.py`
 now reports `failed_slices=0` while keeping the historical failure markers for
 traceability. Docs/evidence/test only; no engine or public API change.
+Evidence refresh status (2026-12-22 attempt 4, baseline
+`dcbfc5444ae8901cc8297a103c515f10735eaf5f`, including merged slices
+`18b06e96`, `754ba802`, `98aa81c3`/`dcbfc544`, `823c3017` and
+`124cf4be`/`59c76ae5`): `docs/evidence/ANIO_EVIDENCE.md` adds raw
+logs/markers/commands for cancellation semantics (`make cancel-semantics-test`,
+`CANCEL_SEMANTICS_OK cases=41`, `docs/evidence/linux-cancel-semantics.log`),
+fire-and-forget CQE_SKIP_SUCCESS (`make uring-cqe-skip-test`,
+`URING_CQE_SKIP_OK`, `docs/evidence/linux-uring-cqe-skip.log`), SIMD scan/copy
+(`make simd-scan-test`, `SIMD_SCAN_CAPS`, `docs/evidence/linux-simd-scan.log`)
+and expanded benchmark workloads (`make bench-workloads-test`,
+`anio bench workloads smoke ok`, `docs/evidence/linux-bench-workloads.log`).
+`tests/anio_evidence_refresh_smoke.py` now reports `slices=21
+failed_slices=0` and requires the refresh-4 baseline, merged slice commits and
+raw logs; no merged slice is stale or failed. Docs/evidence/test only; no
+engine or public API change.
 
 ### Benchmark workload slice (2026-12-22)
 

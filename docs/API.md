@@ -85,8 +85,17 @@ codegen and the unrun benchmark/sanitizer paths). Attempt 3 adds the
 `uring-batch-test` slice evidence (raw `URING_BATCH_PASS case=...` /
 `URING_BATCH_OK`, `docs/evidence/linux-uring-batch.log`) and records
 `dns-cache-test` as local-measured pass after the `2262d84` expiry-vs-harvest
-fix (`docs/evidence/linux-dns-cache.log`). `make evidence-test` checks
-those artifacts (including `tests/anio_evidence_refresh_smoke.py`).
+fix (`docs/evidence/linux-dns-cache.log`). Attempt 4 adds local
+command/exit-code/raw-marker/commit-SHA evidence for cancellation semantics
+(`make cancel-semantics-test`, `CANCEL_SEMANTICS_OK cases=41`,
+`docs/evidence/linux-cancel-semantics.log`), fire-and-forget CQE_SKIP_SUCCESS
+(`make uring-cqe-skip-test`, `URING_CQE_SKIP_OK`,
+`docs/evidence/linux-uring-cqe-skip.log`), SIMD scan/copy
+(`make simd-scan-test`, `SIMD_SCAN_CAPS`, `docs/evidence/linux-simd-scan.log`)
+and expanded benchmark workloads (`make bench-workloads-test`,
+`anio bench workloads smoke ok`, `docs/evidence/linux-bench-workloads.log`).
+`make evidence-test` checks those artifacts (including
+`tests/anio_evidence_refresh_smoke.py`).
 The benchmark acceptance matrix (`make bench-matrix-test`, see
 [BENCHMARKS.md](BENCHMARKS.md)) now covers 100k-timer storm, 10k timer
 cancellation, TCP echo, UDP echo, 1k DNS burst and RSS per 1k

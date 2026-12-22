@@ -1,0 +1,70 @@
+== ANIO EVIDENCE LINUX CANCEL SEMANTICS ==
+collected_utc: 2026-12-22T09:54:41Z
+host: zwy-unbuntu26
+kernel: Linux 7.3.0-15-generic #15-Ubuntu SMP PREEMPT_DYNAMIC Mon Nov 30 18:49:54 UTC 2026 x86_64
+anio_commit: dcbfc5444ae8901cc8297a103c515f10735eaf5f
+anio_worktree_status: clean
+anio_src_anio_sha256: 28e4a3944b676f215cd5ef40976a059b0a9ba054891d5384351abc1a92174b2a
+anio_src_op_tcp_sha256: 3523e850eb695ab0d46437cc303ddf7f1949b4aed901cee885120e708a3956da
+anio_src_pipe_sha256: 63c7392b0e7475f6c8324bdcad737ac33f1ff0fd6f8bfdfb5c1e7416c4c08da5
+anio_src_tcp_sha256: 0797dc65af2d4c9c3fb8ec146c06760116c3c91d472c315590a99902cab22408
+anio_src_udp_sha256: fe3d050d91e06a80abe7a752025b62da1a67929b5cc57bbcf47552a52dd419e1
+anlangc: /home/zwy/AnLangCode/build/anlangc
+anlangc_version: anlangc 0.1.0
+anlangc_sha256: 0146acbdb8292ad7c1d71d3f2709ab4011574ace4600aca7ece98b8359e74dee
+anlangcode_root: /home/zwy/AnLangCode
+anlangcode_commit: 6dc366e622685f6bfdb693df4e0ab1c1003ca59e
+command: ANLANG_ROOT=/home/zwy/AnLangCode make cancel-semantics-test
+== raw output ==
+ANLANG_ROOT="/home/zwy/AnLangCode" python3 tests/anio_cancel_semantics_smoke.py
+scenario epoll: backend=1 fallback_errno=0 cases=41 chunks=4 interpreter==native
+scenario uring: backend=3 fallback_errno=0 cases=41 chunks=11 interpreter==native
+scenario disabled: backend=1 fallback_errno=38 cases=41 chunks=4 interpreter==native
+sanitizer check: LSan/ASan preload
+cancel output (interpreter == native, core lines cross-backend):
+CANCEL_BACKEND actual=3 fallback_errno=0
+CANCEL_PASS case=timer.cancel_pending errno=0
+CANCEL_PASS case=timer.cancel_twice errno=2
+CANCEL_PASS case=timer.cancel_fired errno=2
+CANCEL_PASS case=timer.cancel_invalid_id errno=22
+CANCEL_PASS case=timer.cancel_invalid_loop errno=9
+CANCEL_PASS case=op.cancel_pending errno=0
+CANCEL_PASS case=op.cancel_twice errno=125
+CANCEL_PASS case=op.cancel_completed errno=114
+CANCEL_PASS case=op.cancel_expired errno=114
+CANCEL_PASS case=op.cancel_unknown errno=2
+CANCEL_PASS case=op.cancel_invalid_id errno=22
+CANCEL_PASS case=op.cancel_invalid_loop errno=9
+CANCEL_PASS case=read.cancel_pending errno=0
+CANCEL_PASS case=read.cancel_twice errno=125
+CANCEL_PASS case=read.cancel_completed errno=114
+CANCEL_PASS case=write.cancel_pending errno=0
+CANCEL_PASS case=write.cancel_completed errno=114
+CANCEL_PASS case=connect.cancel_pending errno=0
+CANCEL_PASS case=connect.cancel_completed errno=114
+CANCEL_PASS case=accept.cancel_pending errno=0
+CANCEL_PASS case=accept.cancel_twice errno=125
+CANCEL_PASS case=accept.cancel_completed errno=114
+CANCEL_PASS case=tcp.cancel_fd_pending errno=0
+CANCEL_PASS case=tcp.cancel_fd_none errno=2
+CANCEL_PASS case=tcp.close_pending errno=0
+CANCEL_PASS case=tcp.close_pending_closed errno=9
+CANCEL_PASS case=udp.cancel_pending errno=0
+CANCEL_PASS case=udp.cancel_pending_none errno=2
+CANCEL_PASS case=udp.close_pending errno=0
+CANCEL_PASS case=udp.close_pending_closed errno=9
+CANCEL_PASS case=pipe.cancel_pending errno=0
+CANCEL_PASS case=pipe.cancel_pending_pair errno=0
+CANCEL_PASS case=pipe.close_pending errno=0
+CANCEL_PASS case=pipe.close_pending_closed errno=9
+CANCEL_PASS case=loop.shutdown_pending errno=0
+CANCEL_PASS case=uring_read.cancel_pending errno=0
+CANCEL_PASS case=uring_write.cancel_pending errno=0
+CANCEL_PASS case=uring_connect.cancel_pending errno=0
+CANCEL_PASS case=uring_accept.cancel_pending errno=0
+CANCEL_PASS case=uring_timeout.cancel_pending errno=0
+CANCEL_PASS case=uring_read.close_pending errno=0
+CANCEL_SEMANTICS_OK cases=41
+anio cancel semantics smoke ok (interpreter + native, scenarios=3, cases=41)
+rc=0
+== END LINUX CANCEL SEMANTICS ==

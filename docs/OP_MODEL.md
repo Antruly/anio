@@ -733,6 +733,12 @@ interpreter + native modes (`make uring-test`, `make uring-multishot-test`,
 `make dns-cache-test`) with the bench-matrix Phase 1 FAIL / Phase 2 NOT_MET
 conclusion; attempt 3 records `uring-batch-test` local pass and moves
 `dns-cache-test` to local pass after the `2262d84` expiry-vs-harvest fix.
+Attempt 4 records local evidence for cancellation semantics
+(`make cancel-semantics-test`, `CANCEL_SEMANTICS_OK cases=41`), fire-and-forget
+CQE_SKIP_SUCCESS (`make uring-cqe-skip-test`, `URING_CQE_SKIP_OK`), SIMD
+scan/copy (`make simd-scan-test`, `SIMD_SCAN_CAPS`) and benchmark workloads
+(`make bench-workloads-test`, `anio bench workloads smoke ok`); no merged
+slice is stale or failed.
 kqueue op coverage remains unverified because that backend does not exist yet,
 and the new slices' Windows IOCP paths are unverified.
 `tests/anio_evidence_refresh_smoke.py` (wired into `make evidence-test`)
