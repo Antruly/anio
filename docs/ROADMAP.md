@@ -65,13 +65,15 @@ UDP slice status: `anio.udp` implements connected datagram helpers and the
 unconnected path `socket_v4`/`bind_v4` -> `sendto`/`recvfrom` with per-datagram
 destination and `recvfrom_peer_ip`/`recvfrom_peer_port` source reporting,
 EAGAIN/event readiness and connected-API regression coverage. IPv4 multicast
-basics are exposed as validated `set_membership_v4`/`join_membership_v4`/
-`leave_membership_v4` and `set_multicast_ttl`/`set_multicast_loop` setters, but
-currently return `false`/`ENOSYS` because AnLangCode `std.os` exposes only
-`SOL_SOCKET` u32 socket options and lacks an IPPROTO_IP `ip_mreq`/multicast
-primitive (documented boundary in `src/anio_udp.anl`; `make
-udp-unconnected-test` prints an explicit multicast-loopback skip reason rather
-than a fake pass).
+is implemented with real `set_membership_v4`/`join_membership_v4`/
+`leave_membership_v4` and `set_multicast_ttl`/`set_multicast_loop` plus
+`get_multicast_ttl`/`get_multicast_loop` readback, delegating to AnLangCode
+`std.os` `setsockopt_ip_mreq`/`setsockopt_ip_u8`/`getsockopt_ip_u8` with
+`224.0.0.0/4` group and interface/bound-state validation, kernel errno
+preservation (duplicate join `EADDRINUSE`, leave non-member `EADDRNOTAVAIL`)
+and state preservation on failure. `make udp-multicast-test` exercises real
+local loopback group send/receive, join/leave, TTL/loopback readback and
+negative cases in interpreter/native parity with ASan/LSan.
 
 ### Platform backends
 

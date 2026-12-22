@@ -1,5 +1,5 @@
 ANLANG_ROOT ?= $(HOME)/AnLangCode
-.PHONY: test negative-matrix-test tcp-test mem-test op-test op-tcp-test udp-test udp-unconnected-test pipe-test dns-test dns-cache-test net-advanced-test tls-transport-test signal-wakeup-test uring-test uring-bench-test uring-opt-test uring-multishot-test uring-sqpoll-test uring-busypoll-test uring-link-test uring-file-test uring-file-fixed-test uring-stress-test parity-fuzz-test loop-state-spec-test uring-bench file-test timer-test net-test loop-hooks-test bench-test perf-test bench-matrix-test iocp-test iocp-vm-test evidence-test evidence-linux evidence-vm-test evidence-bench
+.PHONY: test negative-matrix-test tcp-test mem-test op-test op-tcp-test udp-test udp-unconnected-test pipe-test dns-test dns-cache-test net-advanced-test tls-transport-test signal-wakeup-test uring-test uring-bench-test uring-opt-test uring-multishot-test uring-sqpoll-test uring-busypoll-test uring-link-test uring-file-test uring-file-fixed-test uring-stress-test parity-fuzz-test loop-state-spec-test udp-multicast-test uring-bench file-test timer-test net-test loop-hooks-test bench-test perf-test bench-matrix-test iocp-test iocp-vm-test evidence-test evidence-linux evidence-vm-test evidence-bench
 test:
 	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_timer_smoke.py
 
@@ -33,6 +33,9 @@ udp-test:
 
 udp-unconnected-test:
 	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_udp_unconnected_smoke.py
+
+udp-multicast-test:
+	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_udp_multicast_smoke.py
 
 pipe-test:
 	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_pipe_smoke.py

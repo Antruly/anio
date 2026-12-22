@@ -15,8 +15,15 @@
                              (errno os_errno)
                              (set_errno os_set_errno)
                              (set_reuseaddr os_set_reuseaddr)
+                             (setsockopt_ip_mreq os_setsockopt_ip_mreq)
+                             (setsockopt_ip_u8 os_setsockopt_ip_u8)
+                             (getsockopt_ip_u8 os_getsockopt_ip_u8)
+                             (ip_add_membership os_ip_add_membership)
+                             (ip_drop_membership os_ip_drop_membership)
+                             (ip_multicast_ttl os_ip_multicast_ttl)
+                             (ip_multicast_loop os_ip_multicast_loop)
                              fd_close))
-  (import "std/errno.anl" (only ebadf einval enosys))
+  (import "std/errno.anl" (only ebadf einval))
 
   ; Raw non-blocking IPv4 UDP datagram helpers. The caller owns the i64 socket
   ; fds and drives them through the anio loop (add_fd/remove_fd/poll).
@@ -28,22 +35,17 @@
   ; recvfrom_peer_ip/recvfrom_peer_port. EAGAIN keeps errno = EAGAIN and the
   ; loop's add_fd/poll readiness notifies retryable reads/writes.
   ;
-  ; Multicast boundary (std.os primitive gap, never faked):
-  ; IPv4 multicast group management needs
-  ;   setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP/IP_DROP_MEMBERSHIP,
-  ;              struct ip_mreq { group, iface })
-  ; and IP_MULTICAST_TTL/IP_MULTICAST_LOOP need
-  ;   setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL/IP_MULTICAST_LOOP, int).
-  ; AnLangCode std.os only exposes setsockopt(fd, level, optname, optval u32)
-  ; for SOL_SOCKET + SO_REUSEADDR/SO_REUSEPORT/SO_KEEPALIVE (optval 0..1) and
-  ; rejects IPPROTO_IP with EINVAL; it has no ip_mreq/buffer setsockopt
-  ; primitive. set_membership_v4/join_membership_v4/leave_membership_v4,
-  ; set_multicast_ttl and set_multicast_loop still validate handles, bound
-  ; state and arguments deterministically, then return false with errno ENOSYS
-  ; instead of pretending the option took effect. When std.os adds a thin
-  ; IPPROTO_IP setsockopt primitive these functions delegate to it and the
-  ; multicast loopback test should be enabled; until then tests print an
-  ; explicit skip reason for multicast loopback.
+  ; Multicast IPv4 (IPPROTO_IP) helpers delegate to AnLangCode std.os thin
+  ; primitives: setsockopt_ip_mreq(fd, IP_ADD_MEMBERSHIP/IP_DROP_MEMBERSHIP,
+  ; group, iface) builds struct ip_mreq, setsockopt_ip_u8(fd,
+  ; IP_MULTICAST_TTL/IP_MULTICAST_LOOP, value) writes the one-byte option and
+  ; getsockopt_ip_u8 reads it back (0..255 or -1 with errno preserved).
+  ; Arguments, 224.0.0.0/4 group address, interface IPv4 address and bound
+  ; state are validated before any syscall so failures leave socket state
+  ; unchanged (`EBADF` invalid/closed fd, `EINVAL` bad address/TTL/unbound).
+  ; Kernel rejections (duplicate join `EADDRINUSE`, leave non-member
+  ; `EADDRNOTAVAIL`, unavailable interface) are preserved as false/-1 with
+  ; last_errno() from the syscall.
 
   (fn ipv4_valid
     (private)
@@ -189,7 +191,7 @@
     (return (call os_recvfrom_v4_peer_port)))
 
   (fn set_membership_v4
-    (doc "join (join=true) or leave (join=false) an IPv4 multicast group on a bound UDP socket; validates fd (EBADF invalid/closed), group (must be 224.0.0.0/4 IPv4, EINVAL), iface_addr (IPv4, EINVAL) and bound state (unbound EINVAL); returns false with last_errno=ENOSYS because std.os has no IPPROTO_IP ip_mreq setsockopt primitive (boundary documented in source, never faked)")
+    (doc "join (join=true) or leave (join=false) an IPv4 multicast group on a bound UDP socket via IPPROTO_IP IP_ADD_MEMBERSHIP/IP_DROP_MEMBERSHIP; validates fd (EBADF invalid/closed), group (must be 224.0.0.0/4 IPv4, EINVAL), iface_addr (IPv4, EINVAL) and bound state (unbound EINVAL) before changing kernel state; true on success, false with last_errno preserved (kernel errors such as duplicate join EADDRINUSE, leave non-member EADDRNOTAVAIL, ENOSYS on non-Linux)")
     (params (fd i64) (group string) (iface_addr string) (join bool)) (ret bool) (effects io alloc)
     (if (lt fd (const i64 0))
       (do
@@ -209,29 +211,25 @@
     (if (not (call multicast_state_ok fd))
       (do (return (const bool false)))
       (do))
-    ; Missing std.os primitive: IP_ADD_MEMBERSHIP (join) / IP_DROP_MEMBERSHIP
-    ; (leave) require level IPPROTO_IP and an 8-byte ip_mreq option value.
-    ; Do not report success or emit a partial SOL_SOCKET call.
+    (let opt (const u32 0))
     (if join
-      (do
-        (let se3 (call os_set_errno (call enosys)))
-        (return (const bool false)))
-      (do
-        (let se4 (call os_set_errno (call enosys)))
-        (return (const bool false)))))
+      (do (set opt (call os_ip_add_membership)))
+      (do (set opt (call os_ip_drop_membership))))
+    (let r (call os_setsockopt_ip_mreq fd opt group iface_addr))
+    (return (eq r (const i64 0))))
 
   (fn join_membership_v4
-    (doc "join IPv4 multicast group on bound UDP socket; false with last_errno preserved (EBADF/EINVAL/ENOSYS, see set_membership_v4)")
+    (doc "join IPv4 multicast group on bound UDP socket; false with last_errno preserved (EBADF/EINVAL/kernel errors, see set_membership_v4)")
     (params (fd i64) (group string) (iface_addr string)) (ret bool) (effects io alloc)
     (return (call set_membership_v4 fd group iface_addr (const bool true))))
 
   (fn leave_membership_v4
-    (doc "leave IPv4 multicast group on bound UDP socket; false with last_errno preserved (EBADF/EINVAL/ENOSYS, see set_membership_v4)")
+    (doc "leave IPv4 multicast group on bound UDP socket; false with last_errno preserved (EBADF/EINVAL/kernel errors, see set_membership_v4)")
     (params (fd i64) (group string) (iface_addr string)) (ret bool) (effects io alloc)
     (return (call set_membership_v4 fd group iface_addr (const bool false))))
 
   (fn set_multicast_ttl
-    (doc "set outgoing IPv4 multicast TTL (0..255) on a bound UDP socket; validates fd (EBADF invalid/closed), ttl range (EINVAL) and bound state (unbound EINVAL); returns false with last_errno=ENOSYS because std.os has no IPPROTO_IP IP_MULTICAST_TTL setsockopt primitive (never faked)")
+    (doc "set outgoing IPv4 multicast TTL (0..255) on a bound UDP socket via IPPROTO_IP IP_MULTICAST_TTL; validates fd (EBADF invalid/closed), ttl range (EINVAL) and bound state (unbound EINVAL) before changing kernel state; true on success, false with last_errno preserved")
     (params (fd i64) (ttl u32)) (ret bool) (effects io alloc)
     (if (lt fd (const i64 0))
       (do
@@ -246,12 +244,11 @@
     (if (not (call multicast_state_ok fd))
       (do (return (const bool false)))
       (do))
-    ; Missing std.os primitive: IP_MULTICAST_TTL is IPPROTO_IP level.
-    (let se2 (call os_set_errno (call enosys)))
-    (return (const bool false)))
+    (let r (call os_setsockopt_ip_u8 fd (call os_ip_multicast_ttl) ttl))
+    (return (eq r (const i64 0))))
 
   (fn set_multicast_loop
-    (doc "enable/disable IPv4 multicast loopback on a bound UDP socket; validates fd (EBADF invalid/closed) and bound state (unbound EINVAL); returns false with last_errno=ENOSYS because std.os has no IPPROTO_IP IP_MULTICAST_LOOP setsockopt primitive (never faked)")
+    (doc "enable/disable IPv4 multicast loopback on a bound UDP socket via IPPROTO_IP IP_MULTICAST_LOOP; validates fd (EBADF invalid/closed) and bound state (unbound EINVAL) before changing kernel state; true on success, false with last_errno preserved")
     (params (fd i64) (enabled bool)) (ret bool) (effects io alloc)
     (if (lt fd (const i64 0))
       (do
@@ -261,14 +258,38 @@
     (if (not (call multicast_state_ok fd))
       (do (return (const bool false)))
       (do))
-    ; Missing std.os primitive: IP_MULTICAST_LOOP is IPPROTO_IP level.
+    (let v (const u32 0))
     (if enabled
+      (do (set v (const u32 1)))
+      (do))
+    (let r (call os_setsockopt_ip_u8 fd (call os_ip_multicast_loop) v))
+    (return (eq r (const i64 0))))
+
+  (fn get_multicast_ttl
+    (doc "read back outgoing IPv4 multicast TTL (0..255) on a bound UDP socket via IPPROTO_IP IP_MULTICAST_TTL; returns 0..255 on success or -1 with last_errno preserved (EBADF invalid/closed fd, EINVAL unbound socket)")
+    (params (fd i64)) (ret i64) (effects io alloc)
+    (if (lt fd (const i64 0))
       (do
-        (let se1 (call os_set_errno (call enosys)))
-        (return (const bool false)))
+        (let se0 (call os_set_errno (call ebadf)))
+        (return (const i64 -1)))
+      (do))
+    (if (not (call multicast_state_ok fd))
+      (do (return (const i64 -1)))
+      (do))
+    (return (call os_getsockopt_ip_u8 fd (call os_ip_multicast_ttl))))
+
+  (fn get_multicast_loop
+    (doc "read back IPv4 multicast loopback state (0 disabled, 1 enabled) on a bound UDP socket via IPPROTO_IP IP_MULTICAST_LOOP; returns 0/1 on success or -1 with last_errno preserved (EBADF invalid/closed fd, EINVAL unbound socket)")
+    (params (fd i64)) (ret i64) (effects io alloc)
+    (if (lt fd (const i64 0))
       (do
-        (let se2 (call os_set_errno (call enosys)))
-        (return (const bool false)))))
+        (let se0 (call os_set_errno (call ebadf)))
+        (return (const i64 -1)))
+      (do))
+    (if (not (call multicast_state_ok fd))
+      (do (return (const i64 -1)))
+      (do))
+    (return (call os_getsockopt_ip_u8 fd (call os_ip_multicast_loop))))
 
   (fn last_errno
     (doc "current thread errno value after a socket helper call")

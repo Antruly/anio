@@ -9,27 +9,41 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- Pure-AnLang IPv4 UDP multicast slice in `anio.udp` (`src/anio_udp.anl`, no
+  C/C++ engine code, no `std.os` signature change): `set_membership_v4(fd,
+  group, iface_addr, join)`, `join_membership_v4` and `leave_membership_v4`
+  now perform real `IPPROTO_IP` `IP_ADD_MEMBERSHIP`/`IP_DROP_MEMBERSHIP`
+  `ip_mreq` calls through AnLangCode `std.os.setsockopt_ip_mreq`;
+  `set_multicast_ttl`/`set_multicast_loop` set `IP_MULTICAST_TTL`/
+  `IP_MULTICAST_LOOP` through `std.os.setsockopt_ip_u8`, and new
+  `get_multicast_ttl(fd) -> i64`/`get_multicast_loop(fd) -> i64` read the
+  options back through `std.os.getsockopt_ip_u8`. Validation rejects invalid
+  or closed fds (`EBADF`), non-`224.0.0.0/4`/malformed groups, malformed
+  interface IPv4 addresses, out-of-range TTL (`> 255`) and unbound sockets
+  (`EINVAL`) before any syscall so failed calls leave socket state unchanged;
+  kernel rejections are preserved (duplicate join `EADDRINUSE`, leave
+  non-member `EADDRNOTAVAIL`, `ENOSYS` on non-Linux). New
+  `make udp-multicast-test` (`tests/anio_udp_multicast_smoke.py`) covers real
+  local loopback multicast send/receive (including loopback-disabled
+  suppression), join/leave with duplicate join/leave negatives, TTL/loopback
+  readback and state preservation, invalid group/interface/port/unbound/fd
+  negatives, fd leaks, interpreter/native line-by-line parity and ASan/LSan,
+  printing `UDP_MULTICAST_PASS case=join_leave`,
+  `UDP_MULTICAST_PASS case=loopback_send_recv`,
+  `UDP_MULTICAST_PASS case=ttl_loop_readback` and `UDP_MULTICAST_OK`;
+  `make udp-unconnected-test` now upgrades its multicast cases from skip to
+  real pass.
 - Pure-AnLang Phase 1 unconnected UDP slice in `anio.udp` (`src/anio_udp.anl`,
   no C/C++ engine code, no `std.os` signature or runtime change): new
   `sendto(fd, data, ip, port)` and `recvfrom(fd, max_len)` helpers reuse
   AnLangCode `std.os.sendto_v4`/`recvfrom_v4` (non-blocking `MSG_DONTWAIT`,
   EAGAIN preserved, loop `add_fd`/`poll` readiness) with
   `recvfrom_peer_ip()`/`recvfrom_peer_port()` source reporting; the existing
-  connected UDP API/semantics are unchanged. Added `set_membership_v4(fd,
-  group, iface_addr, join)` plus `join_membership_v4`/`leave_membership_v4`,
-  `set_multicast_ttl(fd, ttl)` and `set_multicast_loop(fd, enabled)`:
-  arguments, IPv4 multicast group (`224.0.0.0/4`) and bound state are validated
-  (`EBADF` invalid/closed fd, `EINVAL` invalid/non-multicast address, port/TTL
-  out of range or unbound socket), then the setters return `false` with
-  `last_errno() = ENOSYS` because AnLangCode `std.os.setsockopt` only accepts
-  `SOL_SOCKET` u32 options (`SO_REUSEADDR`/`SO_REUSEPORT`/`SO_KEEPALIVE`) and
-  has no IPPROTO_IP `ip_mreq`/`IP_MULTICAST_TTL`/`IP_MULTICAST_LOOP` primitive;
-  the boundary is documented in source and never faked. New
+  connected UDP API/semantics are unchanged. New
   `make udp-unconnected-test` (`tests/anio_udp_unconnected_smoke.py`) covers
   connected regression, unconnected sendto/recvfrom with source address/port
   checks, multiple destinations, invalid/closed fd, unbound and out-of-range
-  negative cases, multicast validation/boundary with an explicit
-  `UDP_UNCONN_SKIP case=multicast_loopback` reason, fd leaks,
+  negative cases, multicast join/leave and loopback delivery, fd leaks,
   interpreter/native line-by-line parity and ASan/LSan, printing
   `UDP_UNCONN_PASS case=...` and `UDP_UNCONN_OK`.
 - Loop state-block layout specification in `docs/LOOP_STATE.md` (current

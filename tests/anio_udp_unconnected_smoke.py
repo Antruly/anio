@@ -14,18 +14,15 @@ Covers:
   - recvfrom source IPv4/port reporting via recvfrom_peer_ip/peer_port for
     bound and auto-bound senders;
   - one unconnected socket sending to multiple destination ports;
-  - multicast join/leave and multicast TTL/loopback setting: the current
-    AnLangCode std.os setsockopt only exposes SOL_SOCKET u32 options, so the
-    src/anio_udp.anl boundary returns ENOSYS after validation; the multicast
-    loopback case prints an explicit UDP_UNCONN_SKIP line with that reason and
-    never reports a fake pass;
+  - multicast join/leave and multicast TTL/loopback setting/readback via the
+    AnLangCode std.os IPPROTO_IP primitives, including real loopback group
+    send/receive;
   - invalid/closed fds (EBADF), unbound sockets (EINVAL), invalid address,
     non-multicast group and out-of-range port/TTL (EINVAL);
   - fd leak check via /proc/self/fd.
 
 Raw markers:
     UDP_UNCONN_PASS case=<name>
-    UDP_UNCONN_SKIP case=<name> reason=<reason>
     UDP_UNCONN_OK
 
 Run from the repository root:
@@ -106,9 +103,10 @@ def make_source():
                               last_errno sendto recvfrom recvfrom_peer_ip
                               recvfrom_peer_port set_membership_v4
                               join_membership_v4 leave_membership_v4
-                              set_multicast_ttl set_multicast_loop))
+                              set_multicast_ttl set_multicast_loop
+                              get_multicast_ttl get_multicast_loop))
   (import "std/os.anl" (only (set_errno reset_os_errno)))
-  (import "std/errno.anl" (only eagain ebadf einval enosys))
+  (import "std/errno.anl" (only eagain ebadf einval))
   (import "std/testing.anl" (only assert_true assert_false assert_eq_i64
                                    assert_eq_u64 assert_eq_string))
   (import "std/string.anl" (only println_string is_empty length line_count))
@@ -447,39 +445,60 @@ def make_source():
     (call println_string "UDP_UNCONN_PASS case=negative_bad_addr")
     (return (const unit)))
 
-  ; --- multicast boundary (std.os IPPROTO_IP setsockopt primitive gap) ---
+  ; --- multicast join/leave, TTL/loopback and real loopback delivery ---
 
   (fn test_multicast_boundary
     (params) (ret unit) (effects io alloc abort)
-    (let b (call listen_new_v4 "127.0.0.1" (const u32 0)))
+    (let b (call listen_new_v4 "0.0.0.0" (const u32 0)))
     (assert_true (gt b (const i64 0)))
-    (call reset_errno)
-    (assert_false (call set_membership_v4 b "239.1.2.3" "127.0.0.1"
-                                          (const bool true)))
-    (assert_eq_i64 (call last_errno) (call enosys))
-    (call reset_errno)
-    (assert_false (call set_membership_v4 b "239.1.2.3" "0.0.0.0"
-                                          (const bool false)))
-    (assert_eq_i64 (call last_errno) (call enosys))
-    (call reset_errno)
-    (assert_false (call join_membership_v4 b "239.1.2.3" "127.0.0.1"))
-    (assert_eq_i64 (call last_errno) (call enosys))
-    (call reset_errno)
-    (assert_false (call leave_membership_v4 b "239.1.2.3" "127.0.0.1"))
-    (assert_eq_i64 (call last_errno) (call enosys))
-    (call reset_errno)
-    (assert_false (call set_multicast_ttl b (const u32 4)))
-    (assert_eq_i64 (call last_errno) (call enosys))
-    (call reset_errno)
-    (assert_false (call set_multicast_loop b (const bool true)))
-    (assert_eq_i64 (call last_errno) (call enosys))
-    (call reset_errno)
-    (assert_false (call set_multicast_loop b (const bool false)))
-    (assert_eq_i64 (call last_errno) (call enosys))
+    (assert_true (call set_membership_v4 b "239.1.2.3" "127.0.0.1"
+                                         (const bool true)))
+    (assert_true (call set_membership_v4 b "239.1.2.3" "127.0.0.1"
+                                         (const bool false)))
+    (assert_true (call join_membership_v4 b "239.1.2.3" "127.0.0.1"))
+    (assert_true (call leave_membership_v4 b "239.1.2.3" "127.0.0.1"))
+    (assert_true (call set_multicast_ttl b (const u32 4)))
+    (assert_eq_i64 (call get_multicast_ttl b) (const i64 4))
+    (assert_true (call set_multicast_loop b (const bool true)))
+    (assert_eq_i64 (call get_multicast_loop b) (const i64 1))
+    (assert_true (call set_multicast_loop b (const bool false)))
+    (assert_eq_i64 (call get_multicast_loop b) (const i64 0))
     (call close b)
     (call println_string "UDP_UNCONN_PASS case=multicast_boundary")
-    (call println_string "UDP_UNCONN_SKIP case=multicast_join_leave reason=std.os_setsockopt_only_SOL_SOCKET_u32_options_no_IPPROTO_IP_ip_mreq_primitive_ENOSYS")
-    (call println_string "UDP_UNCONN_SKIP case=multicast_loopback reason=std.os_setsockopt_only_SOL_SOCKET_u32_options_no_IPPROTO_IP_ip_mreq_or_IP_MULTICAST_primitive_ENOSYS")
+
+    ; real join/leave pair
+    (let j (call listen_new_v4 "0.0.0.0" (const u32 0)))
+    (assert_true (gt j (const i64 0)))
+    (assert_true (call join_membership_v4 j "239.1.2.3" "127.0.0.1"))
+    (assert_true (call leave_membership_v4 j "239.1.2.3" "127.0.0.1"))
+    (call close j)
+    (call println_string "UDP_UNCONN_PASS case=multicast_join_leave")
+
+    ; real loopback multicast send/recv
+    (let loop (call loop_new))
+    (assert_true (gt loop (const i64 0)))
+    (let r (call listen_new_v4 "0.0.0.0" (const u32 0)))
+    (let s (call listen_new_v4 "0.0.0.0" (const u32 0)))
+    (assert_true (gt r (const i64 0)))
+    (assert_true (gt s (const i64 0)))
+    (let pr (call local_port r))
+    (assert_true (gt pr (const i64 0)))
+    (assert_true (call join_membership_v4 r "239.1.2.3" "0.0.0.0"))
+    (assert_true (call set_multicast_loop s (const bool true)))
+    (assert_true (call set_multicast_ttl s (const u32 4)))
+    (assert_true (call add_fd loop r (call event_read) (const u64 30)))
+    (assert_eq_i64
+      (call sendto s "mloop" "239.1.2.3" (cast wrap u32 pr))
+      (const i64 5))
+    (assert_true (call wait_readable loop (const u64 30) (const u64 50)))
+    (let got (call recvfrom r (const u64 64)))
+    (assert_eq_string got "mloop")
+    (assert_true (call leave_membership_v4 r "239.1.2.3" "0.0.0.0"))
+    (assert_true (call remove_fd loop r))
+    (call close s)
+    (call close r)
+    (call loop_free loop)
+    (call println_string "UDP_UNCONN_PASS case=multicast_loopback")
     (return (const unit)))
 
   (fn main
@@ -517,12 +536,8 @@ def expected_program_lines():
         "UDP_UNCONN_PASS case=negative_unbound",
         "UDP_UNCONN_PASS case=negative_bad_addr",
         "UDP_UNCONN_PASS case=multicast_boundary",
-        "UDP_UNCONN_SKIP case=multicast_join_leave "
-        "reason=std.os_setsockopt_only_SOL_SOCKET_u32_options_no_IPPROTO_IP_"
-        "ip_mreq_primitive_ENOSYS",
-        "UDP_UNCONN_SKIP case=multicast_loopback "
-        "reason=std.os_setsockopt_only_SOL_SOCKET_u32_options_no_IPPROTO_IP_"
-        "ip_mreq_or_IP_MULTICAST_primitive_ENOSYS",
+        "UDP_UNCONN_PASS case=multicast_join_leave",
+        "UDP_UNCONN_PASS case=multicast_loopback",
         "UDP_UNCONN_PASS case=fd_leak",
     ]
 

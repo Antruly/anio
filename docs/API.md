@@ -678,11 +678,13 @@ loop via `add_fd`, and closes it with `close`. All functions have effects
 | `recvfrom(fd i64, max_len u64) -> string` | Single non-blocking unconnected `recvfrom(2)` up to `max_len` bytes with `MSG_DONTWAIT`; records the successful source IPv4/port for `recvfrom_peer_ip()`/`recvfrom_peer_port()`. Returns the datagram (empty for a zero-length datagram) or empty string on `EAGAIN`/error with `last_errno()` preserved (`EBADF` invalid/closed fd). |
 | `recvfrom_peer_ip() -> string` | Dotted-quad IPv4 source of the most recent successful `recvfrom` on this thread, or `""` when none has succeeded. |
 | `recvfrom_peer_port() -> i64` | Host byte order source port of the most recent successful `recvfrom` on this thread, or `-1` when none has succeeded. |
-| `set_membership_v4(fd i64, group string, iface_addr string, join bool) -> bool` | Join (`join=true`) or leave (`join=false`) an IPv4 multicast group on a bound UDP socket. Validates fd (`false`/`EBADF`), group as a `224.0.0.0/4` IPv4 address (`false`/`EINVAL`), interface IPv4 (`false`/`EINVAL`) and bound state (`false`/`EINVAL`); returns `false` with `last_errno() = ENOSYS` while AnLangCode `std.os` lacks an IPPROTO_IP `ip_mreq` setsockopt primitive (documented boundary; never fakes membership). |
-| `join_membership_v4(fd i64, group string, iface_addr string) -> bool` | `set_membership_v4(fd, group, iface_addr, true)`; same validation and `ENOSYS` boundary. |
-| `leave_membership_v4(fd i64, group string, iface_addr string) -> bool` | `set_membership_v4(fd, group, iface_addr, false)`; same validation and `ENOSYS` boundary. |
-| `set_multicast_ttl(fd i64, ttl u32) -> bool` | Set outgoing IPv4 multicast TTL on a bound UDP socket; validates fd (`EBADF`), `ttl <= 255` (`EINVAL`) and bound state (`EINVAL`), then returns `false`/`ENOSYS` because `std.os` lacks an IPPROTO_IP `IP_MULTICAST_TTL` setsockopt primitive. |
-| `set_multicast_loop(fd i64, enabled bool) -> bool` | Enable/disable IPv4 multicast loopback on a bound UDP socket; validates fd (`EBADF`) and bound state (`EINVAL`), then returns `false`/`ENOSYS` because `std.os` lacks an IPPROTO_IP `IP_MULTICAST_LOOP` setsockopt primitive. |
+| `set_membership_v4(fd i64, group string, iface_addr string, join bool) -> bool` | Join (`join=true`) or leave (`join=false`) an IPv4 multicast group on a bound UDP socket via `IPPROTO_IP` `IP_ADD_MEMBERSHIP`/`IP_DROP_MEMBERSHIP` (`std.os.setsockopt_ip_mreq`). Validates fd (`false`/`EBADF` invalid/closed), group as a `224.0.0.0/4` IPv4 address (`false`/`EINVAL`), interface IPv4 (`false`/`EINVAL`) and bound state (`false`/`EINVAL`) before the syscall, so failed validation does not change socket state; returns `true` on success, `false` with `last_errno()` preserved on kernel rejection (duplicate join `EADDRINUSE`, leave non-member `EADDRNOTAVAIL`, interface errors, `ENOSYS` on non-Linux). |
+| `join_membership_v4(fd i64, group string, iface_addr string) -> bool` | `set_membership_v4(fd, group, iface_addr, true)`; same validation and kernel errno rules. |
+| `leave_membership_v4(fd i64, group string, iface_addr string) -> bool` | `set_membership_v4(fd, group, iface_addr, false)`; same validation and kernel errno rules. |
+| `set_multicast_ttl(fd i64, ttl u32) -> bool` | Set outgoing IPv4 multicast TTL via `IPPROTO_IP` `IP_MULTICAST_TTL` (`std.os.setsockopt_ip_u8`). Validates fd (`EBADF`), `ttl <= 255` (`EINVAL`) and bound state (`EINVAL`) before the syscall; `true` on success, `false` with `last_errno()` preserved (failed validation leaves state unchanged). |
+| `set_multicast_loop(fd i64, enabled bool) -> bool` | Enable/disable IPv4 multicast loopback via `IPPROTO_IP` `IP_MULTICAST_LOOP` (`std.os.setsockopt_ip_u8`). Validates fd (`EBADF`) and bound state (`EINVAL`) before the syscall; `true` on success, `false` with `last_errno()` preserved. |
+| `get_multicast_ttl(fd i64) -> i64` | Read back outgoing IPv4 multicast TTL via `IPPROTO_IP` `IP_MULTICAST_TTL` (`std.os.getsockopt_ip_u8`) as `0..255`, or `-1` with `last_errno()` preserved (`EBADF` invalid/closed fd, `EINVAL` unbound socket, `ENOSYS` on non-Linux). |
+| `get_multicast_loop(fd i64) -> i64` | Read back IPv4 multicast loopback state via `IPPROTO_IP` `IP_MULTICAST_LOOP` (`std.os.getsockopt_ip_u8`) as `0` disabled or `1` enabled (Linux normalizes nonzero values to `1`), or `-1` with `last_errno()` preserved (`EBADF` invalid/closed fd, `EINVAL` unbound socket, `ENOSYS` on non-Linux). |
 | `last_errno() -> i64` | Current thread errno value after a socket helper call. |
 | `set_reuseaddr(fd i64) -> bool` | Set `SO_REUSEADDR` on the socket fd. |
 | `close(fd i64) -> unit` | Close the socket fd. |
@@ -693,21 +695,31 @@ fixed or ephemeral local port), `sendto`/`recvfrom` carry the destination and
 source address per datagram without connecting. EAGAIN leaves `last_errno()`
 as `EAGAIN` and the caller waits on loop `add_fd`/`poll` readiness; source
 address/port accessors start at `""`/`-1` and update only on successful
-receives. Multicast boundary: `set_membership_v4`/`join_membership_v4`/
-`leave_membership_v4`/`set_multicast_ttl`/`set_multicast_loop` require a bound
-socket and validate arguments even though the underlying primitive is missing;
-AnLangCode `std.os.setsockopt` currently accepts only `SOL_SOCKET` level and
-`u32` option values (`SO_REUSEADDR`/`SO_REUSEPORT`/`SO_KEEPALIVE`), not
-`IPPROTO_IP` with an 8-byte `ip_mreq` or integer multicast option. The
-functions therefore return `false`/`ENOSYS` instead of changing kernel state,
-and `make udp-unconnected-test` prints an explicit `UDP_UNCONN_SKIP
-case=multicast_loopback` reason rather than claiming a multicast loopback
-pass. `make udp-unconnected-test` (`tests/anio_udp_unconnected_smoke.py`)
-covers connected regression, unconnected sendto/recvfrom plus source
-reporting, invalid/closed fds, unbound/invalid addresses, fd leaks,
-interpreter/native line-by-line parity and ASan/LSan; raw markers are
-`UDP_UNCONN_PASS case=...`, `UDP_UNCONN_SKIP case=... reason=...` and
-`UDP_UNCONN_OK`.
+receives. Multicast: `set_membership_v4`/`join_membership_v4`/
+`leave_membership_v4` and `set_multicast_ttl`/`set_multicast_loop` require a
+bound socket and delegate to AnLangCode `std.os.setsockopt_ip_mreq` /
+`setsockopt_ip_u8` with the `ip_add_membership`, `ip_drop_membership`,
+`ip_multicast_ttl` and `ip_multicast_loop` constants; `get_multicast_ttl` and
+`get_multicast_loop` read the one-byte options back through
+`std.os.getsockopt_ip_u8`. Invalid fd (`EBADF`), invalid/non-multicast group
+or interface address, out-of-range TTL and unbound sockets (`EINVAL`) fail
+before any syscall and leave socket state unchanged; kernel errors (duplicate
+join `EADDRINUSE`, drop non-member `EADDRNOTAVAIL`, bad interface) are
+preserved in `last_errno()`.
+
+`make udp-unconnected-test` (`tests/anio_udp_unconnected_smoke.py`) covers
+connected regression, unconnected sendto/recvfrom plus source reporting,
+multicast join/leave and loopback delivery, invalid/closed fds,
+unbound/invalid addresses, fd leaks, interpreter/native line-by-line parity
+and ASan/LSan; raw markers are `UDP_UNCONN_PASS case=...` and `UDP_UNCONN_OK`.
+`make udp-multicast-test` (`tests/anio_udp_multicast_smoke.py`) covers real
+IPv4 multicast join/leave, TTL/loopback readback, local loopback group
+send/receive (including loopback-disabled suppression), duplicate
+join/leave, invalid group/interface/port/unbound/fd negatives, fd leaks,
+interpreter/native parity and ASan/LSan with raw markers
+`UDP_MULTICAST_PASS case=join_leave`,
+`UDP_MULTICAST_PASS case=loopback_send_recv`,
+`UDP_MULTICAST_PASS case=ttl_loop_readback` and `UDP_MULTICAST_OK`.
 
 ## Module `anio.dns` (source `src/anio_dns.anl`)
 
@@ -1119,11 +1131,12 @@ and `std.tls` stepwise handles for the TLS protocol/records. `anio.file` uses
 `std.time.sleep_ms`.
 UDP helpers use `socket_dgram`, `set_reuseaddr`, `bind_v4`, `local_port`,
 `connect_v4`, `send`, `recv`, `sendto_v4`, `recvfrom_v4`,
-`recvfrom_v4_peer_ip`, `recvfrom_v4_peer_port`, `errno`, `set_errno` and
-`fd_close`. The multicast setters validate fd/address/bound state in AnLang
-and return `false`/`ENOSYS` because `std.os.setsockopt` exposes only
-`SOL_SOCKET` numeric options and has no IPPROTO_IP `ip_mreq`/multicast-option
-primitive. DNS helpers reuse the
+`recvfrom_v4_peer_ip`, `recvfrom_v4_peer_port`, `errno`, `set_errno`,
+`setsockopt_ip_mreq`, `setsockopt_ip_u8`, `getsockopt_ip_u8`,
+`ip_add_membership`, `ip_drop_membership`, `ip_multicast_ttl`,
+`ip_multicast_loop` and `fd_close`. The multicast helpers validate
+fd/address/bound state in AnLang and delegate the IPPROTO_IP option syscalls
+to those thin `std.os` wrappers; `std.os` signatures are unchanged. DNS helpers reuse the
 connected UDP/socket primitives (with `recv_into` in the loop action dispatch)
 and `file_open_read`/`read`/`fd_close` for optional resolv.conf loading. Pipe helpers use
 `pipe`, `pipe_write`, `read`, `write`, `errno`, `fd_close`,
@@ -1168,10 +1181,15 @@ pending timers and queued completions return to zero. The 104 cases cover:
 UDP unconnected slice smoke: connected regression, unconnected
 `sendto`/`recvfrom` with source address/port assertions, multiple
 destinations, invalid/closed fd `EBADF`, unbound/non-multicast/out-of-range
-`EINVAL`, the multicast `ENOSYS` primitive boundary plus an explicit
-`UDP_UNCONN_SKIP case=multicast_loopback` reason, fd leak checks,
+`EINVAL`, real multicast join/leave and loopback delivery, fd leak checks,
 interpreter/native line-by-line parity and ASan/LSan, printing
-`UDP_UNCONN_PASS case=...` and `UDP_UNCONN_OK`.
+`UDP_UNCONN_PASS case=...` and `UDP_UNCONN_OK`. `make udp-multicast-test`
+(`tests/anio_udp_multicast_smoke.py`) covers the IPv4 multicast slice in
+interpreter and native modes with ASan/LSan: real join/leave with duplicate
+join `EADDRINUSE` and leave non-member `EADDRNOTAVAIL`, loopback multicast
+send/receive on `224.0.0.0/4`, TTL/loopback set and readback plus
+loopback-disabled suppression, invalid group/interface/port/unbound/fd
+negatives, state preservation on failure, and fd leaks.
 
 ## Performance verification (benchmark matrix)
 
@@ -1229,12 +1247,13 @@ perf-test` runs the optimized-path regression smoke.
   signal self-pipe.
 - TCP shutdown/close and higher-level handles on top of the `anio.op_tcp`
   helpers (connect/accept/recv/send with op ids and deadlines are implemented).
-- UDP unconnected `sendto`/`recvfrom` with source addresses are implemented
-  in `anio.udp` (`make udp-unconnected-test`; connected UDP helpers remain
-  unchanged). Multicast join/leave/TTL/loop setters are present with stable
-  validation and an explicit `ENOSYS` boundary because AnLangCode `std.os`
-  lacks an IPPROTO_IP `setsockopt`/`ip_mreq` primitive; multicast loopback is
-  explicitly skipped by the test until that primitive exists. Unix sockets and
+- UDP unconnected `sendto`/`recvfrom` with source addresses and IPv4
+  multicast join/leave/TTL/loopback readback are implemented in `anio.udp`
+  (`make udp-unconnected-test`, `make udp-multicast-test`; connected UDP
+  helpers remain unchanged), using AnLangCode `std.os` `setsockopt_ip_mreq`/
+  `setsockopt_ip_u8`/`getsockopt_ip_u8` with validation in AnLang and kernel
+  errno preservation; multicast loopback send/receive is exercised on the
+  local host. Unix sockets and
   remaining async filesystem operations
   (`stat`/`rename`/`unlink`/`mkdir`; async open/read/write/append/close and
   whole-file helpers are in `anio.file`). Async DNS is implemented in
