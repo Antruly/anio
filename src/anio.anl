@@ -805,6 +805,47 @@
       (do))
     (return (const unit)))
 
+  (fn timer_force_expired
+    (private)
+    (params (table i64) (now_ns u64)) (ret u64) (effects io alloc)
+    (let used (bytes.load_u64_le_unchecked table (const u64 8)))
+    (let wc (bytes.load_u64_le_unchecked table (const u64 120)))
+    (let moved (const u64 0))
+    (let i (const u64 0))
+    (while (lt i used)
+      (do
+        (let base (add (const u64 3200) (shl i (const u64 5))))
+        (if (ne (bytes.load_u64_le_unchecked table base) (const u64 0))
+          (do
+            (let links (bytes.load_u64_le_unchecked table (add base (const u64 24))))
+            (let hoff (shr links (const u64 40)))
+            (if (ne hoff (const u64 32))
+              (do
+                (let dl (bytes.load_u64_le_unchecked table (add base (const u64 8))))
+                (if (or (eq dl (const u64 0)) (le dl now_ns))
+                  (do
+                    (let h (call timer_list_unlink table i))
+                    (if (ge h (const u64 128))
+                      (do (set wc (sub wc (const u64 1))))
+                      (do))
+                    (call timer_due_link table i)
+                    (set moved (add moved (const u64 1))))
+                  (do)))
+              (do)))
+          (do))
+        (set i (add i (const u64 1)))))
+    (let w0 (bytes.store_u64_le_unchecked table (const u64 120) wc))
+    (if (gt moved (const u64 0))
+      (do
+        (if (eq wc (const u64 0))
+          (do
+            (let w1 (bytes.store_u64_le_unchecked table (const u64 80) (const u64 0)))
+            (let w2 (bytes.store_u64_le_unchecked table (const u64 96) (const u64 0))))
+          (do
+            (let w3 (bytes.store_u64_le_unchecked table (const u64 96) (const u64 1))))))
+      (do))
+    (return moved))
+
   (fn timer_advance
     (private)
     (params (loop i64) (now_ns u64)) (ret unit) (effects io alloc)
@@ -3976,6 +4017,22 @@
               (do (call timer_recompute_horizon table))
               (do))
             (set earliest (bytes.load_u64_le_unchecked table (const u64 80)))
+            (if (le earliest (call monotonic_ns))
+              (do
+                ;; Repair timers stranded in a bucket for the current tick or
+                ;; otherwise past due before sleeping; prevents zero-timeout
+                ;; poll spins when the wheel lacks a current-tick sweep.
+                (let moved (call timer_force_expired table (call monotonic_ns)))
+                (if (eq moved (const u64 0))
+                  (do (call timer_recompute_horizon table))
+                  (do))
+                (if (ne (bytes.load_u64_le_unchecked table (const u64 32))
+                        (const u64 0))
+                  (do (set earliest (const u64 0)))
+                  (do
+                    (set earliest
+                         (bytes.load_u64_le_unchecked table (const u64 80))))))
+              (do))
             (set has (const bool true)))))
       (do))
     (let op_e (call op_earliest_deadline loop))
@@ -4104,6 +4161,12 @@
         (let w4 (bytes.store_u64_le_unchecked table (const u64 24) count))
         (let w5 (bytes.store_u64_le_unchecked table (const u64 120) wc))
         (let w6 (bytes.store_u64_le_unchecked table (const u64 80) horizon))
+        ;; Relinked repeating timers may have invalidated the old earliest
+        ;; horizon; let compute_wait recompute it once the due list drains.
+        (if (gt wc (const u64 0))
+          (do
+            (let wd (bytes.store_u64_le_unchecked table (const u64 96) (const u64 1))))
+          (do))
         (call store_field loop (const u64 56) count)
         (call store_field loop (const u64 88) tr))
       (do (call store_field loop (const u64 88) (const u64 0))))
