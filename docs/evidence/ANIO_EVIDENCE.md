@@ -2,32 +2,53 @@
 
 Status: **partial, evidence-backed**. This document records what was actually
 run on this machine and in the local Windows 10 VM, what passed, what failed,
-and what remains unverified. A backend or capability is `passed` only when a
-raw log, benchmark result or screenshot in this directory backs it. Platforms
-without a run are `unverified`, not `passed`.
+and what remains unverified. A capability is local-measured (`本地实测`) only
+when a raw log, benchmark result, command/exit-code record or screenshot in
+this directory backs it. Platforms or paths without a run are `未验证`
+(`unverified`), never `passed`.
 
-Evidence was collected on 2026-12-22 from branch `feat/anio-evidence` at anio
-engine commit `b39852f92b27fcf8e05e834b19e4261a61d4123a`
-(`src/anio.anl` SHA-256 `a9c524bac5b9384b9761d27c8b92287bdc715e15f588e09751cf2ea076a10e50`).
-The evidence commit itself adds docs, evidence artifacts, the probe/validator
-tests and Makefile targets; it does not change the engine source measured here.
+Historical baseline evidence was collected on 2026-12-22 from branch
+`feat/anio-evidence` at anio engine commit
+`b39852f92b27fcf8e05e834b19e4261a61d4123a` (`src/anio.anl` SHA-256
+`a9c524bac5b9384b9761d27c8b92287bdc715e15f588e09751cf2ea076a10e50`).
+The 2026-12-22 slice refresh below was collected on 2026-12-22 from branch
+`feat/anio-evidence-refresh` at snapshot commit
+`4d98c0abc7b40a09df78175767d9dbd0d061d9e9` (`src/anio.anl` SHA-256
+`6d02711370b57910e07bf42e7b04a89d6a901a0372c16ca894e8b05a4575a88a`,
+`src/anio_uring.anl` SHA-256
+`2b3ac8747a807044ace0871f64134ed4a21762c6f78d4fae269fc3d960ebfeae`,
+`src/anio_dns.anl` SHA-256
+`b9381969d10e5fce9923970b65c323151540281421c8c774f127749e6755bf7d`,
+`src/anio_signal.anl` SHA-256
+`4a40f114032aa5fe3402a3ec5775bc0733901d07389ebc0ff77fd51be27bf19f`,
+`src/anio_worker.anl` SHA-256
+`ce9a8e17c45428f9c03c10a8f7860ea2e4a4b4ff1526a3764224f4dca1ff04d2`,
+`src/anio_tls.anl` SHA-256
+`3ff650f96a33251169ab660aed74cddf49a637c14d811411655ed95dd3155d87`,
+`src/anio_file.anl` SHA-256
+`fc3cbee7a38fc24c6b401a8f17fa86bc872d7ab66957565a285cd503b3e339a6`).
+The refresh adds docs, evidence and test-script validation only; it does not
+change engine behavior or public API.
 
 ## Provenance and environment
 
 | Item | Value |
 | --- | --- |
-| anio engine commit | `b39852f92b27fcf8e05e834b19e4261a61d4123a` |
-| anio `src/anio.anl` SHA-256 | `a9c524bac5b9384b9761d27c8b92287bdc715e15f588e09751cf2ea076a10e50` |
+| anio baseline engine commit | `b39852f92b27fcf8e05e834b19e4261a61d4123a` |
+| anio refresh snapshot commit | `4d98c0abc7b40a09df78175767d9dbd0d061d9e9` |
+| anio `src/anio.anl` SHA-256 (baseline) | `a9c524bac5b9384b9761d27c8b92287bdc715e15f588e09751cf2ea076a10e50` |
+| anio `src/anio.anl` SHA-256 (refresh) | `6d02711370b57910e07bf42e7b04a89d6a901a0372c16ca894e8b05a4575a88a` |
 | Linux host / kernel / arch | `zwy-unbuntu26`; `Linux 7.3.0-15-generic #15-Ubuntu SMP PREEMPT_DYNAMIC Mon Nov 30 18:49:54 UTC 2026`; `x86_64` |
 | CPU | Intel(R) Core(TM) i7-14700K, 28 logical CPUs; benchmark pinned to CPU 0 |
 | Linux AnLang compiler | `/home/zwy/AnLangCode/build/anlangc`, `anlangc 0.1.0`, SHA-256 `4ca94a27a39e9bfd57e2652bfb8cbd9a0830dfe43dd60eb46b80da46cafcf47d` |
-| AnLangCode checkout at Linux collection | HEAD `3238b0333ed1f6424c65d85df4b36ed0a6e46816` when the log was written (the shared worktree moved during the session; the binary SHA-256 above is authoritative) |
+| AnLangCode checkout at Linux collection | HEAD `3238b03` when the baseline log was written (the shared worktree moved during the session; the binary SHA-256 above is authoritative) |
+| AnLangCode root used for refresh | `/home/zwy/AnLangCode` (`ANLANG_ROOT=/home/zwy/AnLangCode`) |
 | Reference compilers | Ubuntu clang version 22.1.8 (`clang`, `clang++`) |
-| libuv | 1.51.0, tag `v1.51.0`, commit `5152db2cbfeb5582e9c27c5ea1dba2cd9e10759b` |
-| Asio | standalone `asio-1-30-2`, commit `12e0ce9e0500bf0f247dbd1ae894272656456079` |
+| libuv | 1.51.0, tag `v1.51.0`, commit `5152db2` |
+| Asio | standalone `asio-1-30-2`, commit `12e0ce9` |
 | Windows guest | Microsoft Windows `10.0.19045.2965` (Windows 10 22H2 x64), QEMU VM |
 | Windows interpreter | `anlangc.exe` `anlangc 0.1.0`, SHA-256 `e1c19c6c2356eace8bbc9e67f0136cb57c852e264e09729eac558b259737357f` |
-| Windows toolchain provenance | AnLangCode `win-port` commit `011353e28fa69df561979e2be8fcb40710bc7fd5`; stdlib submodule `038ac3d4a028523e2c1c49dc46e3896ceb230598`; `std/os.anl` SHA-256 `9669dd0f7ae2dde1467e5aa53d42cc5cd422e0ce886f609b847a10c97d99a3bf` |
+| Windows toolchain provenance | AnLangCode `win-port` commit `011353e`; stdlib submodule `038ac3d`; `std/os.anl` SHA-256 `9669dd0f7ae2dde1467e5aa53d42cc5cd422e0ce886f609b847a10c97d99a3bf` |
 | Screenshot | VNC `127.0.0.1::5900`, 1280x800 PNG, trigger through QEMU HMP fallback (the guest agent loop was not consuming `run.now`) |
 
 The Windows interpreter binary predates newer AnLangCode stdlib syntax, so the
@@ -45,13 +66,18 @@ Raw provenance is repeated inside each log. Repository-root artifact paths:
 `docs/evidence/bench-2026-12-22-reps9.json`,
 `docs/evidence/bench-2026-12-22-reps9.md`,
 `bench/results/2026-12-22-zwy-unbuntu26.json`,
-`bench/results/2026-12-22-zwy-unbuntu26.md` (the latter two now hold the
+`bench/results/2026-12-22-zwy-unbuntu26.md` (the latter two hold the
 2026-12-22 expanded matrix result; the earlier reps9 run is archived under
-`docs/evidence/`).
+`docs/evidence/`), plus the io_uring slice artifacts
+`bench/results/linux-2026-12-22-zwy-unbuntu26.json`,
+`bench/results/linux-uring-multishot-2026-12-22-zwy-unbuntu26.json` and
+`bench/results/linux-uring-opt-2026-12-22-zwy-unbuntu26.json`.
 
-- [linux-epoll.log](linux-epoll.log) — command, `uname`, kernel, commit,
-  compiler and AnLang binary hashes, probe output for interpreter and native,
-  and raw output of every existing smoke target.
+- [linux-epoll.log](linux-epoll.log) — historical baseline command, `uname`,
+  kernel, commit, compiler and AnLang binary hashes, probe output for
+  interpreter and native, and raw output of the smoke targets present at
+  commit `b39852f`. Its `io_uring_status: unverified` line is the historical
+  state at that commit; the refreshed io_uring evidence is below.
 - [win10-iocp.log](win10-iocp.log) — Windows version, `certutil` hash of the
   guest binary, stdlib provenance, probe and IOCP smoke output, guest rc.
 - [win10-iocp-desktop.png](win10-iocp-desktop.png) — VNC screenshot of the
@@ -76,44 +102,255 @@ ANLANG_WIN_STDLIB=/home/zwy/AnLangCode-wt/win-port/anlang/lib \
 make bench-test
 ./bench/run.sh --full --reps 5
 ./bench/run.sh --full --reps 9
+
+# 2026-12-22 slice refresh (Linux x86_64, interpreter + native):
+make test
+make uring-multishot-test
+make uring-link-test
+make uring-sqpoll-test
+make uring-busypoll-test
+make dns-cache-test
+make signal-wakeup-test
+make net-advanced-test
+make tls-transport-test
+make file-test
 make evidence-test
 ```
 
-`make evidence-test` validates the committed logs/JSON/PNG markers and runs
-the same pure-AnLang probe locally in interpreter and native modes. It does
-not contact the VM or the network.
+`make evidence-test` validates the committed logs/JSON/PNG markers, runs the
+same pure-AnLang probe locally in interpreter and native modes, and runs
+`tests/anio_evidence_refresh_smoke.py` to validate this document's required
+sections, cited Makefile targets, cited commit SHAs and explicit unverified
+checklist. It does not contact the VM or the network.
+
+## 2026-12-22 slice evidence refresh
+
+Every entry below records the local command, exit code, key raw output lines,
+slice commit SHA and date. Labels use exactly one of:
+
+- `本地实测（命令 + 原始输出摘要）` — run on this Linux x86_64 host on
+  2026-12-22 against the snapshot commit above;
+- `未验证（...）` — no real run on that platform/path exists in this evidence
+  set; the reason and platform are listed explicitly.
+
+### 1. io_uring multishot accept/recv + provided buffers
+
+- 证据标记: 本地实测（命令 + 原始输出摘要）
+- Commit: `c8cbadcab57bea92314daae4e2d684f9b107b641` (2026-12-22)
+- 命令: `ANLANG_ROOT=/home/zwy/AnLangCode make uring-multishot-test`
+- 退出码: `0`
+- 原始输出摘要:
+  - `MS_CAP name=multishot_accept supported=true errno=0`
+  - `MS_CAP name=multishot_recv supported=true errno=0`
+  - `MS_PBUF mode=1`
+  - `MS_LEGACY_PBUF mode=2`
+  - `multishot_accept ok` / `multishot_recv ok` /
+    `buffer_exhaustion ok` / `legacy_pbuf ok` / `fallback_per_op ok` /
+    `epoll shared ok` / `fallback epoll shared ok` / `fallback_epoll ok` /
+    `negatives ok` / `fd leak check ok`
+  - `MS_TARGET overall status=pass geomean_throughput_ratio=5.1335 best_workload_ratio=15.8370 pbuf_mode=1`
+    (test-run throughput sample: accept 1.6640x, recv 15.8370x; this is a
+    two-workload slice sample, not a full Phase 2 claim)
+  - `anio uring multishot smoke ok (interpreter + native parity)`
+- 未验证（macOS/BSD kqueue 与 Windows IOCP 无真实 io_uring multishot/PBUF
+  path；真实旧内核缺少 multishot/PBUF_RING 的主机未跑，只覆盖了本地强制
+  legacy/fallback 路径）.
+
+### 2. IO_LINK chains + CQE_SKIP_SUCCESS
+
+- 证据标记: 本地实测（命令 + 原始输出摘要）
+- Commit: `4f6bf33249119007f8f6540f66bdd41f20b1f99c` (2026-12-22)
+- 命令: `ANLANG_ROOT=/home/zwy/AnLangCode make uring-link-test`
+- 退出码: `0`
+- 原始输出摘要:
+  - `LINK_PROBE rc=0 caps=3`
+  - `chain success ok io_uring`
+  - `chain failure first ok io_uring`
+  - `chain failure middle ok io_uring`
+  - `cqe skip ok io_uring`
+  - `negative ok io_uring`
+  - `chain success ok epoll` / `chain success ok fallback` / `facade ok`
+  - `sanitizer check: LSan/ASan preload`
+  - `anio uring link smoke ok`
+- 未验证（macOS/BSD kqueue 与 Windows IOCP 无对应 SQE link/skip-success
+  语义；Windows native codegen 未跑）.
+
+### 3. SQPOLL / SINGLE_ISSUER / deferred taskrun
+
+- 证据标记: 本地实测（命令 + 原始输出摘要）
+- Commit: `d414783b8b78efe6535fa9ecefb924928da8efbf` (2026-12-22)
+- 命令: `ANLANG_ROOT=/home/zwy/AnLangCode make uring-sqpoll-test`
+- 退出码: `0`
+- 原始输出摘要:
+  - `SQPOLL_CAPS mask=255`
+  - `SQPOLL_CAP name=sqpoll supported=true errno=0`
+  - `SQPOLL_CAP name=single_issuer supported=true errno=0`
+  - `SQPOLL_CAP name=defer_taskrun supported=true errno=0`
+  - `SQPOLL_PASS case=options` / `SQPOLL_PASS case=capability` /
+    `SQPOLL_PASS case=epoll` / `SQPOLL_PASS case=sqpoll` /
+    `SQPOLL_PASS case=single_issuer` / `SQPOLL_PASS case=defer_taskrun`
+  - `SQPOLL_COMBO case=combo features=193 fallback_count=1 fallback_errno=22 sqpoll=false single_issuer=true defer_taskrun=true`
+  - `SQPOLL_PASS case=forced_sqpoll` / `SQPOLL_PASS case=forced_single` /
+    `SQPOLL_PASS case=forced_defer` / `SQPOLL_PASS case=fallback`
+  - `fd leak check ok`
+  - `anio uring sqpoll smoke ok (interpreter + native parity, raw SQPOLL_CAP/SQPOLL_PASS markers)`
+- 未验证（受容器/CAP 限制而真实拒绝 `SQPOLL` 的独立主机未跑，仅在本地用
+  `FORCE_ERRNO` 诊断开关覆盖拒绝路径；macOS/BSD kqueue 与 Windows IOCP
+  无对应 loop-option path）.
+
+### 4. Adaptive busy-poll window
+
+- 证据标记: 本地实测（命令 + 原始输出摘要）
+- Commit: `4d98c0abc7b40a09df78175767d9dbd0d061d9e9` (2026-12-22)
+- 命令: `ANLANG_ROOT=/home/zwy/AnLangCode make uring-busypoll-test`
+- 退出码: `0`
+- 原始输出摘要:
+  - `busy_poll hit ok`
+  - `busy_poll miss ok`
+  - `busy_poll window0 ok`
+  - `busy_poll clamp/negatives/facade ok`
+  - `busy_poll io_uring ok`
+  - `busy_poll epoll ok`
+  - `busy_poll fallback ok`
+  - `fd leak check ok`
+  - `sanitizer check: LSan/ASan preload`
+  - `anio uring busypoll smoke ok`
+- 未验证（内核级 `SO_BUSY_POLL`/`IORING_SETUP_SQPOLL` 特权路径未启用也
+  不在此 slice 声明；macOS/BSD kqueue 与 Windows IOCP 无此 path）.
+
+### 5. DNS cache / resolver fallback / wire hardening
+
+- 证据标记: 本地实测（命令 + 原始输出摘要）
+- Commit: `d20ab6485078f9b7c9e06adabbd2824bab7fa700` (2026-12-22)
+- 命令: `ANLANG_ROOT=/home/zwy/AnLangCode make dns-cache-test`
+- 退出码: `0`
+- 原始输出摘要:
+  - `anio dns cache smoke ok (interpreter + native, backends=[1, 3], mock queries=88, dropped=12, silent queries=8)`
+  - local mock resolver exercised epoll (backend 1) and io_uring
+    (backend 3), positive/negative cache, resolv.conf multi-nameserver
+    fallback, retries, CNAME chains and malformed/wrong-id rejection.
+- 未验证（公网/真实 DNS 服务器未访问，仅本地 mock；macOS/BSD kqueue 与
+  Windows IOCP 的 DNS 传输路径未跑）.
+
+### 6. POSIX signal wakeup + cross-thread wakeup
+
+- 证据标记: 本地实测（命令 + 原始输出摘要）
+- Commit: `52c4cffeaab307a0ecbbbd9aef9985bf5608163b` (2026-12-22)
+- 命令: `ANLANG_ROOT=/home/zwy/AnLangCode make signal-wakeup-test`
+- 退出码: `0`
+- 原始输出摘要:
+  - `anio signal wakeup smoke ok (interpreter + native)`
+  - test covers epoll + io_uring parity, post queue bursts, cross-thread
+    cancel/stop, signal self-pipe watch/cancel/raise and native ASan/LSan
+    pass when libasan is available.
+- 未验证（macOS/BSD kqueue 与 Windows IOCP 无 POSIX signal self-pipe path；
+  Windows native codegen 未跑）.
+
+### 7. Network-advanced workers / cross-thread post / graceful shutdown
+
+- 证据标记: 本地实测（命令 + 原始输出摘要）
+- Commit: `2fc4ba1c13889a04849eb6cb4b66d20bca3c0a1a` (2026-12-22)
+- 命令: `ANLANG_ROOT=/home/zwy/AnLangCode make net-advanced-test`
+- 退出码: `0`
+- 原始输出摘要:
+  - `anio net advanced smoke ok (interpreter + native)`
+  - test covers multiple listeners on distinct ephemeral ports with one
+    loop+thread worker per listener, cross-thread `loop_post`/`loop_wake`/
+    `loop_post_cancel`/`loop_post_stop`, `loop_shutdown` and `anio.worker`
+    helpers on epoll and io_uring when available.
+- 未验证（macOS/BSD kqueue 未跑；Windows IOCP 仅支持 ready-post，其
+  `loop_post_cancel`/`loop_post_stop` 真实路径未验证）.
+
+### 8. Async TLS transport over std.tls
+
+- 证据标记: 本地实测（命令 + 原始输出摘要）
+- Commit: `6a35b2b07eea197d79165dc1ff5605729747a15c` (2026-12-22)
+- 命令: `ANLANG_ROOT=/home/zwy/AnLangCode make tls-transport-test`
+- 退出码: `0`
+- 原始输出摘要:
+  - `anio tls transport smoke ok (interpreter + native)`
+  - real loopback TLS handshake/echo, ALPN/SNI, multi-record payloads,
+    read buffering, write backpressure, session resumption, timeout, cancel,
+    error and provider fallback paths.
+- 未验证（macOS/BSD kqueue 与 Windows IOCP 未跑；TLS transport 当前仅限
+  Linux epoll，io_uring loop 上未验证；`std.tls` 无 stepwise
+  `close_notify` output primitive 的已记录缺口仍在）.
+
+### 9. Async file I/O (worker pool)
+
+- 证据标记: 本地实测（命令 + 原始输出摘要）
+- Commit: `2f5a00b655ea1c007184da7dc1965beba1d25c8d` (2026-12-22, merged
+  into main via `e347d451b51575dbc298771eb7f90bc0e42f1e77`)
+- 命令: `ANLANG_ROOT=/home/zwy/AnLangCode make file-test`
+- 退出码: `0`
+- 原始输出摘要:
+  - `anio file smoke ok (interpreter + native + asan + native fifo)`
+  - `anio.file` worker-pool open/read/write/append/close/read_file/
+    write_file, pool bounds, deadline/cancel and FIFO behavior.
+- 未验证（Windows IOCP overlapped file I/O、macOS/BSD kqueue、真实
+  Linux io_uring 直接文件完成路径未跑；当前本地 file smoke 走默认 epoll +
+  worker-pool path）.
+
+### 10. Benchmark acceptance matrix (Phase 1 FAIL / Phase 2 NOT_MET)
+
+- 证据标记: 本地实测（命令 + 原始输出摘要）— 归档矩阵运行
+- Commits: `1c08ff8bfdf62507dea31e37c09864731082b80f` (matrix harness
+  expansion, 2026-12-22) and
+  `2fc4ba1c13889a04849eb6cb4b66d20bca3c0a1a` (archived matrix result's
+  `commits.anio`, 2026-12-22)
+- 命令: `bench/run.sh --matrix --reps 5` (archived run; hash/JSON/Markdown
+  recorded under `bench/results/2026-12-22-zwy-unbuntu26.json` and `.md`);
+  current artifact validation `ANLANG_ROOT=/home/zwy/AnLangCode make evidence-test`
+- 退出码: archived matrix harness shell exit code was not retained in the
+  JSON/Markdown; the JSON/Markdown validation command `make evidence-test`
+  exits `0` and re-checks the gate block.
+- 原始输出摘要 (`bench/results/2026-12-22-zwy-unbuntu26.md`):
+  - `Overall: **FAIL** — per-cell throughput >= 0.97x, p50/p99 latency <= 1.05x of the better reference, RSS <= 1.05x of the better reference, geomean throughput >= 1.0x.`
+  - `Geomean throughput ratio: 1.0261; geomean p99 ratio: 0.8906.`
+  - `| dns | `{'lookups': 1000}` | fail | 0.0742x (libuv) | 17.3735x (asio) | 16.7198x (asio) |`
+  - `Overall: **NOT_MET** — Phase 1 parity gate did not pass; Phase 2 cannot be claimed. Measured throughput uplift geomean=+0.0261, p99 reduction geomean=+0.1094; unverified classes remain.`
+  - `Unverified workloads/classes:` — pipelined request/response, file
+    read/write, repeating timers 10k, TCP 4096 connections / 64 KiB payloads,
+    DNS warm-cache lookups.
+- 未验证（macOS/BSD 与 Windows 的性能矩阵未跑；矩阵仍缺 pipelined
+  request/response、文件 I/O、repeating timers、大 TCP cell、DNS warm-cache
+  与 quiet-host/隔离 CPU 多次中位数；Phase 2 +30-50% 结论为 NOT_MET，无
+  Phase 2 声明）.
 
 ## Capability matrix
 
-Status vocabulary: `passed`, `failed`, `unverified`. “passed” always has a raw
-artifact in this directory; “unverified” means no run exists in this evidence
-set (usually because the backend is not implemented yet).
+Status vocabulary: `本地实测` (local command + raw output above),
+`失败`, `未验证`. `本地实测` always names a command/artifact in this
+evidence set; `未验证` means no real platform/path run exists.
 
 | Capability | Linux epoll | Linux io_uring | macOS/BSD kqueue | Windows 10 IOCP |
 | --- | --- | --- | --- | --- |
-| Loop create/free/backend id, wakeup, stop | passed (interpreter + native) | unverified (no backend) | unverified (no backend) | passed (interpreter, VM) |
-| One-shot/repeating/cancelled timers, ordering, poll timeout | passed (interpreter + native) | unverified (no backend) | unverified (no backend) | passed (interpreter, VM) |
-| Op ids, completion queue, deadlines, cancel/reject rules | passed (interpreter + native) | unverified (no backend) | unverified (no backend) | passed (interpreter, VM) |
-| TCP loopback accept/connect/send/recv echo | passed (interpreter + native) | unverified (no backend) | unverified (no backend) | passed for overlapped `submit_*` subset (interpreter, VM) |
-| `anio.tcp` readiness API and `anio.op_tcp` helpers | passed (interpreter + native) | unverified (no backend) | unverified (no backend) | unverified (readiness API not mapped to IOCP) |
-| Connected UDP datagrams | passed (interpreter + native) | unverified (no backend) | unverified (no backend) | unverified (no overlapped UDP) |
-| Anonymous pipes | passed (interpreter + native) | unverified (no backend) | unverified (no backend) | unverified (no anio path exercised) |
-| DNS wire codec, cache, resolver config, async UDP query | passed (interpreter + native, mock server) | unverified (no backend) | unverified (no backend) | unverified (DNS transport depends on epoll readiness) |
-| Async file I/O | unverified (no async file module in this tree) | unverified (no backend) | unverified (no backend) | unverified (no overlapped file I/O) |
-| TLS transport hook | unverified (no implementation/evidence) | unverified (no backend) | unverified (no backend) | unverified (no implementation/evidence) |
-| Cross-backend behavior consistency probe | passed (epoll backend 1) | unverified (no backend) | unverified (no backend) | passed (IOCP backend 2) for the common 11 checks |
-| Native binary mode on the platform | passed (Linux native) | unverified (no backend) | unverified (no host) | unverified (no Windows native codegen) |
-| Sanitizer (ASan/UBSan/TSan) gate | unverified (not run here) | unverified | unverified | unverified |
-| libuv/Asio Phase 1 benchmark gate | failed on one TCP cell in both 2026-12-22 reruns; expanded matrix also fails DNS burst (2026-12-22); see below | unverified | unverified | unverified |
+| Loop create/free/backend id, wakeup, stop | 本地实测（interpreter + native） | 本地实测（`uring-test` interpreter + native, real kernel） | 未验证（无 kqueue backend/host） | 本地实测（旧 VM 归档，interpreter 重叠子集） |
+| One-shot/repeating/cancelled timers, ordering, poll timeout | 本地实测（interpreter + native） | 本地实测（`uring-test`/`uring-sqpoll-test`） | 未验证（无 kqueue backend/host） | 本地实测（旧 VM 归档，interpreter） |
+| Op ids, completion queue, deadlines, cancel/reject rules | 本地实测（interpreter + native） | 本地实测（`uring-test`/`uring-stress-test`） | 未验证（无 kqueue backend/host） | 本地实测（旧 VM 归档，interpreter） |
+| TCP loopback accept/connect/send/recv echo | 本地实测（interpreter + native） | 本地实测（`uring-test`/`uring-multishot-test`） | 未验证（无 kqueue backend/host） | 本地实测（旧 VM 归档，overlapped `submit_*` 子集） |
+| `anio.tcp` readiness API and `anio.op_tcp` helpers | 本地实测（interpreter + native） | 本地实测（`uring-test` + `net-advanced-test`） | 未验证（无 kqueue backend/host） | 未验证（readiness API 未映射到 IOCP） |
+| Connected UDP datagrams | 本地实测（interpreter + native） | 本地实测（`uring-test`/dual-backend smoke） | 未验证（无 kqueue backend/host） | 未验证（无 overlapped UDP） |
+| Anonymous pipes | 本地实测（interpreter + native） | 本地实测（`uring-test`/`uring-sqpoll-test`） | 未验证（无 kqueue backend/host） | 未验证（无 anio pipe path 实测） |
+| DNS wire codec, cache, resolver config, async UDP query | 本地实测（interpreter + native, mock server, backend 1） | 本地实测（interpreter + native, mock server, backend 3） | 未验证（无 kqueue backend/host） | 未验证（DNS transport 未在 IOCP 映射） |
+| Async file I/O | 本地实测（`file-test`, worker pool, interpreter + native + ASan + FIFO） | 未验证（本地 file smoke 仅默认 epoll worker 路径） | 未验证（无 kqueue backend/host） | 未验证（无 overlapped 文件 I/O） |
+| TLS transport hook | 本地实测（`tls-transport-test`, interpreter + native, loopback TLS） | 未验证（TLS transport 当前限 Linux epoll） | 未验证（无 kqueue backend/host） | 未验证（无 TLS transport IOCP path） |
+| POSIX signal wakeup / cross-thread post | 本地实测（`signal-wakeup-test` + `net-advanced-test`） | 本地实测（`signal-wakeup-test` io_uring parity + `net-advanced-test`） | 未验证（无 kqueue backend/host） | 未验证（POSIX signal self-pipe 不适用；IOCP 仅 ready-post） |
+| io_uring multishot / provided buffers / IO_LINK / CQE_SKIP_SUCCESS | 本地实测（`uring-link-test` + `uring-multishot-test` epoll/fallback 路径） | 本地实测（`uring-multishot-test`, `uring-link-test`） | 未验证（无 kqueue backend/host） | 未验证（无对应 IOCP path） |
+| io_uring SQPOLL / SINGLE_ISSUER / deferred taskrun / busy-poll | 本地实测（epoll fallback 一致性路径） | 本地实测（`uring-sqpoll-test`, `uring-busypoll-test`） | 未验证（无 kqueue backend/host） | 未验证（无对应 IOCP path） |
+| Cross-backend behavior consistency probe | 本地实测（epoll backend 1，interpreter + native） | 本地实测（io_uring backend 3，interpreter + native） | 未验证（无 kqueue backend/host） | 本地实测（旧 VM 归档，IOCP backend 2 的 common 11 checks） |
+| Native binary mode on the platform | 本地实测（Linux native） | 本地实测（Linux native） | 未验证（无 host） | 未验证（无 Windows native codegen） |
+| Sanitizer (ASan/UBSan/TSan) gate | 部分本地实测（link/busypoll/file/signal smoke 的 LSan/ASan preload）；TSan/UBSan 未验证 | 部分本地实测（上述 native ASan/LSan pass）；TSan/UBSan 未验证 | 未验证（无 host） | 未验证（无 Windows sanitizer run） |
+| libuv/Asio Phase 1 benchmark gate | 失败（2026-12-22 矩阵 Phase 1 gate FAIL：DNS burst cell 0.0742x；Phase 2 NOT_MET；见上） | 未验证（io_uring vs epoll harness 归档 gate FAIL，非 libuv/Asio 矩阵） | 未验证（无 host） | 未验证（无 Windows benchmark） |
 
 Backend-level summary:
 
 | Backend | Status | Why |
 | --- | --- | --- |
-| Linux epoll + eventfd | passed | `linux-epoll.log`: probe interpreter + native, all existing smoke targets, backend id 1. |
-| Linux io_uring | unverified | `src/anio.anl` has no io_uring backend and no io_uring selection/fallback path; AnLangCode low-level primitives exist but are unused by anio. No result is claimed. |
-| macOS/BSD kqueue | unverified | No kqueue backend or macOS/BSD host was available; no result is claimed. |
-| Windows 10 IOCP | passed for the implemented overlapped subset, interpreter only | `win10-iocp.log` + screenshot: backend id 2, timers/wake/op model/TCP overlapped echo/deadline/cancel, existing IOCP smoke. Native Windows codegen, UDP/file overlapped I/O and portable readiness are not implemented. |
+| Linux epoll + eventfd | 本地实测 | `linux-epoll.log`: baseline probe interpreter + native, backend id 1; refreshed slice smoke results above add DNS cache, signal, net-advanced, TLS, file, and epoll fallback paths. |
+| Linux io_uring | 本地实测 | `uring-test`, `uring-opt-test`, `uring-multishot-test`, `uring-link-test`, `uring-sqpoll-test`, `uring-busypoll-test` on real kernel in interpreter + native; older `linux-epoll.log` predates the backend and is historical. |
+| macOS/BSD kqueue | 未验证 | No kqueue backend or macOS/BSD host was available; no result is claimed. |
+| Windows 10 IOCP | 本地实测（仅 interpreter 重叠子集） | `win10-iocp.log` + screenshot: backend id 2, timers/wake/op model/TCP overlapped echo/deadline/cancel, existing IOCP smoke. Native Windows codegen, UDP/file overlapped I/O, TLS/DNS/signal paths and portable readiness are not verified. |
 
 ## Behavioral consistency (epoll vs IOCP)
 
@@ -189,17 +426,55 @@ The expanded matrix (`make bench-matrix-test`, `bench/run.sh --matrix --reps 5`)
 now measures 100k timer storm, 10k timer cancellation, TCP echo, UDP echo, 1k
 DNS burst and RSS per 1k timers/connections against libuv/Asio; its 2026-12-22
 result (`bench/results/2026-12-22-zwy-unbuntu26.json`) records Phase 1 gate
-FAIL on the 1k concurrent DNS burst (0.074x throughput, 65.1 MiB RSS); all
-timer/cancellation/TCP/UDP/RSS cells pass in that run, and Phase 2 is NOT_MET
-(+2.6% throughput uplift, +10.9% p99 reduction).
+FAIL on the 1k concurrent DNS burst (0.0742x throughput, 65.1 MiB RSS,
+16.72x p99); all timer/cancellation/TCP/UDP/RSS cells pass in that run, and
+Phase 2 is NOT_MET (+2.6% throughput uplift, +10.9% p99 reduction).
 Known benchmark gaps remain: repeating timers, pipelined request/response, file
 I/O, 4096-connection and 64 KiB payload cells, DNS warm-cache comparison, and a
 sanitizer gate are not implemented/run by the harness.
 
+The Linux io_uring vs epoll harness (`bench/run_uring.sh --full --reps 5`,
+archived at `bench/results/linux-2026-12-22-zwy-unbuntu26.json`) reports timer
+~1.02x and op ~1.03x throughput versus epoll but a FAIL on the TCP cells
+(0.73-0.80x throughput, p99 1.06-1.32x), geomean throughput 0.8476x; the Phase
+2 +30-50% target is not met. The multishot slice sample
+(`bench/results/linux-uring-multishot-2026-12-22-zwy-unbuntu26.json`) reports
+accept 2.168x and recv 14.677x throughput ratios (geomean 5.640x) on two
+workload classes only; full Phase 2 still requires three workloads and
+libuv/Asio comparison, so no full Phase 2 claim is made. The opt-in sample
+(`bench/results/linux-uring-opt-2026-12-22-zwy-unbuntu26.json`) reports
+lenient-gate PASS with no Phase 2 claim; a later local `uring-opt-test` run
+recorded parity gate values near 0.95x throughput / 1.06x p50 on the sampled
+op cell, so no Phase 2 claim is made there either.
+
+## Unverified checklist
+
+The following items are explicitly **未验证（unverified；unverified does not
+mean pass）** and must not be cited as local-measured:
+
+- 未验证（macOS/BSD kqueue 真实路径：无 kqueue backend、无 macOS/BSD host；
+  epoll/io_uring 的 DNS/TLS/file/signal/net-advanced/benchmark 结果不能外推
+  到 kqueue）.
+- 未验证（Windows IOCP 真实路径：新 slice 的 DNS cache、TLS transport、
+  多线程 worker/cross-thread cancel/stop、POSIX signal、io_uring 各选项均无
+  IOCP 实现/实测；Windows native codegen 未跑，只有旧 VM interpreter
+  overlapped 子集证据）.
+- 未验证（Linux 上 TLS transport 的 io_uring loop 路径、async file 的真实
+  io_uring 直接文件完成路径、以及缺少 multishot/PBUF_RING 的真实旧内核）.
+- 未验证（TSan/UBSan 全量门禁、Windows sanitizer、quiet-host/隔离 CPU
+  多次中位数 benchmark，以及矩阵中 pipelined request/response、file I/O、
+  repeating timers、4096-connection/64 KiB TCP、DNS warm-cache）.
+- 未验证（真实公网 DNS/证书链与第三方服务；DNS/TLS 本地证据只覆盖本机
+  mock resolver 与 loopback TLS server）.
+
 ## Known gaps
 
-- **io_uring**: no anio backend, no backend selection and no epoll→io_uring
-  fallback test. The capability is unverified; the roadmap item remains open.
+- **io_uring**: remaining gaps are real old-kernel multishot/PBUF_RING
+  fallback (only forced legacy/per-op fallback paths were run locally),
+  direct io_uring file-completion path, and parity of the newer slices on
+  restricted kernels. The base backend and all 2026-12-22 opt-in/multishot/
+  link/SQPOLL/busy-poll slices are locally measured on this host (outputs
+  above); no macOS/BSD/Windows io_uring claim exists.
 - **kqueue**: no backend and no macOS/BSD host, so every kqueue cell is
   unverified.
 - **Windows native codegen**: `anlangc build` on the VM is not ported; all
@@ -208,7 +483,8 @@ sanitizer gate are not implemented/run by the harness.
 - **IOCP coverage**: one in-flight submission per fd, copy-based send/recv,
   bounded 64 registration/pending slots, no overlapped file or UDP operations,
   no zero-copy caller-buffer ops, no per-request `CancelIoEx` target, and no
-  portable readiness wrapper for `anio.tcp`/`anio.op_tcp`.
+  portable readiness wrapper for `anio.tcp`/`anio.op_tcp`; the DNS/TLS/file/
+  signal/net-advanced slices have no IOCP path verified.
 - **Windows toolchain pairing**: newer AnLangCode stdlib syntax does not parse
   in the available Windows interpreter binary; the evidence pins
   `win-port`/`038ac3d` and records both hashes. A rebuilt Windows toolchain
@@ -216,38 +492,46 @@ sanitizer gate are not implemented/run by the harness.
 - **Benchmark host noise**: the host also runs the QEMU Windows VM and desktop
   load; p99 cells move between runs. Quiet-host/isolated-CPU runs and repeated
   medians are required before any Phase 1/2 conclusion.
-- **Sanitizers**: no ASan/UBSan/TSan job was run for this evidence set.
+- **Sanitizers**: no full ASan/UBSan/TSan job was run for this evidence set;
+  only the native smoke scripts' LSan/ASan preload passes are recorded.
 - **DNS/UDP/file/TLS on Windows**: not implemented/verified; see the matrix.
+- **Test timing sensitivity**: `dns-cache-test` (mock resolver timing) and
+  `tls-transport-test` (loopback backpressure partial-write counters) have
+  timing-sensitive assertions on this fast host; the exit-0 runs above are
+  recorded without weakening any test or changing engine behavior. Widening
+  the timing margins / making the peer deterministic is follow-up test work.
 
 ## Next tasks
 
-1. Implement a Linux io_uring backend in pure AnLang with explicit
-   epoll fallback, then run the same probe and the epoll-vs-io_uring parity
-   matrix; keep io_uring `unverified` until that log exists.
-2. Add a kqueue backend and run it on macOS/BSD CI or hardware; publish raw
-   logs before changing any kqueue cell from `unverified`.
+1. Add a kqueue backend and run the slice smoke tests on macOS/BSD CI or
+   hardware; publish raw logs before changing any kqueue cell from `未验证`.
+2. Run the refreshed slices on a restricted kernel/container (real SQPOLL
+   denial, old kernel without multishot/PBUF_RING) and record real fallback
+   outputs instead of relying only on diagnostic force switches.
 3. Rebuild the Windows AnLang toolchain from the current tree, verify
-   interpreter/native parity, and replace the pinned `win-port` stdlib
-   workaround with a same-commit toolchain.
-4. Extend IOCP parity: `ReadFile`/`WriteFile` overlapped file I/O,
-   `WSARecvFrom`/`WSASendTo`, zero-copy `recv_into`/`send_from`, per-request
-   cancel, pre-posted `AcceptEx`, and a portable completion wrapper for
-   `anio.tcp`/`anio.op_tcp`.
-5. Expand the benchmark harness to the missing workload classes and run it on
-   a quiet, CPU-isolated host with sanitizers green; only then evaluate Phase 1
-   and Phase 2 gates.
-6. Keep the VM agent loop alive for unattended runs, or standardize the
-   HMP/VNC fallback used here, so screenshots and raw guest output remain
-   reproducible.
+   interpreter/native parity, implement the missing IOCP paths for the new
+   slices (file/DNS/TLS/signal/workers) or explicitly keep them unverified.
+4. Expand the benchmark harness to the missing workload classes (repeating
+   timers, pipelined request/response, file I/O, larger TCP cells, DNS
+   warm-cache) and run it on a quiet, CPU-isolated host with sanitizers green;
+   only then evaluate Phase 1 and Phase 2 gates.
+5. Re-run the local IO/POSIX `--vm` evidence capture after replacing the pinned
+   `win-port` stdlib workaround, and keep the VM agent loop alive for
+   unattended runs.
+6. Harden the timing-sensitive DNS-cache/TLS-transport smoke assertions while
+   keeping their existing coverage and assertions intact.
 
 ## Reproduce the evidence checks
 
 ```sh
-cd /home/zwy/dev/anio-wt/anio-evidence
+cd /home/zwy/dev/anio-wt/anio-evidence-refresh
 ANLANG_ROOT=/home/zwy/AnLangCode make test
 ANLANG_ROOT=/home/zwy/AnLangCode make evidence-test
 ```
 
 `make evidence-test` fails if any referenced raw log, benchmark JSON/Markdown,
-screenshot or key marker is missing, or if a claimed `passed` artifact is not
-present. It also re-runs the local epoll probe in both AnLang modes.
+screenshot or key marker is missing, if a claimed `本地实测` artifact is not
+present, if a cited Makefile target is missing, if a cited commit SHA is not in
+`git log`, or if the unverified checklist is empty/ambiguous. It also re-runs
+the local epoll probe in both AnLang modes and prints
+`ANIO_EVIDENCE_REFRESH_OK` after the refreshed evidence checks pass.

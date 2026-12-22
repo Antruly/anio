@@ -47,15 +47,23 @@ benchmark reruns: [evidence/ANIO_EVIDENCE.md](evidence/ANIO_EVIDENCE.md).
 Linux epoll is verified in interpreter and native modes; Windows IOCP is
 verified in interpreter mode on the Windows 10 VM for the implemented
 overlapped subset; Linux io_uring is verified in interpreter and native modes;
-kqueue remains unverified (no backend in this tree). `make evidence-test` checks those artifacts. The benchmark acceptance
-matrix (`make bench-matrix-test`, see [BENCHMARKS.md](BENCHMARKS.md)) now covers
-100k-timer storm, 10k timer cancellation, TCP echo, UDP echo, 1k DNS burst and
-RSS per 1k timers/connections against libuv 1.51.0 and Asio 1.30.2 on the same
-machine; its 2026-12-22 result records **Phase 1 gate FAIL** (only the 1k
-concurrent DNS burst cell fails; all timer, cancellation, TCP, UDP and RSS
-cells pass in that run) and **Phase 2 NOT_MET**, with unimplemented workloads
-labeled unverified. No public API changed for this benchmark slice.
-kqueue remains unverified (no backend in this tree). `make evidence-test` checks those artifacts.
+kqueue remains unverified (no backend in this tree). The 2026-12-22 slice
+refresh adds local command/exit-code/raw-marker/commit-SHA evidence for
+io_uring multishot/provided buffers, `IO_LINK` + `CQE_SKIP_SUCCESS`,
+`SQPOLL`/`SINGLE_ISSUER`/deferred taskrun, busy-poll, DNS cache, signal
+wakeup, net-advanced, TLS transport, async file and the bench-matrix
+Phase 1 FAIL / Phase 2 NOT_MET conclusion, with explicit unverified items
+(macOS/BSD kqueue, Windows IOCP real paths for the new slices, Windows native
+codegen and the unrun benchmark/sanitizer paths). `make evidence-test` checks
+those artifacts (including `tests/anio_evidence_refresh_smoke.py`).
+The benchmark acceptance matrix (`make bench-matrix-test`, see
+[BENCHMARKS.md](BENCHMARKS.md)) now covers 100k-timer storm, 10k timer
+cancellation, TCP echo, UDP echo, 1k DNS burst and RSS per 1k
+timers/connections against libuv 1.51.0 and Asio 1.30.2 on the same machine;
+its 2026-12-22 result records **Phase 1 gate FAIL** (only the 1k concurrent
+DNS burst cell fails; all timer, cancellation, TCP, UDP and RSS cells pass in
+that run) and **Phase 2 NOT_MET**, with unimplemented workloads labeled
+unverified. No public API changed for this benchmark slice.
 The Linux io_uring vs epoll benchmark harness lives in `bench/run_uring.sh`
 (`bench/uring_runner.py`, pure-AnLang drivers under `bench/anl/`); it writes
 `bench/results/linux-<date>-<tag>.json` and `make uring-bench-test` checks its

@@ -81,6 +81,7 @@ iocp-vm-test:
 
 evidence-test:
 	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_evidence_smoke.py
+	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_evidence_refresh_smoke.py
 
 evidence-linux:
 	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_evidence_smoke.py --collect-linux

@@ -579,8 +579,16 @@ completion counts returning to zero.
 
 Cross-platform op-model evidence (Linux epoll interpreter+native and Windows
 10 IOCP interpreter on the VM, including op deadline/cancel checks) is recorded
-in [evidence/ANIO_EVIDENCE.md](evidence/ANIO_EVIDENCE.md); io_uring/kqueue op
-coverage is unverified because those backends do not exist yet.
+in [evidence/ANIO_EVIDENCE.md](evidence/ANIO_EVIDENCE.md). The 2026-12-22
+refresh additionally records local Linux io_uring op-model evidence in
+interpreter + native modes (`make uring-test`, `make uring-multishot-test`,
+`make uring-link-test`, `make uring-sqpoll-test`, `make uring-busypoll-test`,
+`make signal-wakeup-test`, `make net-advanced-test`, `make dns-cache-test`)
+with the bench-matrix Phase 1 FAIL / Phase 2 NOT_MET conclusion; kqueue op
+coverage remains unverified because that backend does not exist yet, and the
+new slices' Windows IOCP paths are unverified. `tests/anio_evidence_refresh_smoke.py`
+(wired into `make evidence-test`) validates the refreshed commands, cited
+Makefile targets, commit SHAs and explicit unverified checklist.
 
 Existing coverage remains:
 

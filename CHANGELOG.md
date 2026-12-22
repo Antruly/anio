@@ -24,6 +24,28 @@ Entries are generated from conventional commit subjects.
   `make uring-file-test` (`tests/anio_uring_file_smoke.py`, raw
   `URING_FILE_CAP`/`URING_FILE_PASS` markers, interpreter+native parity, fd
   leak checks).
+- Evidence refresh for the 2026-12-22 merged slices (docs/evidence and test
+  scripts only; no engine behavior or public API change):
+  `docs/evidence/ANIO_EVIDENCE.md` now records reproducible local commands,
+  exit codes, key raw marker lines, slice commit SHAs and date/snapshot hashes
+  for io_uring multishot/provided buffers, `IO_LINK` + `CQE_SKIP_SUCCESS`,
+  `SQPOLL`/`SINGLE_ISSUER`/deferred taskrun, adaptive busy-poll, DNS cache/
+  resolver fallback, POSIX signal wakeup, network-advanced workers/post/
+  shutdown, async TLS transport, async file worker pool and the bench-matrix
+  Phase 1 gate FAIL / Phase 2 NOT_MET conclusion. Every entry is labeled
+  `本地实测（命令 + 原始输出摘要）` or `未验证（...）` (macOS/BSD kqueue,
+  Windows IOCP real paths for the new slices, Windows native codegen, real
+  old-kernel fallback, TSan/UBSan and missing benchmark workloads are
+  unverified), with no scratch/temporary directory paths. Added
+  `tests/anio_evidence_refresh_smoke.py` and wired it into
+  `make evidence-test`: it asserts required evidence sections/markers, parses
+  the Makefile and verifies every cited target exists, verifies every cited
+  commit SHA is present in `git log`, requires a non-empty explicit
+  unverified checklist and prints `ANIO_EVIDENCE_REFRESH_OK` plus an evidence
+  summary line. Updated the `docs/STABLE_API.md` verification status,
+  `docs/API.md` and `docs/OP_MODEL.md` evidence notes. Existing assertions in
+  `tests/anio_evidence_smoke.py` are unchanged.
+
 - Pure-AnLang Linux io_uring loop-option slice (no C/C++ engine code, no new
   AnLangCode primitive): `loop_new_uring_opts(features, batch_size)` adds
   explicit opt-in bits `64` `SINGLE_ISSUER` and `128` deferred taskrun
