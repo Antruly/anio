@@ -400,15 +400,16 @@
 
   ; --- Timer store: tickless hierarchical timing wheel + id hash ------------
   ; A single growable bytes buffer (state field 16 / abs offset 48) holds:
-  ;   header [0..3200):
+  ;   header [0..3208):
   ;     0 capacity(slots)  8 used(slots)    16 free_head(slot+1)
   ;     24 live_count      32 due_head      40 due_tail
   ;     48 hash_handle     56 hash_cap      64 hash_shift
   ;     72 hash_used       80 horizon_tick  88 horizon_off
   ;     96 horizon_dirty   104 last_tick    112 tick_init
-  ;     120 wheel_count    124 meta_dirty
+  ;     120 wheel_count    124 reserved
   ;     128..3200 wheel bucket heads: 6 levels x 64 buckets (slot+1, 0 empty)
-  ;   records start at 3200, 32 bytes each (slot 0-based):
+  ;     3200 meta_dirty
+  ;   records start at 3208, 32 bytes each (slot 0-based):
   ;     0 id  8 deadline_ns  16 repeat_ns
   ;     24 links: bits 0..19 next(slot+1), bits 20..39 prev(slot+1),
   ;        bits 40..55 head_off (offset of the list head word in this buffer)
@@ -467,7 +468,7 @@
     (let mask (sub newcap (const u64 1)))
     (let i (const u64 0))
     (while (lt i used) (do
-      (let base (add (const u64 3200) (shl i (const u64 5))))
+      (let base (add (const u64 3208) (shl i (const u64 5))))
       (let id (bytes.load_u64_le_unchecked table base))
       (if (gt id (const u64 0))
         (do
@@ -574,7 +575,7 @@
           (if (ne v (const u64 18446744073709551615))
             (do
               (let s (sub v (const u64 1)))
-              (let base (add (const u64 3200) (shl s (const u64 5))))
+              (let base (add (const u64 3208) (shl s (const u64 5))))
               (if (eq (bytes.load_u64_le_unchecked table base) id)
                 (do
                   (let w (bytes.store_u64_le_unchecked h off
@@ -595,7 +596,7 @@
     (if (ne free (const u64 0))
       (do
         (let slot (sub free (const u64 1)))
-        (let base (add (const u64 3200) (shl slot (const u64 5))))
+        (let base (add (const u64 3208) (shl slot (const u64 5))))
         (let links (bytes.load_u64_le_unchecked table (add base (const u64 24))))
         (let nxt (band links (const u64 1048575)))
         (let w (bytes.store_u64_le_unchecked table (const u64 16) nxt))
@@ -614,7 +615,7 @@
         (if (gt newcap (const u64 524288))
           (do (return (const u64 18446744073709551615)))
           (do))
-        (let total (add (const u64 3200) (shl newcap (const u64 5))))
+        (let total (add (const u64 3208) (shl newcap (const u64 5))))
         (if (not (bytes.reserve table total))
           (do (return (const u64 18446744073709551615)))
           (do))
@@ -631,7 +632,7 @@
   (fn timer_slot_free
     (private)
     (params (table i64) (slot u64)) (ret unit) (effects io alloc)
-    (let base (add (const u64 3200) (shl slot (const u64 5))))
+    (let base (add (const u64 3208) (shl slot (const u64 5))))
     (let free (bytes.load_u64_le_unchecked table (const u64 16)))
     (let w0 (bytes.store_u64_le_unchecked table base (const u64 0)))
     (let w1 (bytes.store_u64_le_unchecked table (add base (const u64 24)) free))
@@ -642,13 +643,13 @@
     (private)
     (params (table i64) (slot u64) (head_off u64)) (ret unit) (effects io alloc)
     (let slotp (add slot (const u64 1)))
-    (let base (add (const u64 3200) (shl slot (const u64 5))))
+    (let base (add (const u64 3208) (shl slot (const u64 5))))
     (let head (bytes.load_u64_le_unchecked table head_off))
     (let links (bor head (shl head_off (const u64 40))))
     (let w0 (bytes.store_u64_le_unchecked table (add base (const u64 24)) links))
     (if (ne head (const u64 0))
       (do
-        (let hb (add (const u64 3200) (shl (sub head (const u64 1)) (const u64 5))))
+        (let hb (add (const u64 3208) (shl (sub head (const u64 1)) (const u64 5))))
         (let hl (bytes.load_u64_le_unchecked table (add hb (const u64 24))))
         (let hl2 (bor (band hl (const u64 18446742974198972415))
                       (shl slotp (const u64 20))))
@@ -661,14 +662,14 @@
     (private)
     (params (table i64) (slot u64)) (ret unit) (effects io alloc)
     (let slotp (add slot (const u64 1)))
-    (let base (add (const u64 3200) (shl slot (const u64 5))))
+    (let base (add (const u64 3208) (shl slot (const u64 5))))
     (let tail (bytes.load_u64_le_unchecked table (const u64 40)))
     (let links (bor (shl tail (const u64 20))
                     (shl (const u64 32) (const u64 40))))
     (let w0 (bytes.store_u64_le_unchecked table (add base (const u64 24)) links))
     (if (ne tail (const u64 0))
       (do
-        (let tb (add (const u64 3200) (shl (sub tail (const u64 1)) (const u64 5))))
+        (let tb (add (const u64 3208) (shl (sub tail (const u64 1)) (const u64 5))))
         (let tl (bytes.load_u64_le_unchecked table (add tb (const u64 24))))
         (let tl2 (bor (band tl (const u64 18446744073708503040)) slotp))
         (let w1 (bytes.store_u64_le_unchecked table (add tb (const u64 24)) tl2)))
@@ -680,14 +681,14 @@
   (fn timer_list_unlink
     (private)
     (params (table i64) (slot u64)) (ret u64) (effects io alloc)
-    (let base (add (const u64 3200) (shl slot (const u64 5))))
+    (let base (add (const u64 3208) (shl slot (const u64 5))))
     (let links (bytes.load_u64_le_unchecked table (add base (const u64 24))))
     (let nxt (band links (const u64 1048575)))
     (let prev (band (shr links (const u64 20)) (const u64 1048575)))
     (let hoff (shr links (const u64 40)))
     (if (ne prev (const u64 0))
       (do
-        (let pb (add (const u64 3200) (shl (sub prev (const u64 1)) (const u64 5))))
+        (let pb (add (const u64 3208) (shl (sub prev (const u64 1)) (const u64 5))))
         (let pl (bytes.load_u64_le_unchecked table (add pb (const u64 24))))
         (let pl2 (bor (band pl (const u64 18446744073708503040)) nxt))
         (let w0 (bytes.store_u64_le_unchecked table (add pb (const u64 24)) pl2)))
@@ -695,7 +696,7 @@
         (let w1 (bytes.store_u64_le_unchecked table hoff nxt))))
     (if (ne nxt (const u64 0))
       (do
-        (let nb (add (const u64 3200) (shl (sub nxt (const u64 1)) (const u64 5))))
+        (let nb (add (const u64 3208) (shl (sub nxt (const u64 1)) (const u64 5))))
         (let nl (bytes.load_u64_le_unchecked table (add nb (const u64 24))))
         (let nl2 (bor (band nl (const u64 18446742974198972415))
                       (shl prev (const u64 20))))
@@ -714,7 +715,7 @@
     (let minv (const u64 0))
     (let i (const u64 0))
     (while (lt i used) (do
-      (let base (add (const u64 3200) (shl i (const u64 5))))
+      (let base (add (const u64 3208) (shl i (const u64 5))))
       (if (ne (bytes.load_u64_le_unchecked table base) (const u64 0))
         (do
           (let links (bytes.load_u64_le_unchecked table (add base (const u64 24))))
@@ -749,7 +750,7 @@
     (let cur head)
     (while (ne cur (const u64 0)) (do
       (let slot (sub cur (const u64 1)))
-      (let base (add (const u64 3200) (shl slot (const u64 5))))
+      (let base (add (const u64 3208) (shl slot (const u64 5))))
       (let links (bytes.load_u64_le_unchecked table (add base (const u64 24))))
       (let nxt (band links (const u64 1048575)))
       (let dl (bytes.load_u64_le_unchecked table (add base (const u64 8))))
@@ -787,7 +788,7 @@
     (let cur head)
     (while (ne cur (const u64 0)) (do
       (let slot (sub cur (const u64 1)))
-      (let base (add (const u64 3200) (shl slot (const u64 5))))
+      (let base (add (const u64 3208) (shl slot (const u64 5))))
       (let links (bytes.load_u64_le_unchecked table (add base (const u64 24))))
       (let nxt (band links (const u64 1048575)))
       (let dl (bytes.load_u64_le_unchecked table (add base (const u64 8))))
@@ -814,7 +815,7 @@
     (let i (const u64 0))
     (while (lt i used)
       (do
-        (let base (add (const u64 3200) (shl i (const u64 5))))
+        (let base (add (const u64 3208) (shl i (const u64 5))))
         (if (ne (bytes.load_u64_le_unchecked table base) (const u64 0))
           (do
             (let links (bytes.load_u64_le_unchecked table (add base (const u64 24))))
@@ -949,7 +950,7 @@
       (let w (bytes.store_u64_le_unchecked table off (const u64 0)))
       (set off (add off (const u64 8)))))
     (let off2 (const u64 128))
-    (while (lt off2 (const u64 3200)) (do
+    (while (lt off2 (const u64 3208)) (do
       (let w2 (bytes.store_u64_le_unchecked table off2 (const u64 0)))
       (set off2 (add off2 (const u64 8)))))
     (return (const unit)))
@@ -1020,7 +1021,7 @@
     (let ok6 (bytes.store_u64_le_unchecked a (add mb (const u64 24)) data_off))
     (let ok7 (bytes.store_u64_le_unchecked a (add mb (const u64 32)) data_len))
     (let tdirt (cast wrap i64 (call load_field loop (const u64 48))))
-    (let ok8 (bytes.store_u64_le_unchecked tdirt (const u64 124) (const u64 1)))
+    (let ok8 (bytes.store_u64_le_unchecked tdirt (const u64 3200) (const u64 1)))
     (return (const unit)))
 
   (fn ceil_ms
@@ -1093,7 +1094,7 @@
         (call close_pair epfd wake)
         (return (const i64 0)))
       (do))
-    (let heap (call alloc_zeroed (const u64 5248)))
+    (let heap (call alloc_zeroed (const u64 5256)))
     (if (le heap (const i64 0))
       (do
         (call close_pair epfd wake)
@@ -1220,7 +1221,7 @@
     (if (lt iocp (const i64 0))
       (do (return (const i64 0)))
       (do))
-    (let heap (call alloc_zeroed (const u64 5248)))
+    (let heap (call alloc_zeroed (const u64 5256)))
     (if (le heap (const i64 0))
       (do
         (let c0 (call iocp_close iocp))
@@ -1760,7 +1761,7 @@
         (let s2 (call os_set_errno (select (gt e2 (const i64 0)) e2 (call einval))))
         (return (const i64 0)))
       (do (const unit)))
-    (let heap (call alloc_zeroed (const u64 5248)))
+    (let heap (call alloc_zeroed (const u64 5256)))
     (if (le heap (const i64 0))
       (do
         (let s3 (call os_set_errno (call enomem)))
@@ -2680,7 +2681,7 @@
     (if (eq slot (const u64 18446744073709551615))
       (do (return (const i64 0)))
       (do))
-    (let base (add (const u64 3200) (shl slot (const u64 5))))
+    (let base (add (const u64 3208) (shl slot (const u64 5))))
     (let w0 (bytes.store_u64_le_unchecked table base tid))
     (let w1 (bytes.store_u64_le_unchecked table (add base (const u64 8)) deadline))
     (let w2 (bytes.store_u64_le_unchecked table (add base (const u64 16)) repeat_ns))
@@ -2739,7 +2740,7 @@
     (if (eq slot (const u64 18446744073709551615))
       (do (return (const bool false)))
       (do))
-    (let rbase (add (const u64 3200) (shl slot (const u64 5))))
+    (let rbase (add (const u64 3208) (shl slot (const u64 5))))
     (let rdl (bytes.load_u64_le_unchecked table (add rbase (const u64 8))))
     (let hoff (call timer_list_unlink table slot))
     (if (ge hoff (const u64 128))
@@ -4078,7 +4079,7 @@
     (let ready (call load_field loop (const u64 96)))
     (let rmeta (call load_field loop (const u64 224)))
     (if (and (ne rmeta (const u64 0))
-             (ne (bytes.load_u64_le_unchecked table (const u64 124)) (const u64 0)))
+             (ne (bytes.load_u64_le_unchecked table (const u64 3200)) (const u64 0)))
       (do
         (let mi (const u64 0))
         (while (lt mi (const u64 128)) (do
@@ -4089,7 +4090,7 @@
           (let m4 (bytes.store_u64_le_unchecked a (add mb (const u64 24)) (const u64 0)))
           (let m5 (bytes.store_u64_le_unchecked a (add mb (const u64 32)) (const u64 0)))
           (set mi (add mi (const u64 1)))))
-        (let wm (bytes.store_u64_le_unchecked table (const u64 124) (const u64 0))))
+        (let wm (bytes.store_u64_le_unchecked table (const u64 3200) (const u64 0))))
       (do))
     (let due_head (bytes.load_u64_le_unchecked table (const u64 32)))
     (if (eq due_head (const u64 0))
@@ -4110,7 +4111,7 @@
         (do (set firing (const bool false)))
         (do
           (let slot (sub due_head (const u64 1)))
-          (let base (add (const u64 3200) (shl slot (const u64 5))))
+          (let base (add (const u64 3208) (shl slot (const u64 5))))
           (let tid (bytes.load_u64_le_unchecked table base))
           (let old_dl (bytes.load_u64_le_unchecked table (add base (const u64 8))))
           (let trep (bytes.load_u64_le_unchecked table (add base (const u64 16))))
@@ -4120,7 +4121,7 @@
           (let w0 (bytes.store_u64_le_unchecked table (const u64 32) nextp))
           (if (ne nextp (const u64 0))
             (do
-              (let nbase (add (const u64 3200)
+              (let nbase (add (const u64 3208)
                               (shl (sub nextp (const u64 1)) (const u64 5))))
               (let nl (bytes.load_u64_le_unchecked table (add nbase (const u64 24))))
               (let w1 (bytes.store_u64_le_unchecked table (add nbase (const u64 24))

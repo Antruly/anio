@@ -185,6 +185,38 @@ def make_source():
     (call loop_free (const i64 0))
     (return (const unit)))
 
+  (fn case_header_layout (params) (ret unit) (effects io alloc abort)
+    (let loop (call loop_new))
+    (assert_true (gt loop (const i64 0)))
+    (let id (call timer_start loop (const u64 20) (const u64 0)))
+    (assert_true (gt id (const i64 0)))
+    (let arena (band loop (const i64 281474976710640)))
+    (let table (cast wrap i64 (bytes.load_u64_le_unchecked arena (const u64 48))))
+    (assert_true (gt table (const i64 0)))
+    ; wheel_count@120, bucket0 head@128, meta_dirty@3200 and record0@3208
+    ; are separate 8-byte words; a store to one must not clobber the others.
+    (let wc0 (bytes.load_u64_le_unchecked table (const u64 120)))
+    (assert_eq_u64 wc0 (const u64 1))
+    (let b0 (bytes.load_u64_le_unchecked table (const u64 128)))
+    (let meta0 (bytes.load_u64_le_unchecked table (const u64 3200)))
+    (assert_eq_u64 meta0 (const u64 0))
+    (assert_eq_u64 (bytes.load_u64_le_unchecked table (const u64 3208))
+                   (cast wrap u64 id))
+    (let sentinel (const u64 4242424242424242424))
+    (let wm (bytes.store_u64_le_unchecked table (const u64 3200) sentinel))
+    (assert_eq_u64 (bytes.load_u64_le_unchecked table (const u64 120)) wc0)
+    (assert_eq_u64 (bytes.load_u64_le_unchecked table (const u64 128)) b0)
+    (let ww (bytes.store_u64_le_unchecked table (const u64 120) wc0))
+    (assert_eq_u64 (bytes.load_u64_le_unchecked table (const u64 3200)) sentinel)
+    (assert_eq_u64 (bytes.load_u64_le_unchecked table (const u64 128)) b0)
+    (let wm0 (bytes.store_u64_le_unchecked table (const u64 3200) meta0))
+    (let p (call poll loop (const i64 1000)))
+    (assert_eq_i64 p (const i64 1))
+    (assert_eq_u64 (call ready_token loop (const u64 0)) (cast wrap u64 id))
+    (assert_eq_i64 (call timer_count loop) (const i64 0))
+    (call loop_free loop)
+    (return (const unit)))
+
   (fn main (params) (ret u32) (effects io alloc abort)
     (call case_one_shot)
     (call case_repeat)
@@ -192,10 +224,33 @@ def make_source():
     (call case_timeout)
     (call case_order)
     (call case_stop)
+    (call case_header_layout)
     (call println_string "anio timer smoke ok")
     (return (const u32 0))))
 '''
     return source.replace('(assert_', '(call assert_')
+
+
+def check_timer_header_layout():
+    src = ANIO.read_text(encoding="utf-8")
+    # Regression guard for the timer table header: meta_dirty used to share
+    # offset 124 with wheel_count/bucket0 and record slots started at 3200.
+    for stale in ("(const u64 124)", "(const u64 5248)",
+                  "(add (const u64 3200) (shl"):
+        if stale in src:
+            fail(f"anio.anl still contains stale timer layout offset: {stale}")
+    expected = (
+        ("header [0..3208):", "timer header size 3208"),
+        ("3200 meta_dirty", "meta_dirty at 3200"),
+        ("records start at 3208", "records start at 3208"),
+    )
+    for needle, label in expected:
+        if needle not in src:
+            fail(f"anio.anl timer layout missing {label}")
+    if src.count("(const u64 5256)") != 3:
+        fail("anio.anl timer table initial size must be 5256 in all backends")
+    if src.count("(const u64 3208)") < 15:
+        fail("anio.anl timer record base must use 3208")
 
 
 def main():
@@ -205,6 +260,7 @@ def main():
         fail(f"AnLang stdlib missing at {STDLIB}")
     if not ANIO.exists():
         fail(f"anio module missing at {ANIO}")
+    check_timer_header_layout()
 
     env = os.environ.copy()
     old_inc = env.get("ANLANG_INCLUDE_PATH", "")
