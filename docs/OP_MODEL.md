@@ -12,9 +12,13 @@ stable operation ids, per-operation states, deterministic cancellation,
 per-operation deadlines, a bounded completion queue and event-driven fd
 actions. TCP stream helpers built on this model are specified in
 [OP_TCP.md](OP_TCP.md); DNS wire/async query helpers live in `anio.dns`
-(`src/anio_dns.anl`, kind `4101`, action `aux3 = 5`; multi-nameserver
-fallback/retry, CNAME following and cache integration issue repeated
-kind-4101 ops without adding action codes), and asynchronous TLS
+(`src/anio_dns.anl`, kind `4101`, action `aux3 = 5`; EDNS(0) OPT requests and
+response OPT/extended-rcode parsing, multi-nameserver fallback/retry, CNAME
+following and cache integration issue repeated kind-4101 ops without adding
+action codes; truncated (TC=1) UDP replies are retried with DNS-over-TCP via
+`anio.dns_tcp` (`src/anio_dns_tcp.anl`) using `anio.op_tcp`
+connect/send/recv action ops, so no new kind or action code is added), and
+asynchronous TLS
 transport over AnLangCode `std.tls` stepwise handles lives in `anio.tls`
 (`src/anio_tls.anl`, kinds `4110..4112`, action `aux3 = 6`), documented in
 [API.md](API.md) and [STABLE_API.md](STABLE_API.md). POSIX signal-to-loop
@@ -129,7 +133,9 @@ Tokens may be any `u64` at the op layer, including `0`; only `add_fd` reserves
 token `0` for the loop's wakeup eventfd (and epoll post-queue pipe). Kinds
 may be any `u32`; `anio.op_tcp` reserves kinds `4097..4100` for
 connect/accept/recv/send, `anio.dns` reserves kind `4101` for async query
-(`anio.dns.submit_query`), and `anio.tls` reserves kinds `4110..4112` for TLS
+(`anio.dns.submit_query`/`submit_query_edns`) and `anio.dns_tcp.query_tcp`
+reuses `anio.op_tcp` kinds `4097..4100` for its connect/send/recv TCP
+retry, and `anio.tls` reserves kinds `4110..4112` for TLS
 handshake/read/write (`src/anio_tls.anl`), and `anio.signal` reserves kind
 `4120` for one-shot POSIX signal watches (`aux0 = sig`, `aux1 = user ctx`,
 `aux2 = aux3 = 0`). `aux3` values `1..4` are
@@ -565,7 +571,11 @@ a job finishes.
   connected-UDP receive action (`aux3 = 5`, kind `4101`) for async DNS query
   replies, including loop-owned fd close on completion/expiry/cancel;
   multi-nameserver fallback/retry and cache helpers compose that same action
-  over separate sequential ops. `anio.udp` now also exposes raw unconnected
+  over separate sequential ops; on a TC=1 reply (or the explicit
+  `anio.dns.query_tcp` helper) `anio.dns_tcp` runs one connect/send/recv
+  exchange over `anio.op_tcp` action ops with per-op deadlines, 2-byte length
+  prefix framing, 65535 response cap and connection close, mapping failures
+  through `last_errno()` without extending the kind/action tables. `anio.udp` now also exposes raw unconnected
   `sendto`/`recvfrom` (with `recvfrom_peer_ip`/`recvfrom_peer_port` source
   reporting) driven by `add_fd`/`poll` readiness, not by op action ids;
   IPv4 multicast membership/TTL/loopback helpers validate arguments and bound
@@ -670,6 +680,7 @@ ANLANG_ROOT=/home/zwy/AnLangCode make test        # timer smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make tcp-test    # TCP smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make op-tcp-test # TCP op integration smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make dns-test    # DNS wire/cache/async UDP smoke
+ANLANG_ROOT=/home/zwy/AnLangCode make dns-tcp-test # DNS TC=1 TCP fallback + EDNS(0) smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make dns-cache-test # DNS cache/resolv.conf/fallback smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make udp-test    # connected UDP smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make udp-unconnected-test # unconnected UDP sendto/recvfrom + multicast smoke
@@ -714,7 +725,14 @@ interpreter/native line-by-line parity and ASan/LSan, with raw
 `tests/anio_dns_smoke.py` covers `anio.dns` wire vectors/bad packets,
 resolver config, cache TTL/LRU and async connected-UDP queries against a local
 mock with deadline timeout, cancellation and owned-fd cleanup in interpreter
-and native modes. `tests/anio_dns_cache_smoke.py` (`make dns-cache-test`)
+and native modes. `tests/anio_dns_tcp_smoke.py` (`make dns-tcp-test`) covers
+EDNS(0) OPT requests/responses and extended rcodes, TC=1 DNS-over-TCP retry
+with a 2-byte length prefix, full-answer parsing, TCP timeout/connect-failure/
+malformed-prefix/truncated-body/peer-close mapping through `last_errno()`,
+local size/port rejects and epoll/io_uring/`ANIO_IO_URING_DISABLE=1` fallback
+in interpreter and native modes with `DNS_TCP_PASS case=...` markers and the
+`DNS_TCP_OK` summary.
+`tests/anio_dns_cache_smoke.py` (`make dns-cache-test`)
 covers AAAA/CNAME wire and query paths, malformed packet bounds, multi-
 nameserver resolv.conf parsing (`attempts`/`timeout`/`rotate`),
 multi-nameserver timeout fallback/retry, CNAME chain following with loop

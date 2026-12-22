@@ -152,10 +152,17 @@ has no signal self-pipe. See [API.md](API.md).
 
 Module `anio.dns` (source `src/anio_dns.anl`): DNS wire query building and
 response parsing (A/AAAA/CNAME, compressed names, TTL, truncation and error
-rcodes, malformed packets rejected), resolver config (explicit address or
-optional resolv.conf text/file loading), a bounded TTL cache and async queries
-over a loop-owned connected UDP socket using op kind `4101`, action `aux3 = 5`,
-per-op deadlines and deterministic cancellation. See [API.md](API.md) and
+rcodes, EDNS(0) OPT request records with default UDP payload 1232 and
+configurable payload, response OPT/extended-rcode/DO parsing, malformed packets
+rejected), resolver config (explicit address or optional resolv.conf
+text/file loading plus EDNS payload/TCP-fallback toggles), a bounded TTL cache
+and async queries over a loop-owned connected UDP socket using op kind `4101`,
+action `aux3 = 5`, per-op deadlines and deterministic cancellation. Truncated
+(TC=1) replies are retried to the same IPv4 nameserver over DNS-over-TCP via
+module `anio.dns_tcp` (source `src/anio_dns_tcp.anl`: 2-byte length prefix,
+`anio.op_tcp` connect/send/recv actions with deadlines, 65535 response cap,
+connection close and mapped `last_errno()` codes) on epoll, io_uring and
+`ANIO_IO_URING_DISABLE=1` fallback. See [API.md](API.md) and
 [STABLE_API.md](STABLE_API.md).
 
 Module `anio.tls` (source `src/anio_tls.anl`): asynchronous TLS transport over
@@ -214,10 +221,11 @@ computation and op deadline/readiness scans.
    the TCP loopback path through `add_fd`/`remove_fd`, connect/accept, and
    send/recv on raw `anio.tcp` fds, the non-blocking pipe loopback path on
    `anio.pipe` handles, the operation-submitting TCP path in `anio.op_tcp`,
-   DNS wire/cache/resolver plus async UDP query paths in `anio.dns`, and the
+   DNS wire/cache/resolver plus async UDP/TCP query paths in `anio.dns`/
+   `anio.dns_tcp`, and the
    async file path in `anio.file`
    (`make test`, `make tcp-test`, `make op-test`, `make op-tcp-test`,
-   `make pipe-test`, `make dns-test`, `make mem-test`,
+   `make pipe-test`, `make dns-test`, `make dns-tcp-test`, `make mem-test`,
    `make net-advanced-test`, `make loop-hooks-test`, `make tls-transport-test`, `make uring-test`,
    `make uring-opt-test`, `make uring-multishot-test`,
    `make uring-sqpoll-test`, `make uring-stress-test`, `make simd-scan-test`,

@@ -59,6 +59,35 @@ Entries are generated from conventional commit subjects.
   (`failed_slices=0`) without deleting existing assertions. Updated
   `docs/ROADMAP.md`, `docs/API.md`, `docs/STABLE_API.md`, `docs/OP_MODEL.md`
   and `CHANGELOG.md`.
+- Pure-AnLang DNS transport gap slice (no C/C++ engine code, no new AnLangCode
+  primitive): new module `anio.dns_tcp` (`src/anio_dns_tcp.anl`) implements
+  one-query DNS-over-TCP exchange on the caller's anio loop with `anio.op_tcp`
+  connect/send/recv action ops, 2-byte big-endian length prefix, connect/write/
+  read deadlines, 65535 response cap, connection close and mapped
+  `last_errno()` codes (`110` timeout, positive OS errno, `100101` malformed/
+  truncated/zero length framing, `100102` peer closed before response,
+  `100103` oversized query); exports `max_response`, `err_timeout`,
+  `err_protocol`, `err_closed`, `err_too_large`, `map_error`, `error_name` and
+  `query_tcp`. `anio.dns` adds EDNS(0) OPT request building
+  (`edns_default_payload()=1232`/`edns_min_payload()`/`edns_max_payload()`,
+  `build_query_edns`, `submit_query_edns`), response OPT/extended-rcode/DO
+  parsing (`result_rcode` combined 12-bit, `result_extended_rcode`,
+  `result_edns_present`/`payload`/`version`/`ext_rcode`/`flags`/`do`),
+  resolver EDNS/TCP-fallback configuration (`resolver_edns_enabled`/
+  `set_edns`/`edns_payload`/`set_edns_payload`/`tcp_fallback`/
+  `set_tcp_fallback`), and forwards `query_tcp`/`tcp_error_name`/
+  `tcp_err_*`/`tcp_max_response`. Truncated (TC=1) UDP replies from
+  `resolve`/`resolve_with` retry over DNS-over-TCP to the same IPv4
+  nameserver with the configured EDNS setting and map failures to
+  `last_errno()`. Works identically on epoll, io_uring and
+  `ANIO_IO_URING_DISABLE=1` epoll fallback. Added
+  `tests/anio_dns_tcp_smoke.py` and `make dns-tcp-test` (local Python UDP+TCP
+  fake nameserver covering TC=1 retry/full answer, EDNS(0) OPT request and
+  extended rcode/DO, TCP timeout/connect failure/peer close/malformed or zero
+  length prefix/truncated body/oversize local rejects, epoll/io_uring/fallback
+  and interpreter/native line-by-line parity with `DNS_TCP_PASS case=...`
+  markers and the final `DNS_TCP_OK` summary); updated `docs/API.md`, `docs/STABLE_API.md`, `docs/OP_MODEL.md`,
+  `docs/ROADMAP.md` and `docs/ANLANG.md`.
 
 - Evidence refresh attempt 2 for the 2026-12-22 main baseline
   (`063d9926a3b059d27d2f8afb808386a019bdb6fc`, docs/evidence and test scripts

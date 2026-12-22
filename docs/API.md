@@ -8,7 +8,9 @@ Operation-model design (states, ids, deadlines, completions, bounds):
 its file-operation section and implemented in `src/anio_file.anl`
 (module `anio.file`, see the section below). TCP operation helpers on the op
 model: [OP_TCP.md](OP_TCP.md). Async DNS wire/query helpers live in module
-`anio.dns` (`src/anio_dns.anl`, see the section below). The asynchronous TLS
+`anio.dns` (`src/anio_dns.anl`, see the section below); DNS-over-TCP framing
+for truncated UDP fallback lives in module `anio.dns_tcp`
+(`src/anio_dns_tcp.anl`, see the section below). The asynchronous TLS
 transport over `std.tls` stepwise handles lives in module `anio.tls`
 (`src/anio_tls.anl`, see the section below). The Linux io_uring provider facade
 lives in module `anio.uring` (`src/anio_uring.anl`, see the section below); the
@@ -752,13 +754,16 @@ interpreter/native parity and ASan/LSan with raw markers
 
 ## Module `anio.dns` (source `src/anio_dns.anl`)
 
-DNS wire codec, resolver configuration (explicit IPv4 nameserver or
-resolv.conf text/file with multiple nameservers and retry/rotation options),
-bounded TTL/LRU cache with optional negative caching, and connected-UDP async
-queries driven by the anio op model. Wire/cache/resolver/result functions have
-effects `io alloc` or `alloc` (constants are pure); socket and loop functions
-declare `io alloc`. Malformed or oversized packets parse to `0`; result
-handles are opaque `i64` `bytes` handles freed with `result_free`.
+DNS wire codec with EDNS(0) OPT requests and response OPT/extended-rcode
+parsing, resolver configuration (explicit IPv4 nameserver or resolv.conf
+text/file with multiple nameservers, retry/rotation options, EDNS payload and
+TCP-fallback toggles), bounded TTL/LRU cache with optional negative caching,
+connected-UDP async queries driven by the anio op model, and DNS-over-TCP
+retry for truncated (TC=1) responses via `anio.dns_tcp`. Wire/cache/resolver/
+result functions have effects `io alloc` or `alloc` (constants are pure);
+socket and loop functions declare `io alloc`. Malformed or oversized packets
+parse to `0`; result handles are opaque `i64` `bytes` handles freed with
+`result_free`.
 
 Wire constants (pure `(effects)`): `qtype_a() = 1`, `qtype_aaaa() = 28`,
 `qtype_cname() = 5`, `qclass_in() = 1`; `rcode_noerror/formerr/servfail/
@@ -766,14 +771,24 @@ nxdomain/notimp/refused() = 0..5`; `kind_query() = 4101`;
 `max_udp_packet() = 65535`; `resolver_max_nameservers() = 8`,
 `resolver_default_attempts() = 2`, `resolver_max_attempts() = 8`,
 `resolver_max_timeout_ms() = 600000`; `cache_max_negative_ttl() = 86400`,
-`cache_entry_positive() = 1`, `cache_entry_negative() = 2`.
+`cache_entry_positive() = 1`, `cache_entry_negative() = 2`;
+`edns_default_payload() = 1232`, `edns_min_payload() = 512`,
+`edns_max_payload() = 65535`; `tcp_max_response() = 65535`;
+`tcp_err_timeout() = 110`, `tcp_err_protocol() = 100101`,
+`tcp_err_closed() = 100102`, `tcp_err_too_large() = 100103`.
 
 | Function | Description |
 | --- | --- |
-| `build_query(id u16, host string, qtype u16) -> string` | Build a recursive DNS query (header RD=1, encoded name, qtype, IN class). Returns `""` for invalid host/label (>63, empty label, over-length) or unsupported qtype (only A/AAAA/CNAME). |
-| `parse_response(packet string) -> i64` | Parse a response into a result handle, or `0` on malformed input. Rejects packets larger than 65535 bytes, short headers, QR=0, question count >16, answer/authority/additional counts >512, truncated or out-of-bounds sections, invalid labels, compression pointers below offset 12 or pointing at themselves/loops, A/AAAA length mismatch and CNAME rdata that does not consume its rdlength exactly. Supports compression pointers in owner names and CNAME rdata, TTLs, TC flag and rcode. |
+| `build_query(id u16, host string, qtype u16) -> string` | Build a recursive DNS query without EDNS(0) (header RD=1, encoded name, qtype, IN class). Returns `""` for invalid host/label (>63, empty label, over-length) or unsupported qtype (only A/AAAA/CNAME). |
+| `build_query_edns(id u16, host string, qtype u16, payload_size u16) -> string` | Build the same recursive query plus an EDNS(0) OPT pseudo-RR (ARCOUNT=1, root owner, type 41, CLASS=`payload_size`, TTL 0, RDLENGTH 0). Returns `""` for invalid host/qtype or payload outside `edns_min_payload()..edns_max_payload()` (512..65535). |
+| `parse_response(packet string) -> i64` | Parse a response into a result handle, or `0` on malformed input. Rejects packets larger than 65535 bytes, short headers, QR=0, question count >16, answer/authority/additional counts >512, truncated or out-of-bounds sections, invalid labels, compression pointers below offset 12 or pointing at themselves/loops, A/AAAA length mismatch and CNAME rdata that does not consume its rdlength exactly. Supports compression pointers in owner names and CNAME rdata, TTLs, TC flag, rcode and additional-section EDNS(0) OPT records (payload size, version, extended-rcode high byte, flags/DO); combined 12-bit rcode is exposed through `result_rcode`/`result_extended_rcode`. |
 | `result_valid/result_free(h i64)` | Check/free a result handle. |
-| `result_id/result_flags/result_rcode(h i64) -> u64` | Transaction id, raw flags and rcode (`0` for invalid handle). |
+| `result_id/result_flags(h i64) -> u64` | Transaction id and raw flags (`0` for invalid handle). |
+| `result_rcode(h i64) -> u64` | Response rcode combined with the EDNS(0) OPT extended-rcode high byte (`(ext << 4) | low4`) when present; `0` for invalid handle. |
+| `result_extended_rcode(h i64) -> u64` | Combined 12-bit rcode (same as `result_rcode`). |
+| `result_edns_present(h i64) -> bool` | True when the response carried an EDNS(0) OPT record in the additional section. |
+| `result_edns_payload/result_edns_version/result_edns_ext_rcode/result_edns_flags(h i64) -> u64` | OPT CLASS (UDP payload size), TTL version byte, TTL extended-rcode high byte and TTL flags (low 16 bits); `0` when absent/invalid. |
+| `result_edns_do(h i64) -> bool` | DNSSEC OK (DO, bit `0x8000` of OPT flags) flag; `false` absent/invalid. |
 | `result_truncated(h i64) -> bool` | TC flag. |
 | `result_question_count/result_question_type/result_question_class(h) -> u64` | Question section metadata. |
 | `result_question_name(h) -> string` | Decoded first question name (empty when none/invalid). |
@@ -783,12 +798,15 @@ nxdomain/notimp/refused() = 0..5`; `kind_query() = 4101`;
 | `result_answer_ipv4/ipv6(h, idx) -> string` | Formatted dotted-decimal / RFC 5952 IPv6 for matching A/AAAA records; empty otherwise. |
 | `result_answer_cname(h, idx) -> string` | Decoded CNAME target or empty. |
 | `result_min_ttl(h) -> u64` | Minimum TTL across answers; `0` when none. |
-| `resolver_new(ip string, port u32) -> i64` | Create a resolver config with one dotted-quad IPv4 nameserver and port `0..65535`; `0` on invalid input. Defaults: attempts `2`, per-attempt timeout `0` (caller timeout), rotation off. Also `resolver_ip`, `resolver_port`, `resolver_free`. |
+| `resolver_new(ip string, port u32) -> i64` | Create a resolver config with one dotted-quad IPv4 nameserver and port `0..65535`; `0` on invalid input. Defaults: attempts `2`, per-attempt timeout `0` (caller timeout), rotation off, EDNS(0) enabled with payload `1232`, TCP fallback for truncated replies enabled. Also `resolver_ip`, `resolver_port`, `resolver_free`. |
 | `resolver_nameserver_count(h) -> u64` / `resolver_nameserver_ip(h, idx) -> string` / `resolver_nameserver_port(h, idx) -> u32` | Nameserver list introspection (`0`/`""`/`0` for invalid handle or index). `resolver_ip`/`resolver_port` return entry 0. |
 | `resolver_add_nameserver(h, ip string, port u32) -> bool` | Append a valid IPv4 nameserver; rejects invalid input, duplicates `(ip, port)`, full list (>8) and invalid handles. |
 | `resolver_set_attempts(h, attempts u64) -> bool` / `resolver_attempts(h) -> u64` | Set/read attempt rounds over the nameserver list (`1..8`; default `2`; `0` for invalid handle). |
 | `resolver_set_timeout_ms(h, timeout_ms i64) -> bool` / `resolver_timeout_ms(h) -> i64` | Set/read per-attempt timeout (`0` = use caller `timeout_ms`, max `600000`); rejects negative/too-large values. |
 | `resolver_set_rotate(h, enabled bool) -> bool` / `resolver_rotate(h) -> bool` | Enable/read rotating the starting nameserver per `resolve_with` call. |
+| `resolver_edns_enabled(h) -> bool` / `resolver_set_edns(h, enabled bool) -> bool` | Read/enable EDNS(0) OPT records appended to resolver queries (default true; invalid handle returns `false`). |
+| `resolver_edns_payload(h) -> u16` / `resolver_set_edns_payload(h, payload u16) -> bool` | Read/set the advertised EDNS(0) UDP payload size (`512..65535`, default `1232`); rejects invalid handle/out-of-range without changing the stored value. |
+| `resolver_tcp_fallback(h) -> bool` / `resolver_set_tcp_fallback(h, enabled bool) -> bool` | Read/enable DNS-over-TCP retry when a UDP reply has TC=1 (default true; when disabled the truncated UDP reply is returned to the caller). |
 | `resolver_parse_text(text string) -> i64` | Parse resolv.conf text: collects all valid IPv4 `nameserver` entries (port 53, up to 8, duplicates ignored) and `options` tokens `attempts:1..8`, `timeout:1..600` (seconds, stored as ms) and `rotate`; ignores comments (`#`/`;`) and unknown tokens; `0` when no valid nameserver. |
 | `resolver_load(path string) -> i64` | Read a resolv.conf file (max 64 KiB) and parse it; `0` when unreadable or no valid nameserver. |
 | `resolver_load_default() -> i64` | Load `/etc/resolv.conf`; optional convenience. |
@@ -803,13 +821,16 @@ nxdomain/notimp/refused() = 0..5`; `kind_query() = 4101`;
 | `cache_ttl(cache, host, qtype u16, now_ns u64) -> i64` | Remaining whole seconds, or `-1` on miss/expiry. |
 | `cache_remove(cache, host, qtype u16) -> bool` | Remove one entry. |
 | `cache_count/cache_capacity(cache) -> u64`, `cache_clear(cache)`, `cache_free(cache)` | Bounds/introspection/management. |
-| `submit_query(loop, resolver_ip, resolver_port, host, qtype u16, token u64, timeout_ms i64) -> i64` | Submit an async query: `op_begin(kind_query, token, timeout_ms)`, build packet with transaction id = low 16 bits of op id, create/connect a non-blocking UDP socket, send the query, register read readiness with token = op id and action code 5 (`aux0=fd`, `aux1` owned 65535-byte receive buffer, `aux2=query id`, `aux3=5`). Returns positive op id, or `-1` on invalid loop/deadline/host/exhaustion. Loop completion closes the owned socket and frees the buffer on completion, deadline expiry or cancellation. |
-| `submit_query_with(loop, resolver i64, host, qtype u16, token u64, timeout_ms i64) -> i64` | Same using nameserver 0 of a resolver config handle; `-1` for invalid resolver. |
-| `submit_query_with_index(loop, resolver i64, idx u64, host, qtype u16, token u64, timeout_ms i64) -> i64` | Same using nameserver `idx` of a resolver config handle; `-1` for invalid resolver or out-of-range index. |
+| `submit_query(loop, resolver_ip, resolver_port, host, qtype u16, token u64, timeout_ms i64) -> i64` | Submit an async query without EDNS(0): `op_begin(kind_query, token, timeout_ms)`, build packet with transaction id = low 16 bits of op id, create/connect a non-blocking UDP socket, send the query, register read readiness with token = op id and action code 5 (`aux0=fd`, `aux1` owned 65535-byte receive buffer, `aux2=query id`, `aux3=5`). Returns positive op id, or `-1` on invalid loop/deadline/host/exhaustion. Loop completion closes the owned socket and frees the buffer on completion, deadline expiry or cancellation. |
+| `submit_query_edns(loop, resolver_ip, resolver_port, host, qtype u16, token u64, timeout_ms i64, payload_size u16) -> i64` | Same as `submit_query` but appends an EDNS(0) OPT record with `payload_size` (`512..65535`); `-1` on invalid payload/host/setup failure. |
+| `submit_query_with(loop, resolver i64, host, qtype u16, token u64, timeout_ms i64) -> i64` | Same using nameserver 0 of a resolver config handle, applying its EDNS(0) enabled/payload settings; `-1` for invalid resolver. |
+| `submit_query_with_index(loop, resolver i64, idx u64, host, qtype u16, token u64, timeout_ms i64) -> i64` | Same using nameserver `idx` of a resolver config handle, applying its EDNS(0) settings; `-1` for invalid resolver or out-of-range index. |
 | `op_response(loop, op i64) -> string` | Raw DNS response bytes for a completed successful query op; `""` otherwise. |
 | `take_result(loop, op i64) -> i64` | Parse and validate the completed response (transaction id must equal the query id) and return a result handle; `0` on pending/timeout/cancel/socket error/malformed packet/id mismatch. |
-| `resolve(loop, resolver_ip, resolver_port, host, qtype u16, timeout_ms i64) -> i64` | Convenience helper: submit with token 0, poll until terminal state, return `take_result`; completion record remains queued. |
-| `resolve_with(loop, resolver, host, qtype u16, timeout_ms i64) -> i64` | Query using a resolver config: tries up to `resolver.attempts` rounds over all configured nameservers (starting at the first entry or the rotated start), using the configured per-attempt timeout or `timeout_ms`; accepts NOERROR/NXDOMAIN replies and retries timeout, transport, malformed/SERVFAIL and other rcodes; returns a parsed result handle (last reply if all attempts fail) or `0`. |
+| `resolve(loop, resolver_ip, resolver_port, host, qtype u16, timeout_ms i64) -> i64` | Convenience helper: submit with token 0 using the default EDNS(0) payload `1232` and DNS-over-TCP retry on TC=1, poll until terminal state, return parsed result (`0` on error/bad reply; `last_errno()` reports mapped failures); completion record remains queued. |
+| `resolve_with(loop, resolver, host, qtype u16, timeout_ms i64) -> i64` | Query using a resolver config: applies its EDNS(0) and TCP-fallback settings, tries up to `resolver.attempts` rounds over all configured nameservers (starting at the first entry or the rotated start), using the configured per-attempt timeout or `timeout_ms`; accepts NOERROR/NXDOMAIN replies and retries timeout, transport, malformed/SERVFAIL and other rcodes; returns a parsed result handle (last reply if all attempts fail) or `0` with `last_errno()` reporting the mapped failure. |
+| `query_tcp(loop, ip string, port u32, query_packet string, timeout_ms i64) -> string` | Forwarder to `anio.dns_tcp.query_tcp`: one DNS-over-TCP exchange on the loop with 2-byte length prefix, connect/send/recv deadlines, 65535 response cap and connection close; returns the raw response body (without prefix) or `""` with `last_errno()` set. |
+| `tcp_error_name(code i64) -> string` | Stable name for a mapped DNS-over-TCP failure code (`success`, `timeout`, `connection_refused`, `tcp_protocol`, `tcp_peer_closed`, `tcp_response_too_large`, ...). |
 | `resolve_follow(loop, resolver, host, qtype u16, timeout_ms i64, max_hops u64) -> i64` | Resolve A/AAAA and follow CNAME answer chains up to `max_hops` (`0` = default 8; values >16 return `0`); returns the final result handle, a non-NOERROR result, or `0` on loop/self-target/hop-limit/error. |
 | `resolve_with_cache(loop, resolver, cache, host, qtype u16, timeout_ms i64, now_ns u64) -> i64` | Resolve using nameserver fallback and a bounded cache: returns a live cached result when present (removing unparseable entries), otherwise performs a query. Non-truncated NOERROR answers with answers are cached with `result_min_ttl`; NOERROR NODATA and NXDOMAIN are cached with `cache_negative_ttl` when enabled; `now_ns` drives expiry. |
 | `last_errno() -> i64` | Last socket helper errno. |
@@ -821,22 +842,56 @@ pending to cancelled (state 3), closes the owned socket, frees the buffer and
 appends no completion. `op_aux(loop, op, 0)` reports the owned fd while pending
 and `0` after completion/expiry/cancellation. Parsed responses with nonzero
 rcode or TC set still return a result handle so callers can inspect
-`result_rcode`/`result_truncated`; malformed packets and mismatched ids return
-`0` from `take_result`. `resolve_with`/`resolve_follow`/`resolve_with_cache`
-issue each retry/fallback as a separate kind-4101 op, so completion records
-remain queued for the caller to drain.
+`result_rcode`/`result_extended_rcode`/`result_truncated`/EDNS accessors;
+malformed packets and mismatched ids return `0` from `take_result`.
+`resolve_with`/`resolve_follow`/`resolve_with_cache` issue each retry/fallback
+as a separate kind-4101 op, so completion records remain queued for the caller
+to drain. When a UDP reply has TC=1 and TCP fallback is enabled, the same
+nameserver is queried again over TCP with the same transaction id and the
+configured EDNS(0) setting; the TCP exchange uses `anio.op_tcp` connect/send/
+recv action ops with deadlines, reads the 2-byte length prefix plus body (cap
+65535), verifies the transaction id and always closes the connection. Failure
+codes are written to `last_errno()`: `110` timeout, positive OS errno (for
+example `111` ECONNREFUSED), `100101` malformed/truncated length framing or
+zero-length frame, `100102` peer closed before any byte, `100103` query too
+large; `tcp_error_name(code)` provides stable names.
 
-Limitations: the connected-UDP transport is IPv4 and requires the Linux epoll
-backend readiness dispatch (the IOCP slice has no UDP overlapped operation);
-resolver configs accept IPv4 nameservers only (AAAA answers are parsed and
-queried, but IPv6 resolver transport is not supported). `resolver_parse_text`
-reads only `nameserver` lines and `options attempts/timeout/rotate`; search
-domains, `ndots`, `sortlist`, `/etc/hosts` and per-nameserver ports are not
-applied. There is no TCP fallback for truncated replies, no EDNS(0)/OPT
-handling and no DNS-over-TLS. Cache eviction is a simple bounded LRU with
-fixed per-entry storage (key 256 bytes, response 2048 bytes); callers may
-layer another policy above it, and raw responses larger than 2048 bytes are
-not cached.
+Limitations: the connected-UDP transport is IPv4 and works on the Linux epoll
+and io_uring readiness paths (including `ANIO_IO_URING_DISABLE=1` epoll
+fallback; the IOCP slice has no UDP overlapped operation); resolver configs
+accept IPv4 nameservers only (AAAA answers are parsed and queried, but IPv6
+resolver transport is not supported). `resolver_parse_text` reads only
+`nameserver` lines and `options attempts/timeout/rotate`; search domains,
+`ndots`, `sortlist`, `/etc/hosts` and per-nameserver ports are not applied.
+DNS-over-TCP fallback is a one-query-per-connection retry to the same IPv4
+nameserver (no connection pooling/pipelining), and DNS-over-TLS is not
+implemented. Cache eviction is a simple bounded LRU with fixed per-entry
+storage (key 256 bytes, response 2048 bytes); callers may layer another policy
+above it, and raw responses larger than 2048 bytes are not cached.
+
+## Module `anio.dns_tcp` (source `src/anio_dns_tcp.anl`)
+
+DNS-over-TCP transport helper (RFC 1035 §4.2.2 / RFC 7766) for a single query/
+response exchange on the caller's anio loop. The query is sent to the same
+IPv4 nameserver as a 2-byte big-endian length prefix plus the DNS message; the
+response is read as a 2-byte length prefix plus exactly that many bytes (the
+2-byte protocol limit is `max_response() = 65535`). `query_tcp` uses
+`anio.op_tcp` connect/send/recv action ops (kinds `4097..4100`) with per-op
+deadlines covering connect, write and read phases, and always closes the
+connection before returning. The same path runs on epoll, io_uring and
+`ANIO_IO_URING_DISABLE=1` fallback loops. Failure codes are stored in
+`last_errno()`.
+
+| Function | Description |
+| --- | --- |
+| `max_response() -> u64` | Maximum DNS-over-TCP message size accepted from the 2-byte length prefix (`65535`). |
+| `err_timeout() -> i64` | Timeout/deadline expiry error code (`110`, aliases `anio.err_timeout()`). |
+| `err_protocol() -> i64` | Framing error code (`100101`): short/truncated length prefix, zero-length frame or short response body. |
+| `err_closed() -> i64` | Peer closed before sending any response byte (`100102`). |
+| `err_too_large() -> i64` | Query or response exceeds the 65535-byte framing limit (`100103`). |
+| `map_error(code i64) -> i64` | Normalize a failure code: `0` ok, `110` timeout, positive OS/protocol errno preserved, non-positive becomes `EIO`. |
+| `error_name(code i64) -> string` | Stable name (`success`, `timeout`, `connection_refused`, `connection_reset`, `broken_pipe`, `invalid_argument`, `io_failed`, `tcp_protocol`, `tcp_peer_closed`, `tcp_response_too_large`, ...). |
+| `query_tcp(loop i64, ip string, port u32, query_packet string, timeout_ms i64) -> string` | Send one length-prefixed query and read one length-prefixed response (cap 65535), closing the connection; returns the raw DNS response without prefix, or `""` on failure with `last_errno()` set. Rejects empty query, query >65535 and port >65535 with `EINVAL`/`err_too_large` before opening a socket; `timeout_ms == 0` means no deadline. |
 
 ## Module `anio.pipe` (source `src/anio_pipe.anl`)
 
@@ -1352,8 +1407,9 @@ perf-test` runs the optimized-path regression smoke.
   remaining async filesystem operations
   (`stat`/`rename`/`unlink`/`mkdir`; async open/read/write/append/close and
   whole-file helpers are in `anio.file`). Async DNS is implemented in
-  `anio.dns` (above) with an IPv4 connected-UDP transport and optional
-  resolv.conf loading.
+  `anio.dns` (above) with an IPv4 connected-UDP transport, EDNS(0) OPT
+  requests/responses, DNS-over-TCP retry for TC=1 replies via `anio.dns_tcp`
+  (`make dns-tcp-test`) and optional resolv.conf loading.
 - TLS transport over `std.tls` stepwise handles is implemented in `anio.tls`
   (`src/anio_tls.anl`, op action 6) for Linux epoll with handshake, session
   ticket resumption, record read/write, partial writes/EAGAIN, deadlines,

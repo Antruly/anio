@@ -110,6 +110,19 @@ queries=88, dropped=12, silent queries=8)`, raw log
 now reports `failed_slices=0` while keeping the historical failure markers for
 traceability. Docs/evidence/test only; no engine or public API change.
 
+DNS slice status: `anio.dns` implements the wire codec (A/AAAA/CNAME,
+compressed names, TTL/TC/rcode, EDNS(0) OPT requests with default UDP payload
+1232 and configurable payload, response OPT/extended-rcode/DO parsing),
+multi-nameserver resolver configuration/resolv.conf options, bounded TTL/LRU
+cache, and async connected-UDP queries on the op model. Truncated (TC=1)
+replies are retried over DNS-over-TCP to the same IPv4 nameserver through
+`anio.dns_tcp` (`src/anio_dns_tcp.anl`: 2-byte length prefix,
+connect/send/recv deadlines, 65535 response cap, connection close, mapped
+`last_errno()` codes) using `anio.op_tcp` action ops on epoll, io_uring and
+`ANIO_IO_URING_DISABLE=1` fallback (`make dns-tcp-test`). DNS-over-TLS,
+search-domain application, `/etc/hosts` and IPv6 resolver transport remain
+future work.
+
 ### Platform backends
 
 - **Linux:** `epoll` + `eventfd`/`timerfd` baseline; `io_uring` selected when

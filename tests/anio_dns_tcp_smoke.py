@@ -29,7 +29,11 @@ Run from the repository root:
 Environment:
     ANLANG_ROOT  AnLang tree containing build/anlangc and anlang/lib
                  (default: ~/AnLangCode, or a sibling AnLangCode checkout)
+
+Output includes one `DNS_TCP_PASS case=<name>` line per covered case and the
+final `DNS_TCP_OK` summary marker.
 """
+import concurrent.futures
 import os
 import socket
 import struct
@@ -180,6 +184,7 @@ class FakeDNS(threading.Thread):
         self.tcp_edns_requests = []
         self.disabled_edns_requests = []
         self.bad_frames = 0
+        self.bad_frame_reasons = []
         self.tcp_accepts = 0
 
         self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -295,21 +300,25 @@ class FakeDNS(threading.Thread):
             if hdr is None:
                 with self.lock:
                     self.bad_frames += 1
+                    self.bad_frame_reasons.append("eof in length prefix")
                 return
             n = struct.unpack(">H", hdr)[0]
             if n == 0:
                 with self.lock:
                     self.bad_frames += 1
+                    self.bad_frame_reasons.append("zero length prefix")
                 return
             data = _recv_exact(conn, n)
             if data is None:
                 with self.lock:
                     self.bad_frames += 1
+                    self.bad_frame_reasons.append(f"eof in body len={n}")
                 return
             info = _parse_query(data)
             if info is None:
                 with self.lock:
                     self.bad_frames += 1
+                    self.bad_frame_reasons.append(f"unparseable query len={n}")
                 return
             qname = info["qname"]
             qid = info["qid"]
@@ -317,7 +326,16 @@ class FakeDNS(threading.Thread):
             self._count(self.tcp_counts, qname)
             self._record_edns(info, "tcp")
             if qname == "tcp_timeout.test":
-                time.sleep(0.4)
+                # Hold the connection open silently until the client closes it
+                # (after its deadline); never send a response or EOF early, so
+                # a loaded interpreter cannot observe a peer close before its
+                # deadline expires.
+                conn.settimeout(10.0)
+                try:
+                    while conn.recv(4096):
+                        pass
+                except OSError:
+                    pass
                 return
             if qname == "tcp_bad_prefix.test":
                 conn.sendall(b"\x00")
@@ -698,7 +716,7 @@ SOURCE_TEMPLATE = r'''(anl 1
     (assert_true (gt rto (const i64 0)))
     (assert_true (call resolver_set_attempts rto (const u64 1)))
     (let res_to (call resolve_with loop rto "tcp_timeout.test" (call qtype_a)
-                    (const i64 120)))
+                    (const i64 1000)))
     (assert_eq_i64 res_to (const i64 0))
     (assert_eq_i64 (call last_errno) (call err_timeout))
     (assert_eq_i64 (call last_errno) (const i64 110))
@@ -992,79 +1010,120 @@ def main():
                 ),
             )
             active_backends = []
+            observed_markers = []
+            seen_markers = set()
+
+            def run_one(cname, combo_env, expect_fallback, scen, scen_markers,
+                        mode, cmd):
+                env = base_env.copy()
+                env.update(combo_env)
+                env["ANIO_DNS_TCP_SCENARIO"] = scen
+                stage = f"{cname}/{scen}/{mode}"
+                proc = run_checked(stage, cmd, env)
+                out = proc.stdout.decode("utf-8", "replace")
+                for marker in scen_markers + (
+                    "anio dns tcp smoke ok scenario=" + scen,
+                ):
+                    if marker not in out:
+                        return (stage, f"missing marker {marker}",
+                                proc.stdout + proc.stderr, out, None)
+                if "backend=1" in out:
+                    backends = [1]
+                else:
+                    backends = []
+                if "backend=3" in out:
+                    backends.append(3)
+                if expect_fallback:
+                    if "DNS_TCP_PASS case=uring_disable_fallback" not in out:
+                        return (stage, "missing uring_disable_fallback marker",
+                                proc.stdout + proc.stderr, out, None)
+                    if "backend=1" not in out:
+                        return (stage, "did not fall back to epoll",
+                                proc.stdout + proc.stderr, out, None)
+                    if "requested=3" not in out or "fallback=38" not in out:
+                        return (stage, "fallback errno != ENOSYS",
+                                proc.stdout + proc.stderr, out, None)
+                elif cname == "epoll":
+                    if "backend=1" not in out:
+                        return (stage, "expected epoll backend",
+                                proc.stdout + proc.stderr, out, None)
+                else:
+                    if "backend=3" not in out:
+                        if not (
+                            "backend=1" in out
+                            and "requested=3" in out
+                            and "DNS_TCP_SKIP case=io_uring_unavailable errno="
+                            in out
+                        ):
+                            return (stage, "neither io_uring nor fallback",
+                                    proc.stdout + proc.stderr, out, None)
+                return (stage, None, b"", out, backends)
+
+            jobs = []
             for cname, base_combo_env, expect_fallback, only_scenarios in combos:
                 for scen, scen_markers in scenarios:
                     if only_scenarios is not None and scen not in only_scenarios:
                         continue
-                    outputs = {}
                     for mode, cmd in (
                         ("interpreter", [str(ANLANG), "run", str(src)]),
                         ("native", [str(exe)]),
                     ):
-                        env = base_env.copy()
-                        env.update(base_combo_env)
-                        env["ANIO_DNS_TCP_SCENARIO"] = scen
-                        proc = run_checked(f"{cname}/{scen}/{mode}", cmd, env)
-                        out = proc.stdout.decode("utf-8", "replace")
-                        outputs[mode] = out
-                        for marker in scen_markers + (
-                            "anio dns tcp smoke ok scenario=" + scen,
-                        ):
-                            if marker not in out:
-                                fail(
-                                    f"{cname}/{scen}/{mode} missing marker {marker}",
-                                    proc.stdout + proc.stderr,
-                                )
-                        if "backend=1" in out:
-                            active_backends.append(1)
-                        if "backend=3" in out:
-                            active_backends.append(3)
-                        if expect_fallback:
-                            if "DNS_TCP_PASS case=uring_disable_fallback" not in out:
-                                fail(
-                                    f"{cname}/{scen}/{mode} missing uring_disable_fallback marker",
-                                    proc.stdout + proc.stderr,
-                                )
-                            if "backend=1" not in out:
-                                fail(
-                                    f"{cname}/{scen}/{mode} did not fall back to epoll",
-                                    proc.stdout + proc.stderr,
-                                )
-                            if "requested=3" not in out or "fallback=38" not in out:
-                                fail(
-                                    f"{cname}/{scen}/{mode} fallback errno != ENOSYS",
-                                    proc.stdout + proc.stderr,
-                                )
-                        elif cname == "epoll":
-                            if "backend=1" not in out:
-                                fail(
-                                    f"{cname}/{scen}/{mode} expected epoll backend",
-                                    proc.stdout + proc.stderr,
-                                )
-                        else:
-                            if "backend=3" not in out:
-                                if not (
-                                    "backend=1" in out
-                                    and "requested=3" in out
-                                    and "DNS_TCP_SKIP case=io_uring_unavailable errno="
-                                    in out
-                                ):
-                                    fail(
-                                        f"{cname}/{scen}/{mode} neither io_uring nor fallback",
-                                        proc.stdout + proc.stderr,
-                                    )
+                        jobs.append((cname, scen, mode, base_combo_env,
+                                     expect_fallback, scen_markers, cmd))
+            outputs = {}
+            errors = []
+            max_workers = min(8, max(1, os.cpu_count() or 1))
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=max_workers
+            ) as pool:
+                futures = {}
+                for (cname, scen, mode, combo_env, expect_fallback,
+                     scen_markers, cmd) in jobs:
+                    fut = pool.submit(
+                        run_one, cname, combo_env, expect_fallback, scen,
+                        scen_markers, mode, cmd,
+                    )
+                    futures[fut] = (cname, scen, mode)
+                for fut in concurrent.futures.as_completed(futures):
+                    stage, err, extra, out, backends = fut.result()
+                    cname, scen, mode = futures[fut]
+                    if err is not None:
+                        errors.append((stage, err, extra))
+                        continue
+                    outputs[(cname, scen, mode)] = out
+                    if backends:
+                        active_backends.extend(backends)
+            if errors:
+                stage, err, extra = errors[0]
+                fail(f"{stage} {err}", extra)
+            for cname, _combo_env, expect_fallback, only_scenarios in combos:
+                for scen, scen_markers in scenarios:
+                    if only_scenarios is not None and scen not in only_scenarios:
+                        continue
                     interp_norm = normalize_output(
-                        outputs["interpreter"].encode("utf-8")
+                        outputs[(cname, scen, "interpreter")].encode("utf-8")
                     ).decode("utf-8")
-                    if interp_norm != outputs["native"]:
+                    native_out = outputs[(cname, scen, "native")]
+                    if interp_norm != native_out:
                         fail(
                             f"{cname}/{scen}: interpreter/native output mismatch",
                             (
-                                outputs["interpreter"]
+                                interp_norm
                                 + "\n---\n"
-                                + outputs["native"]
+                                + native_out
                             ).encode(),
                         )
+                    for marker in scen_markers:
+                        if marker not in seen_markers:
+                            seen_markers.add(marker)
+                            observed_markers.append(marker)
+                    if expect_fallback:
+                        marker = "DNS_TCP_PASS case=uring_disable_fallback"
+                        if marker not in seen_markers:
+                            seen_markers.add(marker)
+                            observed_markers.append(marker)
+            for marker in observed_markers:
+                print(marker)
     finally:
         fake.stop()
         udp_only.stop()
@@ -1074,7 +1133,10 @@ def main():
 
     # Validate observed wire requests from the fake nameservers.
     if fake.bad_frames:
-        fail(f"fake TCP server saw {fake.bad_frames} bad length-prefixed frames")
+        fail(
+            f"fake TCP server saw {fake.bad_frames} bad length-prefixed frames: "
+            + ", ".join(fake.bad_frame_reasons)
+        )
     if fake.tcp_counts.get("tc.test", 0) == 0:
         fail("no TCP retry observed for tc.test", repr(fake.tcp_counts))
     if fake.udp_counts.get("tc.test", 0) == 0:
