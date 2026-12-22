@@ -14,7 +14,7 @@
 [![CI](https://github.com/Antruly/anio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Antruly/anio/actions/workflows/ci.yml)
 [![语言](https://img.shields.io/badge/language-AnLang-5c4ee5?style=flat-square)](docs/ANLANG.md)
 [![后端](https://img.shields.io/badge/backends-epoll%20now%20%C2%B7%20io__uring%20%C2%B7%20IOCP%20%C2%B7%20kqueue-1f6feb?style=flat-square)](docs/ROADMAP.md)
-[![状态](https://img.shields.io/badge/status-pre--alpha-orange?style=flat-square)](#当前状态)
+[![状态](https://img.shields.io/badge/status-Linux%20RC%20%C2%B7%20macOS%2FWindows%20WIP-orange?style=flat-square)](#当前状态)
 
 [概述](#概述) · [路线图](#路线图) · [架构](#架构) · [构建与测试](#构建与测试) · [API](#api) · [性能基准](#性能基准) · [参与贡献](#参与贡献)
 
@@ -27,11 +27,11 @@
 
 **anio** 是 AnLang 异步 IO 引擎。事件循环、定时器堆、句柄表、分发和取消逻辑全部用 **AnLang** 编写；C 只保留系统调用级 `std.os` 包装（Linux 上的 `epoll_*`、`eventfd_*`、`close`、`fcntl`、`errno`），因此引擎本身可以在 AnLang 中编写、审查和演进。
 
-当前主线已实现 Linux epoll 事件循环与定时器堆（`src/anio.anl`），并有在解释器与原生构建下运行的 AnLang smoke 测试。io_uring、kqueue、IOCP 后端以及 socket、文件系统、DNS 是 Phase 1 的后续步骤，同样用 AnLang 实现。
+当前主线已进入 **Linux 发布候选（RC）收尾阶段**：AnLang 原生 epoll 循环、可选启用的内核 io_uring 后端、层级时间轮、TCP/UDP/Unix pipe、异步文件 worker pool、DNS wire codec/cache/UDP/TCP/EDNS、信号唤醒、TLS transport hook、worker 线程与 SIMD 扫描/拷贝辅助已实现于 `src/`，并有解释器/原生 smoke 门禁。Linux 默认 epoll，io_uring 为 opt-in；Windows IOCP 原语与 Win10 VM 归档已存在，macOS/BSD kqueue 尚未实现。
 
 ## 当前状态
 
-Phase 0：AnLang 原生 Linux epoll 循环 + 定时器堆，解释器与原生双模式通过。Phase 1（功能对齐且不慢于 libuv/Asio）与 Phase 2（快 30%–50%）见 [docs/ROADMAP.md](docs/ROADMAP.md)，基准见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。AnLang 边界与 API 设计见 [docs/ANLANG.md](docs/ANLANG.md)。
+**Linux RC / 功能已可收尾；跨平台 Phase 1 仍在推进。** 核心 Linux 模块与测试见 `src/`、`tests/`，证据矩阵见 `docs/evidence/ANIO_EVIDENCE.md`。Phase 1 对 libuv/Asio 的持平门禁在 [docs/BENCHMARKS.md](docs/BENCHMARKS.md) 中如实记录：仍有若干实测差距（特别是异步文件、DNS burst/warm-cache、重复 timer 与 io_uring TCP echo），Phase 2（+30–50%）尚未达成。AnLang 边界与 API 设计见 [docs/ANLANG.md](docs/ANLANG.md) 与 [docs/STDLIB_CONTRACT.md](docs/STDLIB_CONTRACT.md)。
 
 ## 路线图一览
 
@@ -55,7 +55,7 @@ Phase 0：AnLang 原生 Linux epoll 循环 + 定时器堆，解释器与原生�
 
 ## 构建与测试
 
-依赖：已构建的 AnLang 工具链（`anlangc`，含 `std.os` 原语，来自 [Antruly/AnLangCode](https://github.com/Antruly/AnLangCode)），以及 Python 3 运行 smoke 套件。
+依赖：已构建的 AnLang 工具链（`anlangc`，含当前 `src/` 使用的 `std.os` 原语：epoll/timer/fd 包装以及 `io_uring_*`、socket/UDP、DNS、文件、pipe、signal、TLS 原语），来自 [Antruly/AnLangCode](https://github.com/Antruly/AnLangCode)，以及 Python 3 运行 smoke 套件。兼容性以 **AnLangCode `67ec7b3`（0.1.0，2026-12-22）** 或更新的 `main` 为准；更旧的检查点（如 `836510f`）缺少 `std.os` 的 io_uring 导出，会以 `FORMAT [ANL-IMPORT] imported name is not exported by target module` 失败。
 
 ```sh
 make test

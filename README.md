@@ -14,7 +14,7 @@
 [![CI](https://github.com/Antruly/anio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Antruly/anio/actions/workflows/ci.yml)
 [![Language](https://img.shields.io/badge/language-AnLang-5c4ee5?style=flat-square)](docs/ANLANG.md)
 [![Backends](https://img.shields.io/badge/backends-epoll%20now%20%C2%B7%20io__uring%20%C2%B7%20IOCP%20%C2%B7%20kqueue-1f6feb?style=flat-square)](docs/ROADMAP.md)
-[![Status](https://img.shields.io/badge/status-pre--alpha-orange?style=flat-square)](#status)
+[![Status](https://img.shields.io/badge/status-Linux%20RC%20%C2%B7%20macOS%2FWindows%20WIP-orange?style=flat-square)](#status)
 
 [Overview](#overview) · [Roadmap](#roadmap) · [Architecture](#architecture) · [Build and test](#build-and-test) · [API](#api) · [Benchmarks](#benchmarks) · [Contributing](#contributing)
 
@@ -34,18 +34,24 @@ logic are written in **AnLang**. C is limited to syscall-thin `std.os` wrappers
 (`epoll_*`, `eventfd_*`, `close`, `fcntl`, `errno` on Linux) so the engine can
 be written, audited and evolved in AnLang itself.
 
-The current main line implements the Linux epoll loop and timer heap in
-`src/anio.anl` with an AnLang smoke test that runs in both the interpreter and
-native builds. io_uring, kqueue and IOCP backends, sockets, filesystem and DNS
-are the next Phase 1 steps, all in AnLang.
+The current main line is the **Linux release-candidate line**: an AnLang-native
+epoll loop, opt-in kernel io_uring backend, hierarchical timer wheel, TCP/UDP/
+Unix pipes, async file worker pool, DNS wire codec/cache/UDP/TCP/EDNS, signal
+wakeup, TLS transport hook, worker threads and SIMD scan/copy helpers are
+implemented in `src/` with interpreter/native smoke gates. Linux epoll is the
+default; io_uring is opt-in. Windows IOCP primitives and a Win10 VM archive
+exist, while macOS/BSD kqueue is not implemented yet.
 
 ## Status
 
-Phase 0: AnLang-native Linux epoll loop + timer heap working in interpreter and
-native modes. Phase 1 (feature parity, not slower than libuv/Asio) and Phase 2
-(+30–50% performance) are tracked in [docs/ROADMAP.md](docs/ROADMAP.md); measured
-results live in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). The AnLang boundary and
-API design are in [docs/ANLANG.md](docs/ANLANG.md).
+**Linux RC / feature-complete for wrap-up; cross-platform Phase 1 still in
+progress.** Core Linux modules and tests are in `src/` and `tests/`; the evidence
+matrix is in `docs/evidence/ANIO_EVIDENCE.md`. The Phase 1 parity gate is
+tracked honestly in [docs/BENCHMARKS.md](docs/BENCHMARKS.md): some workloads
+still have measured gaps (notably async file, DNS burst/warm-cache, repeated
+timers and io_uring TCP echo), and Phase 2 (+30–50%) is not met. The AnLang
+boundary and API design are in [docs/ANLANG.md](docs/ANLANG.md) and
+[docs/STDLIB_CONTRACT.md](docs/STDLIB_CONTRACT.md).
 
 ## Roadmap in one table
 
@@ -82,12 +88,18 @@ specification).
 
 Requirements: a built AnLang toolchain (`anlangc`) from
 [Antruly/AnLangCode](https://github.com/Antruly/AnLangCode) containing the
-`std.os` primitives, plus Python 3 for the smoke harness.
+`std.os` primitives used by the current `src/` modules (epoll/timer/fd wrappers
+plus `io_uring_*`, socket/UDP, DNS, file, pipe, signal and TLS primitives), plus
+Python 3 for the smoke harness. Toolchain compatibility is pinned to
+**AnLangCode `67ec7b3` (0.1.0, 2026-12-22)** or newer `main`; older checkpoints
+such as `836510f` predate the `std.os` io_uring exports and fail with
+`FORMAT [ANL-IMPORT] imported name is not exported by target module`.
 
 ```sh
 make test
 # or explicitly:
 ANLANG_ROOT=$HOME/AnLangCode python3 tests/anio_timer_smoke.py
+# point ANLANG_ROOT at a matching AnLangCode checkout when not $HOME/AnLangCode
 ```
 
 The test builds a program importing `src/anio.anl`, runs it with

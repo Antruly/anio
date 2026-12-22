@@ -10,7 +10,9 @@ Prerequisites:
 
 - AnLang toolchain with `std.os` (`ANLANG_ROOT`, default `$HOME/AnLangCode`;
   the harness uses `$ANLANG_ROOT/build/anlangc` and imports from
-  `$ANLANG_ROOT/anlang/lib`).
+  `$ANLANG_ROOT/anlang/lib`). Compatibility is pinned to AnLangCode `67ec7b3`
+  (0.1.0, 2026-12-22) or newer `main`; older checkpoints such as `836510f`
+  lack the `std.os` io_uring exports and fail at import time.
 - `clang`/`clang++` (or `CC`/`CXX` overrides), Python 3, `curl`, `tar`, and
   `cmake` plus `ninja` or `make` for bootstrapping libuv from source.
 - Optional GNU `time` (`/usr/bin/time`) for child max-RSS (`%M`); without it
