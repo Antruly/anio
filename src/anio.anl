@@ -4112,6 +4112,7 @@
           (let slot (sub due_head (const u64 1)))
           (let base (add (const u64 3200) (shl slot (const u64 5))))
           (let tid (bytes.load_u64_le_unchecked table base))
+          (let old_dl (bytes.load_u64_le_unchecked table (add base (const u64 8))))
           (let trep (bytes.load_u64_le_unchecked table (add base (const u64 16))))
           (let links (bytes.load_u64_le_unchecked table (add base (const u64 24))))
           (let nextp (band links (const u64 1048575)))
@@ -4138,7 +4139,13 @@
               (if (and have_rep (eq trep last_rep))
                 (do)
                 (do
-                  (set r_dl (add.sat now2 trep))
+                  ;; Keep fixed-rate deadlines (previous deadline + period)
+                  ;; so repeated firing does not accumulate scheduler drift;
+                  ;; clamp forward only after a full missed period.
+                  (set r_dl (add.sat old_dl trep))
+                  (if (le r_dl now2)
+                    (do (set r_dl (add.sat now2 trep)))
+                    (do))
                   (set r_exp (call timer_expire_tick r_dl))
                   (set last_rep trep)
                   (set have_rep (const bool true))))
