@@ -75,6 +75,21 @@ and state preservation on failure. `make udp-multicast-test` exercises real
 local loopback group send/receive, join/leave, TTL/loopback readback and
 negative cases in interpreter/native parity with ASan/LSan.
 
+- io_uring/interpreter deadline-race fix: `poll` now harvests and dispatches
+  epoll readiness, IOCP completions and io_uring CQEs before `op_expire_due`
+  (commit `2262d84` in `src/anio.anl`), so a DNS reply already queued
+  when interpreter latency crosses the operation deadline wins over expiry
+  instead of triggering the `E_CONTROL_FLOW [EVAL]` assertion abort that
+  blocked `dns-cache-test` and dependent cancellation slices. Covered by the
+  deterministic `tests/anio_uring_eval_abort_smoke.py` /
+  `make uring-eval-abort-test` (epoll + io_uring, interpreter + native) which
+  also runs as part of `make dns-cache-test`; raw post-fix lines:
+  `anio uring eval abort smoke ok (interpreter + native, backends=[1, 3],
+  backend runs=[1, 1, 3, 3], mock queries=4, silent queries=4)` and
+  `anio dns cache smoke ok (interpreter + native, backends=[1, 3], mock
+  queries=88, dropped=12, silent queries=8)`. No blocked lane remains for
+  this item.
+
 ### Platform backends
 
 - **Linux:** `epoll` + `eventfd`/`timerfd` baseline; `io_uring` selected when

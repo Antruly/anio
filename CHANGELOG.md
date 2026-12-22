@@ -349,6 +349,31 @@ Entries are generated from conventional commit subjects.
   `docs/API.md`, `docs/STABLE_API.md`, `docs/BENCHMARKS.md` and
   `docs/ANLANG.md`.
 
+### Fixed
+
+- io_uring/interpreter deadline-race abort in `src/anio.anl` (commit
+  `2262d84bef9d35404e64f6b8bf1d0e428f8ae9f1`): `poll` for epoll, IOCP and io_uring now harvests I/O
+  completions/readiness and dispatches ready action ops before calling
+  `op_expire_due`. Previously `poll_io_uring` expired pending operations first;
+  in interpreter mode `submit_query` plus one poll iteration can exceed the
+  1000 ms operation deadline, so an already-queued DNS reply CQE was discarded
+  as `error 110 (err_timeout())`, failing the `op_error == 0` / `take_result > 0`
+  assertion with `E_CONTROL_FLOW [EVAL] ... program aborted`. A completion
+  observed in the same poll now wins over an elapsed deadline while operations
+  with no observed completion still expire with `result 0`, `error 110`; no
+  loop state-block, request-slot or public API change. Adds
+  `tests/anio_uring_eval_abort_smoke.py` and `make uring-eval-abort-test`
+  (also run first by `make dns-cache-test`), covering the deterministic race
+  and the silent-peer timeout on epoll/io_uring in interpreter/native modes.
+  Raw verification: pre-fix `make dns-cache-test` printed
+  `E_CONTROL_FLOW [EVAL] at 99795:11: program aborted`; post-fix it prints
+  `anio dns cache smoke ok (interpreter + native, backends=[1, 3], mock
+  queries=88, dropped=12, silent queries=8)` and the new target prints
+  `anio uring eval abort smoke ok (interpreter + native, backends=[1, 3],
+  backend runs=[1, 1, 3, 3], mock queries=4, silent queries=4)`. Updated
+  `docs/LOOP_STATE.md`, `docs/ROADMAP.md`, `docs/OP_MODEL.md`, `docs/API.md`,
+  `docs/ANLANG.md` and `docs/STABLE_API.md`.
+
 ### Changed
 
 - Migrated loop state and fixed loop tables to `std.mem` arenas: the

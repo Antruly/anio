@@ -184,8 +184,9 @@ live in a per-loop `std.mem` arena; `loop_free` releases the arena plus the
 timer/receive buffers. Loop handles are generation-tagged with a stored self
 handle and magic, so freed/stale/forged handles are rejected without retaining
 tombstones. Ready entries are written inline in the timer/IO collection paths.
-One `poll` call fires at most 64 due timers, expires at most 64 due operations
-in deterministic order, and copies at most 64 I/O events (excluding the wakeup
+One `poll` call fires at most 64 due timers, collects I/O readiness and
+completions before expiring at most 64 still-pending operations in
+deterministic order, and copies at most 64 I/O events (excluding the wakeup
 event), so a single `poll` never needs to allocate; when there are no timers
 or pending operations epoll `poll` skips the monotonic clock read, wait
 computation and op deadline/readiness scans.

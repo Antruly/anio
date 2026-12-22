@@ -339,7 +339,7 @@ growth.
 | `loop_hook_valid(loop i64, handle i64) -> bool` | `io alloc` | True when `handle` is an active hook on `loop`; false for invalid/freed loop or unknown/stale/cross-loop handle. | stable (additive) |
 | `run_once(loop i64, timeout_ms i64, prepare_cb fn, idle_cb fn, check_cb fn) -> i64` | `io alloc abort` | One hooked iteration: prepare hooks in registration order; if there are no pending timers and no ready events and at least one idle hook, invoke idle hooks in order and poll with timeout `0`, otherwise poll with `timeout_ms` (bounded by timers/deadlines); then invoke check hooks in order after poll returns. Callbacks have type `(fn (params u64) (ret unit) (effects io alloc abort))` and receive each slot's `ctx`. Returns ready-event count, `-1` for invalid/freed loop, nested reentry or syscall error, and `0` for stopped loops (short-circuit without invoking hooks). Hooks registered during a phase apply from the next phase/iteration; hooks unregistered before their turn are skipped. | stable (additive) |
 | `run(loop i64, timeout_ms i64, prepare_cb fn, idle_cb fn, check_cb fn) -> i64` | `io alloc abort` | Drive `run_once` iterations until stopped or an iteration fails; returns the summed ready-event count or `-1` for invalid/freed loop, nested reentry or syscall error. A stop requested in prepare/idle skips poll and check for that iteration; a stop processed during poll still runs the check phase before exit. | stable (additive) |
-| `poll(loop i64, timeout_ms i64) -> i64` | `io alloc` | Run one loop iteration: wait up to `timeout_ms` (bounded by the earliest timer or pending operation deadline), fire due timers, expire up to 64 due operations in deterministic `(deadline_ns, op_id)` order, collect I/O readiness (epoll readiness or IOCP completions), drain the wakeup eventfd and epoll post queue into ready entries up to the 128-entry cap, then dispatch ready I/O entries to pending event-driven action ops (op token = epoll token) including `anio.op_tcp` connect/accept/recv/send, leaving the ready entries visible. Internal token 0 wakeup events and IOCP key-0 wake packets are never reported; IOCP posted packets with a nonzero key are delivered as ready entries. When a stop request was applied (for example `loop_post_stop` processed in the same poll), ready state is cleared and `poll` returns `0`. Returns ready-event count (`>= 0`), `-1` on syscall wait error, and `0` on invalid/freed or stopped loops. | stable |
+| `poll(loop i64, timeout_ms i64) -> i64` | `io alloc` | Run one loop iteration: wait up to `timeout_ms` (bounded by the earliest timer or pending operation deadline), fire due timers, collect I/O readiness/completions (epoll readiness, IOCP completions or io_uring CQEs), drain the wakeup eventfd and epoll post queue into ready entries up to the 128-entry cap, dispatch ready I/O entries to pending event-driven action ops (op token = epoll token) including `anio.op_tcp` connect/accept/recv/send, leaving the ready entries visible, and then expire up to 64 still-pending operations in deterministic `(deadline_ns, op_id)` order (a completion observed in the same poll wins over a deadline that elapsed during the wait). Internal token 0 wakeup events and IOCP key-0 wake packets are never reported; IOCP posted packets with a nonzero key are delivered as ready entries. When a stop request was applied (for example `loop_post_stop` processed in the same poll), ready state is cleared and `poll` returns `0`. Returns ready-event count (`>= 0`), `-1` on syscall wait error, and `0` on invalid/freed or stopped loops. | stable |
 | `ready_count(loop i64) -> i64` | `io alloc` | Number of ready entries stored by the last `poll`; `0` for invalid/freed loops. | stable |
 | `ready_token(loop i64, index u64) -> u64` | `io alloc` | Token for ready entry `index` (timer id for timer events, user token for I/O); `0` for invalid/freed loop or out-of-range index. | stable |
 | `ready_events(loop i64, index u64) -> u32` | `io alloc` | Event mask for ready entry `index` (1/2/4/8/16 bits); `0` for invalid/freed loop or out-of-range index. | stable |
@@ -942,9 +942,11 @@ the loop thread; worker threads never touch loop state. See [OP_MODEL.md](OP_MOD
   32-bit tag collision between distinct loops is theoretically possible but
   negligible. Passing an id from one loop to another (including a freed loop)
   is rejected without touching memory.
-- **Deadline expiry.** `poll` expires pending ops whose nonzero deadline is
-  `<=` the monotonic time read after `epoll_wait`, up to 64 per poll, in
-  `(deadline_ns, op_id)` order. Expiry appends a completion (`result 0`,
+- **Deadline expiry.** After harvesting I/O completions/readiness and
+  dispatching ready action ops, `poll` expires remaining pending ops whose
+  nonzero deadline is `<=` the monotonic time read for that iteration, up to
+  64 per poll, in `(deadline_ns, op_id)` order; a completion already observed
+  in the same poll wins over a deadline that elapsed during the wait. Expiry appends a completion (`result 0`,
   `error err_timeout()`) and decrements the pending count. `poll` computes its
   wait from the earliest timer or pending op deadline; `timeout_ms == 0` stays
   non-blocking while still expiring already-due ops. If the completion queue is
@@ -969,8 +971,9 @@ the loop thread; worker threads never touch loop state. See [OP_MODEL.md](OP_MOD
 - **TCP operation semantics.** `submit_*` registers the caller-owned fd with
   `add_fd` using the op id as epoll token (user token stays in the op record)
   and attaches action metadata through `op_aux`/`op_set_aux`. One pending op
-  per fd. `poll` expires due deadlines before dispatching ready I/O; ready
-  entries remain visible in ready list with `ready_token == op_id`. Completion
+  per fd. `poll` harvests and dispatches ready I/O before expiring due deadlines, so
+  readiness observed in the same poll wins over a deadline that elapsed during
+  the wait; ready entries remain visible in ready list with `ready_token == op_id`. Completion
   or cancel unregisters the fd (never closes it); accept result is an
   unregistered caller-owned fd. Cancel appends no completion; deadline expiry
   reports `result 0, error err_timeout()`. Second finish and cancel after
@@ -1419,7 +1422,8 @@ ANLANG_ROOT=/home/zwy/AnLangCode make udp-unconnected-test # tests/anio_udp_unco
 ANLANG_ROOT=/home/zwy/AnLangCode make udp-multicast-test # tests/anio_udp_multicast_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make pipe-test     # tests/anio_pipe_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make dns-test      # tests/anio_dns_smoke.py
-ANLANG_ROOT=/home/zwy/AnLangCode make dns-cache-test # tests/anio_dns_cache_smoke.py
+ANLANG_ROOT=/home/zwy/AnLangCode make dns-cache-test # tests/anio_dns_cache_smoke.py (runs uring-eval-abort-test first)
+ANLANG_ROOT=/home/zwy/AnLangCode make uring-eval-abort-test # tests/anio_uring_eval_abort_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make net-advanced-test # tests/anio_net_advanced_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make signal-wakeup-test # tests/anio_signal_wakeup_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make loop-hooks-test # tests/anio_loop_hooks_smoke.py
@@ -1499,7 +1503,11 @@ multi-nameserver timeout fallback/retry, CNAME chain following with loop
 protection, negative cache configuration/entry kinds/purge/independent
 handles, and `resolve_with_cache` positive/NXDOMAIN/disabled-negative behaviour
 in interpreter and native modes on both epoll and io_uring (with epoll fallback
-marker when io_uring is unavailable). `make net-advanced-test` covers multiple listeners on distinct ephemeral
+marker when io_uring is unavailable). `make uring-eval-abort-test`
+(`tests/anio_uring_eval_abort_smoke.py`) deterministically queues a DNS reply,
+sleeps past the 20 ms op deadline and asserts the harvested completion wins on
+both backends while a silent peer still expires with `err_timeout()`; the
+`dns-cache-test` target runs it first (fix commit `2262d84`). `make net-advanced-test` covers multiple listeners on distinct ephemeral
 ports each served by its own loop+`std.thread` worker, four independent
 loopback client workers through `anio.op_tcp`, cross-thread `loop_post`
 ready events (FIFO tokens/events), blocked-`poll` wakeup via `loop_wake`,
@@ -1645,7 +1653,7 @@ Pre-vendor checklist for any standard-library vendor PR:
    and the diff verified idempotent.
 5. `make test`, `make negative-matrix-test`, `make tcp-test`, `make op-test`, `make op-tcp-test`,
    `make udp-test`, `make udp-unconnected-test`, `make udp-multicast-test`,
-   `make dns-test`, `make dns-cache-test`, `make net-advanced-test`,
+   `make dns-test`, `make dns-cache-test`, `make uring-eval-abort-test`, `make net-advanced-test`,
    `make signal-wakeup-test`, `make loop-hooks-test`, `make tls-transport-test`, `make uring-test`,
    `make uring-bench-test`, `make uring-busypoll-test`, `make uring-stress-test`
    and `make file-test` green

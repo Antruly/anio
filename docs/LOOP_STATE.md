@@ -356,70 +356,76 @@ and completed by `op_finish_slot` (`src/anio.anl:2493`) / `op_finish`
 
 ## dns-cache-test io_uring abort：已知现象、代码位置推测与修复方案
 
-**Known symptom (baseline, from `main` at `65c05c5`).** `make dns-cache-test`
-under the io_uring backend in interpreter mode aborts with the raw AnLang
-evaluation error:
+**Known baseline symptom (from `main` at `65c05c5`).** `make dns-cache-test`
+under the io_uring backend in interpreter mode aborted with:
 
 ```
 E_CONTROL_FLOW [EVAL] at 96167:11: program aborted
 ```
 
-This run was not repeated in this specification slice (`未重跑，原始行为见
-main 当前失败行 E_CONTROL_FLOW [EVAL] at 96167:11`). No diagnostic scripts
-were created and the engine source was not modified. The epoll baseline for
-the same cache smoke test is the one tracked by `make dns-cache-test`; the
-test entry point is [`tests/anio_dns_cache_smoke.py`](../tests/anio_dns_cache_smoke.py)
-and the cache/resolver code is in [`src/anio_dns.anl`](../src/anio_dns.anl).
+That earlier specification slice recorded the finding as `未重跑` (not rerun)
+and did not modify the engine. The current branch reproduced and fixed it; the
+complete root cause, reproduction and verification are below.
 
-**Code-position hypotheses (unverified until reproduced).** `resolve_with_cache`
-ultimately calls `submit_query` (`src/anio_dns.anl:2027`), which uses
-`op_begin`, `add_fd` (`src/anio_dns.anl:2076`), `op_set_aux`
-(`src/anio_dns.anl:2083`) and `finish_or_fail` on an op-model deadline; the
-blocking helper polls via `poll` (`src/anio_dns.anl:2192`). On an io_uring
-loop this path intersects with the loop state block fields for pending ops and
-uring request slots (`src/anio.anl:4791`, `src/anio.anl:1023`). Candidate
-causes, in order of plausibility:
+**Reproduced root cause (resolved in commit `2262d84bef9d35404e64f6b8bf1d0e428f8ae9f1`).**
 
-1. **AnLang control-flow defect on a rare interpreter path**, not a crash in
-   a syscall: `E_CONTROL_FLOW [EVAL]` is an AnLang VM/evaluator error raised
-   at a bytecode offset, so the most likely source is a function shape
-   reached only by the cache + io_uring combination (for example the nested
-   conditionals in `submit_query`/`finish_or_fail` or the generated smoke
-   harness) hitting an evaluator/codegen control-flow check. The offset
-   `96167:11` should be mapped back to the generated program once reproduced.
-2. **Op/request slot state collision**: DNS query ops use action code `5`
-   with a loop-owned connected UDP socket; on io_uring, a stale request-slot
-   or timeout record reading zeroed/garbage op fields could send the action
-   dispatcher down an unexpected branch (and then abort at a control-flow
-   merge). This would be consistent with the abort appearing only with the
-   io_uring backend.
-3. **Cleanup-path return after `add_fd`/`op_set_aux` failure**: failure
-   rollback paths in `submit_query` (`src/anio_dns.anl:2047-2089`) contain
-   nested `if`/`return` blocks; an existing control-flow imbalance there
-   would be hit only when the io_uring setup path returns a different error
-   sequence than epoll.
+- Failure path: the abort is not a loop state-block corruption, an io_uring
+  request-slot collision, or an AnLang code-generation defect. `E_CONTROL_FLOW
+  [EVAL] ... program aborted` comes from an `abort` terminator in the AnLang
+  test harness assertion (stdlib `std.testing`), reached when the DNS cache
+  smoke test's `op_error == 0` / `take_result > 0` assertion failed.
+- The operation returned `state 2`, `error 110` (`err_timeout()`), `result 0`
+  and cleared `aux0`/`aux1`; the DNS UDP reply had in fact already arrived.
+- In `poll_io_uring` (`src/anio.anl:4751`), `poll_iocp`
+  (`src/anio.anl:4172`) and the epoll `poll` path (`src/anio.anl:4942`),
+  `op_expire_due` ran **before** harvesting CQEs/readiness and dispatching
+  action ops. In interpreter mode `submit_query` plus one `poll_io_uring`
+  iteration (registration/table scans and interpreter call overhead) can take
+  longer than the operation's 1000 ms deadline, so an already-queued DNS reply
+  CQE was discarded and replaced by deadline expiry. The failing assertion
+  then aborted the interpreter program with `E_CONTROL_FLOW [EVAL]`.
+- Minimal reproduction (before the fix):
 
-**Fix plan (future slice, not executed here).**
+```
+$ cd /home/zwy/dev/anio-wt/anio-uring-eval-abort
+$ ANLANG_ROOT=/home/zwy/AnLangCode make dns-cache-test
+resolve_paths/io_uring/interpreter failed rc=1
+backend=3
+E_CONTROL_FLOW [EVAL] at 99795:11: program aborted
+```
 
-- Reproduce narrowly: run the cache smoke in interpreter + native with
-  `ANIO_BACKEND=io_uring` and `ANIO_BACKEND=epoll`, and map bytecode offset
-  `96167:11` to the AnLang source function using the compiler's location
-  metadata; confirm whether the epoll path passes and whether the abort occurs
-  before or after the first `poll`.
-- If the offset maps to an evaluator/codegen defect, split the affected
-  helper into smaller functions and add a focused regression program to
-  `tests/anio_dns_cache_smoke.py` (or a dedicated smoke) that exercises the
-  exact op/action-5 sequence; report the compiler defect upstream rather than
-  working around it in `src/anio.anl`.
-- If the offset maps to loop/op state, fix the ownership/lifecycle bug under
-  this specification (validated state access, explicit pending substate,
-  request slot generation check) and add a regression assertion that the
-  DNS query completes or times out with `state 2`, `error == 110` on timeout,
-  and no leaked fd/buffer across repeated cache lookups on both epoll and
-  io_uring.
-- Gate: `make dns-cache-test` must exit `0` in interpreter and native on both
-  backends before this item is marked resolved; until then it stays on the
-  blocked list in [ROADMAP.md](ROADMAP.md) and is not claimed in evidence.
+  and the deterministic deadline-race smoke before the fix:
+
+```
+$ ANLANG_ROOT=/home/zwy/AnLangCode make uring-eval-abort-test
+epoll/interpreter failed rc=1
+backend=1
+E_CONTROL_FLOW [EVAL] at 99863:11: program aborted
+```
+
+**Fix.** Poll now fires due timers, harvests I/O completions/readiness
+(epoll readiness, IOCP completions, io_uring CQEs) and dispatches ready action
+ops **before** calling `op_expire_due` in all three backends, preserving
+backend parity and existing timeout semantics: a completion observed in the
+same poll wins over a deadline that elapsed during the wait, while an operation
+with no observed completion still expires with `result == 0`,
+`error == err_timeout()`. No loop state-block fields, io_uring request-slot
+layouts or public API signatures changed.
+
+**Regression coverage and raw evidence.** New
+[`tests/anio_uring_eval_abort_smoke.py`](../tests/anio_uring_eval_abort_smoke.py)
+(`make uring-eval-abort-test`, also a prerequisite of `make dns-cache-test`)
+uses a local UDP DNS mock plus a silent peer, sleeps past a 20 ms deadline with
+the reply already queued, and asserts the reply completes the op with
+`error 0` on epoll/io_uring in interpreter/native modes while the silent peer
+still completes with `error 110`. Post-fix raw lines:
+
+```
+$ ANLANG_ROOT=/home/zwy/AnLangCode make uring-eval-abort-test
+anio uring eval abort smoke ok (interpreter + native, backends=[1, 3], backend runs=[1, 1, 3, 3], mock queries=4, silent queries=4)
+$ ANLANG_ROOT=/home/zwy/AnLangCode make dns-cache-test
+anio dns cache smoke ok (interpreter + native, backends=[1, 3], mock queries=88, dropped=12, silent queries=8)
+```
 
 ## 迁移阶段拆分与回归门禁
 
@@ -435,7 +441,7 @@ cover both unless noted.
 | P2 | Add the 64-slot multi-loop handle table, opaque handle encoding behind one validation entry point, `EMFILE` at capacity and invalid-handle `EINVAL` rules | `make test`, `make mem-test`, `make negative-matrix-test`, `make net-advanced-test`, `make uring-test` |
 | P3 | Replace the timer min-heap with the hierarchical timing wheel and shared `timer_advance`/`fire_due`; wire io_uring timeout wake hints to the shared expiry path | `make test`, `make op-test`, `make op-tcp-test`, `make uring-test`, `make uring-opt-test`, `make uring-file-test`, `make parity-fuzz-test` |
 | P4 | Normalize pending-op substates, completion backpressure and terminal-transition rules across epoll/IOCP/io_uring; make completion/op_id reuse explicit | `make op-test`, `make op-tcp-test`, `make dns-test`, `make net-advanced-test`, `make uring-test`, `make uring-multishot-test`, `make uring-link-test`, `make parity-fuzz-test` |
-| P5 | Resolve the `dns-cache-test` io_uring abort per the plan above and unblock it | `make dns-cache-test`, `make dns-test`, `make uring-test`, `make parity-fuzz-test`, `make negative-matrix-test` |
+| P5 (done in `2262d84`) | Resolve the `dns-cache-test` io_uring abort per the root cause above (harvest/dispatch before op expiry; regression smoke `tests/anio_uring_eval_abort_smoke.py`) and unblock it | `make uring-eval-abort-test`, `make dns-cache-test`, `make dns-test`, `make uring-test`, `make parity-fuzz-test`, `make negative-matrix-test` |
 
 Additional cross-cutting gates: after any engine phase run `make file-test`,
 `make uring-file-fixed-test`, `make signal-wakeup-test` and
@@ -471,8 +477,8 @@ reproducible `bench/` files and Phase 1 parity evidence per
 
 **Non-goals for this slice and the listed phases.**
 
-- No change to `src/anio.anl` engine behaviour in this specification-only
-  slice; no fix or reproduction of the `dns-cache-test` abort here.
+- P0 of the migration was specification-only; the `dns-cache-test` abort
+  was later reproduced and fixed in `2262d84` as recorded above.
 - No C/C++ engine implementation, no new AnLangCode syscall primitives, no
   C `malloc` or exported raw pointers.
 - No kqueue implementation, no new public callback API, and no Phase 2

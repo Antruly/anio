@@ -229,11 +229,17 @@ finished work).
   Overflowing millisecond-to-nanosecond conversion (`deadline_ms >
   18446744073709`) or absolute deadline addition is rejected with `-1` without
   creating an operation.
-- **`poll(loop, timeout_ms)` expiry**: after `epoll_wait` returns, `poll` reads
-  the current monotonic time and expires pending operations whose stored
-  deadline is nonzero and `<= now`. Existing loop timers fire in the same
-  iteration; operation expiry does not emit ready events and does not change
-  the `poll` return value (the ready-event count).
+- **`poll(loop, timeout_ms)` expiry**: after the backend wait returns, `poll`
+  fires due timers, collects I/O readiness/completions (epoll readiness, IOCP
+  completions, io_uring CQEs) and dispatches ready action ops, then reads the
+  current monotonic time and expires operations that remain pending whose
+  stored deadline is nonzero and `<= now`. A completion observed in the same
+  poll therefore wins over a deadline that elapsed during the wait (for
+  example an already-queued DNS reply CQE when a slow interpreter iteration
+  crosses the operation deadline); operations with no observed completion
+  still expire with `result == 0`, `error == err_timeout()`. Existing loop
+  timers fire in the same iteration; operation expiry does not emit ready
+  events and does not change the `poll` return value (the ready-event count).
 - **Deterministic order**: expired operations are emitted in
   `(deadline_ns ascending, op_id ascending)` order. Up to 64 operations are
   expired per `poll`; if more are due, the remaining operations stay pending
