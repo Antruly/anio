@@ -11,7 +11,10 @@ window slice), POSIX signal-wakeup and async-file surfaces — baseline snapshot
 opt-in io_uring, multishot/provided-buffer io_uring,
 SQPOLL/SINGLE_ISSUER/deferred-taskrun loop options, busy-poll io_uring
 and regular-file io_uring operations, signal-wakeup and async-file surfaces
-added 2026-12-22.
+added 2026-12-22; the negative-case and
+error-code matrix evidence slice (`tests/anio_negative_matrix_smoke.py`,
+`make negative-matrix-test`) is a test/evidence addition with no engine or
+API semantics change.
 This document is the normative statement of the public surface `std.anio` and
 other AnLang callers may depend on. "Stable" means the module ids, exported
 function names, parameter and return types, effect sets, sentinel return
@@ -710,6 +713,20 @@ the loop thread; worker threads never touch loop state. See [OP_MODEL.md](OP_MOD
   unknown timer ids are rejected with the sentinel above without a new syscall.
   `add_fd`/`remove_fd` and `poll` pass through the underlying epoll error state;
   callers that need the errno value must query it immediately.
+- **Negative-case/error-code matrix.** The stable negative behavior of the
+  public surface is verified by `make negative-matrix-test`
+  (`tests/anio_negative_matrix_smoke.py`): each case asserts its documented
+  sentinel (`0`, `-1`, `false`, empty string) and errno/error code
+  (`0` for no-errno validation rejects; OS errno values such as `EINVAL=22`,
+  `EBADF=9`, `ENOENT=2`, `EEXIST=17`, `ENOSYS=38`; completion errors such as
+  `err_timeout()=110`) plus per-case invariants (fd count does not increase;
+  pending ops, timers and completions return to zero). io_uring operations on
+  an epoll loop return `-1`/`false` with `ENOSYS` (unavailable feature/backend
+  masks or capability bits return `EINVAL`); `ANIO_IO_URING_DISABLE=1` makes
+  the probe return `ENOSYS` and loop creation fall back to epoll with
+  `loop_fallback_error=ENOSYS` and reason `1`. The program prints
+  `NEG_CASE ok=<api>.<case> errno=<n>` per case and `NEG_MATRIX_OK cases=N`
+  with identical interpreter/native output (ASan/LSan when available).
 - **Completion error codes are explicit values.** `err_timeout()` returns
   `110` (`ANIO_ERR_TIMEOUT`); `poll` deadline expiry appends a completion with
   `result == 0`, `error == 110`, and marks the op completed with the same
@@ -1302,6 +1319,7 @@ The stable surface is checked by the repository tests:
 ```sh
 cd /home/zwy/dev/anio
 ANLANG_ROOT=/home/zwy/AnLangCode make test      # tests/anio_timer_smoke.py
+ANLANG_ROOT=/home/zwy/AnLangCode make negative-matrix-test # tests/anio_negative_matrix_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make tcp-test  # tests/anio_tcp_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make op-test       # tests/anio_op_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make op-tcp-test   # tests/anio_op_tcp_smoke.py
@@ -1321,6 +1339,18 @@ ANLANG_ROOT=/home/zwy/AnLangCode make bench-matrix-test # tests/anio_bench_matri
 ANLANG_ROOT=/home/zwy/AnLangCode make uring-bench-test # tests/anio_uring_bench_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make uring-busypoll-test # tests/anio_uring_busypoll_smoke.py
 ```
+
+`make negative-matrix-test` runs `tests/anio_negative_matrix_smoke.py` in
+interpreter and native modes with identical line-by-line output and a native
+AddressSanitizer/LeakSanitizer pass when `libasan` is available. Its
+table-driven generated program contains 104 negative/boundary cases across
+loop invalid/freed/forged handles, timers, op model unknown/cancelled ids, fd
+duplicate/unknown/out-of-range registration, io_uring-on-epoll `ENOSYS`/`EINVAL`
+and `ANIO_IO_URING_DISABLE=1` fallback, signal invalid signals/duplicate
+unregister, DNS invalid hostnames/timeouts, UDP/TCP invalid addresses/ports/fds
+and worker invalid parameters; every case asserts its stable return/errno and
+fd/pending/timer/completion invariants and prints `NEG_CASE ok=<api>.<case>
+errno=<n>` followed by `NEG_MATRIX_OK cases=104`.
 
 `make test` builds and runs an interpreter and native AnLang program covering
 one-shot timers, repeating timers, cancellation, ordering, timeout, stop-before
@@ -1507,7 +1537,7 @@ Pre-vendor checklist for any standard-library vendor PR:
 4. Vendored snapshot sha recorded; `anlang/scripts/vendor_anio.sh <sha>` run
    in AnLangCode, headers updated to `; vendored from Antruly/anio @ <sha>`,
    and the diff verified idempotent.
-5. `make test`, `make tcp-test`, `make op-test`, `make op-tcp-test`,
+5. `make test`, `make negative-matrix-test`, `make tcp-test`, `make op-test`, `make op-tcp-test`,
    `make dns-test`, `make dns-cache-test`, `make net-advanced-test`,
    `make signal-wakeup-test`, `make tls-transport-test`, `make uring-test`,
    `make uring-bench-test`, `make uring-busypoll-test`, `make uring-stress-test`

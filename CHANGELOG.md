@@ -46,6 +46,25 @@ Entries are generated from conventional commit subjects.
   `docs/API.md` and `docs/OP_MODEL.md` evidence notes. Existing assertions in
   `tests/anio_evidence_smoke.py` are unchanged.
 
+- Negative-case and error-code matrix evidence slice (test/evidence only, no
+  engine or public API semantics change): `tests/anio_negative_matrix_smoke.py`
+  and `make negative-matrix-test` generate a table-driven pure-AnLang program
+  (104 cases) covering loop invalid/negative/forged/freed handles, timer
+  invalid parameters and cancelled/fired ids, op-model unknown/cancelled/
+  cross-loop/freed ids and bad deadlines, fd duplicate/unknown/out-of-range
+  registration, io_uring `ENOSYS`/`EINVAL` behavior on an epoll backend and
+  `ANIO_IO_URING_DISABLE=1` probe/loop fallback, signal invalid signals and
+  duplicate unregistration, DNS invalid hostnames/resolver bounds/negative
+  timeout/invalid nameserver completion and deadline expiry (`err_timeout=110`),
+  UDP/TCP invalid addresses/ports/fds, and worker invalid/freed/stopped loop
+  parameters. Each case asserts its stable return sentinel and errno/error
+  code plus fd non-growth and zero pending-op/timer/completion invariants, and
+  prints `NEG_CASE ok=<api>.<case> errno=<n>` followed by
+  `NEG_MATRIX_OK cases=104`. Interpreter and native (`clang build`) outputs
+  are compared line by line with an AddressSanitizer/LeakSanitizer native pass
+  when `libasan` is available. Updated `docs/API.md`, `docs/STABLE_API.md`,
+  `docs/OP_MODEL.md` and `docs/CHANGELOG.md`; existing tests and expectations
+  are unchanged.
 - Pure-AnLang Linux io_uring loop-option slice (no C/C++ engine code, no new
   AnLangCode primitive): `loop_new_uring_opts(features, batch_size)` adds
   explicit opt-in bits `64` `SINGLE_ISSUER` and `128` deferred taskrun

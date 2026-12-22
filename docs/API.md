@@ -165,6 +165,17 @@ io_uring.
   expose completion result, mapped error, bound op id and received bytes for
   IOCP and io_uring completions; they are `0`/empty for timers and epoll
   readiness entries (io_uring legacy `submit_recv` fills `ready_data`).
+- Negative validation and error codes: validation failures in the loop module
+  (invalid/freed/forged loop handles, unknown/negative timer ids or op ids,
+  duplicate/zero fd registration arguments) return their documented sentinel
+  (`0`, `-1` or `false`) without setting errno. OS-backed failures preserve the
+  positive errno (`EINVAL=22`, `EBADF=9`, `ENOENT=2`, `EEXIST=17`,
+  `ENOSYS=38`), completion errors carry `err_timeout()=110` or the positive
+  POSIX errno, and io_uring operations on an epoll loop fail with `-1`/`false`
+  and `ENOSYS` (invalid feature masks/backends fail with `0`/`EINVAL`).
+  `make negative-matrix-test` verifies the table-driven matrix and records
+  each case as `NEG_CASE ok=<api>.<case> errno=<n>` plus
+  `NEG_MATRIX_OK cases=N`.
 
 ## Functions
 
@@ -1016,6 +1027,28 @@ Windows IOCP uses `iocp_create`, `iocp_associate`, `iocp_wait`,
 `iocp_recv_data` (the post/cancel builtins are exported by AnLangCode main).
 They validate fds/handles and preserve errno; epoll ready events are
 thread-local in the runtime. See [IOCP.md](IOCP.md).
+
+## Negative-case and error-code matrix
+
+`make negative-matrix-test` (`tests/anio_negative_matrix_smoke.py`) generates
+one table-driven AnLang program from a per-case specification table and runs it
+in interpreter and native modes with byte-for-byte identical output (plus an
+AddressSanitizer/LeakSanitizer native pass when `libasan` is available). Each
+case asserts its stable return sentinel and errno/error code and enforces the
+per-case invariants that `/proc/self/fd` does not grow and pending ops,
+pending timers and queued completions return to zero. The 104 cases cover:
+
+| Area | Negative cases and stable error codes |
+| --- | --- |
+| loop | `0`/negative/forged/freed handles return `0`/`-1`/`false` (`errno=0`); invalid provider `99` and unknown `ANIO_BACKEND` fail `0` with `EINVAL` (22); stopped-loop start/post/shutdown rejection |
+| timer | invalid/freed loops, unknown/zero/negative/cancelled/fired/repeat ids (`0`/`false`/`false`, `errno=0`) |
+| op model | unknown/negative/zero/cross-loop/freed ids, cancelled/completed terminals, negative/overflow deadline (`-1`), out-of-range aux (`0`) |
+| fd | duplicate add `false`/`EEXIST` (17), negative/zero-token/zero-mask `false` (`errno=0`), closed/out-of-range fd `false`/`EBADF` (9), unknown/double remove `false`/`ENOENT` (2) |
+| io_uring on epoll | `submit_read/write/poll/close/timeout/nop`, `uring_setup_buf_ring`, multishot/register/busy-poll return `-1`/`false` with `ENOSYS` (38); invalid backend/feature mask returns `0`/`EINVAL` and an invalid capability feature probe returns `22`/`EINVAL`; freed loop `EBADF`; `ANIO_IO_URING_DISABLE=1` makes probe `ENOSYS` and `loop_new_uring_opts` fall back to epoll with provider `3`, `loop_fallback_error=ENOSYS`, reason `1` and working epoll timers |
+| signal | invalid signals `0`/`-1`/`65`/`SIGKILL(9)`/`SIGSTOP(19)` -> `0`/`EINVAL` (22); invalid/freed loops `errno=0`; non-signal op id rejected; duplicate unregister of the same watch returns `false` with `errno=0` |
+| DNS | empty/dot/double-dot/bad-byte/64-byte-label/overlong hosts and bad qtype -> `""`; resolver bound/duplicate validation `0`/`false`; invalid loop/host/negative timeout `-1`; bad nameserver completes `result -1`/`error EINVAL`; silent endpoint expires with `result 0`/`error err_timeout()=110` |
+| UDP/TCP | invalid address/port `-1`/`false` with `EINVAL` (22); invalid fd `-1`/`false`/empty with `EBADF` (9) |
+| worker | invalid/negative/freed/stopped loop handles `-1`/`0`; zero poll budget `0`; shutdown cancels pending op/timer to zero |
 
 ## Performance verification (benchmark matrix)
 

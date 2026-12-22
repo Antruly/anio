@@ -293,6 +293,12 @@ and errors supplied to `op_finish` are caller-defined `i64` values and are
 returned unchanged. Validation failures use the documented sentinels (`-1`,
 `false`, `0`) rather than errno; loop-module operations do not set or read
 errno. `anio.tcp` error reporting through `last_errno()` is unchanged.
+`make negative-matrix-test` (`tests/anio_negative_matrix_smoke.py`) pins the
+stable negative sentinel/errno matrix for unknown/cancelled/cross-loop/freed op
+ids, invalid deadlines, timers, fd registration, io_uring epoll/fallback
+errors, signal watches, DNS, UDP/TCP and worker helpers, including
+`err_timeout()=110` deadline expiry and `ENOSYS`/`EINVAL`/`EBADF`/`EEXIST`/
+`ENOENT` errno expectations.
 `anio.file` reports positive POSIX errno values in the completion/op `error`
 field (`ENOENT`/`EACCES`/`EISDIR`/`EINVAL`/`EFBIG`/`EBADF`/`ENAMETOOLONG`, plus
 `ECANCELED` for queued jobs cancelled by `pool_shutdown`), with `result -1`;
@@ -563,6 +569,7 @@ programs in interpreter and native modes (plus AddressSanitizer passes when
 
 ```sh
 ANLANG_ROOT=/home/zwy/AnLangCode make op-test
+ANLANG_ROOT=/home/zwy/AnLangCode make negative-matrix-test
 ANLANG_ROOT=/home/zwy/AnLangCode make mem-test
 ANLANG_ROOT=/home/zwy/AnLangCode make uring-test
 ANLANG_ROOT=/home/zwy/AnLangCode make uring-stress-test
@@ -575,7 +582,12 @@ invalid/overflowing deadlines; 30 ms deadline expiry with `err_timeout()`;
 non-blocking and bounded `poll` wait; two deadlines and equal-deadline
 ordering; monotonic never-reused ids; timer/`add_fd`/`remove_fd` integration
 with the op table active; and 1000 begin/cancel/finish cycles with pending and
-completion counts returning to zero.
+completion counts returning to zero. `make negative-matrix-test` additionally
+runs the table-driven negative/error-code matrix in interpreter and native
+modes with identical output (and ASan/LSan when available), asserting
+per-case sentinels, errno/error codes, fd count non-growth and pending/timer/
+completion zero invariants and printing `NEG_CASE ok=<api>.<case> errno=<n>`
+plus `NEG_MATRIX_OK cases=N`.
 
 Cross-platform op-model evidence (Linux epoll interpreter+native and Windows
 10 IOCP interpreter on the VM, including op deadline/cancel checks) is recorded
