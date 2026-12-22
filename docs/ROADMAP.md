@@ -147,6 +147,20 @@ keeps the functional/security gates green.
   (`make uring-busypoll-test`) in interpreter and native modes with
   ASan/LSan when available. Full Phase 2 still requires the remaining bullets
   and three workload classes.
+- Deterministic randomized op-model parity fuzz: `bench/anl/anio_parity_fuzz.anl`
+  executes the same fixed-seed pseudo-random operation sequence on an epoll
+  loop and an io_uring loop (or `ANIO_IO_URING_DISABLE=1` epoll fallback) and
+  compares per-step ready/completion digests, error codes, timer/op counters
+  and fd-leak invariants. `make parity-fuzz-test` covers the full 16-seed x
+  104-step corpus natively (`PARITY_FUZZ seeds=16 steps=1664 mismatches=0`),
+  an interpreter/native parity prefix (4 seeds x 12 steps, bounded by the
+  evaluator's 1,000,000-step limit), and the explicit epoll fallback path. The
+  op model excludes direct drains of a registered fd between readiness polls
+  because io_uring one-shot `POLL_ADD` latches readiness in a queued CQE while
+  epoll re-evaluates level-triggered readiness after a drain; registered-fd
+  readiness is observed through explicit poll steps. This is a functional
+  conformance gate for the Phase 2 io_uring opt-in path, not a new performance
+  claim.
 
 ### Windows / IOCP + WinAPI
 
@@ -191,6 +205,17 @@ keeps the functional/security gates green.
   ≥ +50%; or geometric mean latency reduction ≥ 30% with no regression in the
   other dimension beyond noise. If a target is missed, the report says so with
   the measured numbers — no claim without a result file.
+
+### Phase 2 evidence
+
+Observed on Linux 7.3.0-15-generic (2026-12-22), interpreter + native:
+`make parity-fuzz-test` runs the native full corpus with
+`PARITY_BACKEND requested=3 actual=3 fallback_errno=0`,
+`PARITY_FUZZ seeds=16 steps=1664 mismatches=0`, then verifies
+interpreter/native output equality on the bounded 4x12 prefix corpus and the
+`ANIO_IO_URING_DISABLE=1` fallback (`requested=3 actual=1 fallback_errno=38`,
+same zero-mismatch scoreboard). This is parity/robustness evidence only;
+performance targets remain in `docs/BENCHMARKS.md`.
 
 ## AnLang integration
 

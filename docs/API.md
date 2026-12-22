@@ -72,6 +72,23 @@ behavior. Benchmark drivers report `backend` and `fallback_errno` from
 `loop_backend`/`loop_fallback_error` so fallback is never reported as
 io_uring.
 
+Deterministic op-model parity fuzzing lives in
+`bench/anl/anio_parity_fuzz.anl` and is run by `make parity-fuzz-test`
+(`tests/anio_parity_fuzz_smoke.py`). Each fixed seed expands to the same
+pseudo-random operation sequence on an epoll loop and a requested io_uring loop
+(falling back to epoll with a recorded errno when `ANIO_IO_URING_DISABLE=1` or
+io_uring is unavailable); per-step trace records compare operation outcomes,
+ready-event/completion digests, error codes, timer/pending counters and fd
+leak invariants, and the scoreboard prints
+`PARITY_FUZZ seeds=<N> steps=<M> mismatches=0`. The smoke test runs the full
+16x104 corpus natively, compares interpreter and native stdout on a bounded
+4x12 prefix (the interpreter evaluator caps execution at 1,000,000 steps), and
+checks the explicit epoll fallback path. The fuzz model applies one documented
+operation rule: direct drains of a registered fd are deferred because io_uring
+one-shot `POLL_ADD` latches readiness in a queued CQE while epoll re-evaluates
+level-triggered readiness after a drain; readiness for registered fds is
+observed through explicit poll steps. No public API changed for this slice.
+
 ## Types and conventions
 
 - Loop handle: opaque positive `i64` returned by `loop_new_with_backend()` or

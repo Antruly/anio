@@ -136,6 +136,22 @@ Entries are generated from conventional commit subjects.
   zero checks, interpreter/native output parity and native ASan/LSan when
   available). Updated `docs/ROADMAP.md`, `docs/OP_MODEL.md`, `docs/API.md` and
   `docs/STABLE_API.md`.
+- Deterministic randomized op-model parity fuzz slice: added
+  `bench/anl/anio_parity_fuzz.anl`, `tests/anio_parity_fuzz_smoke.py` and
+  `make parity-fuzz-test` (plus a CI step). Fixed seeds expand to identical
+  pseudo-random operation sequences executed on an epoll loop and a requested
+  io_uring loop (including the `ANIO_IO_URING_DISABLE=1` epoll fallback); each
+  step writes a canonical 13-field trace compared record-by-record for ready
+  results, completion events, errors, timer/pending counters and fd-leak
+  invariants. Native full corpus reports
+  `PARITY_FUZZ seeds=16 steps=1664 mismatches=0`; interpreter/native stdout
+  parity is checked on a bounded 4x12 prefix (the evaluator limits execution
+  to 1,000,000 steps) and the fallback path records `actual=1
+  fallback_errno=38` with zero mismatches. The driver model documents that
+  direct drains of a registered fd between readiness polls are deferred to
+  keep epoll level-triggered readiness and io_uring one-shot `POLL_ADD`
+  latching deterministic. Updated `docs/API.md` and `docs/ROADMAP.md`. No
+  public API changed.
 - Pure-AnLang Linux io_uring persistent multishot accept/recv + provided-buffer
   slice (no C/C++ engine code, no new AnLangCode primitive): `src/anio.anl`
   extends the Phase 2 raw-opt path so one armed multishot accept/recv request

@@ -1,0 +1,1474 @@
+(anl 1
+  (module anio_parity_fuzz)
+
+  (import "../../src/anio.anl"
+    (only loop_new_with_backend loop_free loop_backend loop_fallback_error
+          io_uring_probe io_uring_pending_requests
+          poll ready_count ready_token ready_events ready_result ready_error
+          ready_op
+          timer_start timer_stop timer_count
+          add_fd remove_fd event_read
+          op_begin op_finish op_cancel op_state op_token op_result op_error
+          op_pending_count completion_count completion_op completion_token
+          completion_kind completion_result completion_error clear_completions
+          submit_nop submit_read submit_write
+          loop_post loop_wake loop_stopped))
+  (import "../../src/anio_pipe.anl"
+    (only (create pipe_create) (read_fd pipe_read_fd) (write_fd pipe_write_fd)
+          (read pipe_read) (write pipe_write) (close_pair pipe_close_pair)))
+  (import "std/os.anl"
+    (only (errno os_errno) (write os_write) fd_get_cloexec))
+  (import "std/errno.anl" (only enosys ebadf einval enoent))
+  (import "std/env.anl" (only (get env_get)))
+  (import "std/string.anl"
+    (only println_string parse_u64_or split_count split_part
+          format_u64 format_i64 concat))
+  (import "std/io.anl" (only println_u64 println_i64))
+
+  ; Deterministic cross-backend op-model parity fuzzer.
+  ;
+  ; Each fixed seed expands to a pseudo-random operation sequence that is
+  ; executed on two loops in the same process: an explicit epoll loop
+  ; (backend 1) and a requested io_uring loop (backend 3, which falls back to
+  ; epoll with a recorded errno when io_uring is unavailable or
+  ; ANIO_IO_URING_DISABLE=1 is set). Every step writes a canonical 13-field
+  ; trace record (op, args, operation outcome, ready-event digest,
+  ; completion-queue digest, timer/pending counters, self-check flag); the two
+  ; traces are compared record-by-record.
+  ;
+  ; io_uring-only submission helpers (submit_nop/submit_read/submit_write) are
+  ; called identically on both loops. Their documented capability contract is
+  ; canonicalized into the shared trace: epoll/fallback must return
+  ; -1/ENOSYS, io_uring must return a positive op id and complete with the
+  ; expected result/error/ready entry; any deviation flips the canonical
+  ; outcome and is reported as a mismatch. Their pending requests and
+  ; completion/ready records are filtered from the shared counters/digests so
+  ; shared loop invariants remain directly comparable.
+  ;
+  ; On the first mismatch the built-in minimizer performs prefix binary search
+  ; followed by greedy single-step deletion, then prints the minimized
+  ; reproducible sequence (seed + op:a:b;... env string) and exits non-zero.
+
+  (fn all_ones (params) (ret u64) (effects)
+    (return (const u64 18446744073709551615)))
+
+  (fn rec_bytes (params) (ret u64) (effects)
+    (return (const u64 104)))
+
+  (fn rec_fields (params) (ret u64) (effects)
+    (return (const u64 13)))
+
+  (fn mix
+    (params (h u64) (v u64)) (ret u64) (effects)
+    (return (bxor (mul h (const u64 1099511628211)) v)))
+
+  (fn rec_store
+    (params (tr i64) (idx u64)
+            (f0 u64) (f1 u64) (f2 u64) (f3 u64) (f4 u64) (f5 u64) (f6 u64)
+            (f7 u64) (f8 u64) (f9 u64) (f10 u64) (f11 u64) (f12 u64))
+    (ret unit) (effects alloc)
+    (let base (mul idx (const u64 104)))
+    (let w0 (bytes.store_u64_le tr base f0))
+    (let w1 (bytes.store_u64_le tr (add base (const u64 8)) f1))
+    (let w2 (bytes.store_u64_le tr (add base (const u64 16)) f2))
+    (let w3 (bytes.store_u64_le tr (add base (const u64 24)) f3))
+    (let w4 (bytes.store_u64_le tr (add base (const u64 32)) f4))
+    (let w5 (bytes.store_u64_le tr (add base (const u64 40)) f5))
+    (let w6 (bytes.store_u64_le tr (add base (const u64 48)) f6))
+    (let w7 (bytes.store_u64_le tr (add base (const u64 56)) f7))
+    (let w8 (bytes.store_u64_le tr (add base (const u64 64)) f8))
+    (let w9 (bytes.store_u64_le tr (add base (const u64 72)) f9))
+    (let w10 (bytes.store_u64_le tr (add base (const u64 80)) f10))
+    (let w11 (bytes.store_u64_le tr (add base (const u64 88)) f11))
+    (let w12 (bytes.store_u64_le tr (add base (const u64 96)) f12))
+    (return (const unit)))
+
+  (fn rec_load
+    (params (tr i64) (idx u64) (fld u64)) (ret u64) (effects alloc)
+    (return (bytes.load_u64_le tr
+              (add (mul idx (const u64 104)) (mul fld (const u64 8)))
+              (const u64 0))))
+
+  (fn res_set
+    (params (res i64) (o0 u64) (o1 u64) (o2 u64) (ok bool)) (ret unit)
+    (effects alloc)
+    (let w0 (bytes.store_u64_le res (const u64 0) o0))
+    (let w1 (bytes.store_u64_le res (const u64 8) o1))
+    (let w2 (bytes.store_u64_le res (const u64 16) o2))
+    (let w3 (bytes.store_u64_le res (const u64 24)
+                (select ok (const u64 1) (const u64 0))))
+    (return (const unit)))
+
+  (fn cap_put
+    (params (cap i64) (idx u64) (id u64) (kind u64) (token u64)
+            (exp_res u64) (exp_ev u64))
+    (ret unit) (effects alloc)
+    (let base (mul idx (const u64 64)))
+    (let w0 (bytes.store_u64_le cap base id))
+    (let w1 (bytes.store_u64_le cap (add base (const u64 8)) kind))
+    (let w2 (bytes.store_u64_le cap (add base (const u64 16)) token))
+    (let w3 (bytes.store_u64_le cap (add base (const u64 24)) exp_res))
+    (let w4 (bytes.store_u64_le cap (add base (const u64 32)) exp_ev))
+    (let w5 (bytes.store_u64_le cap (add base (const u64 40)) (const u64 0)))
+    (let w6 (bytes.store_u64_le cap (add base (const u64 48)) (const u64 0)))
+    (let w7 (bytes.store_u64_le cap (add base (const u64 56)) (const u64 0)))
+    (return (const unit)))
+
+  (fn cap_get
+    (params (cap i64) (idx u64) (off u64)) (ret u64) (effects alloc)
+    (return (bytes.load_u64_le cap (add (mul idx (const u64 64)) off)
+              (const u64 0))))
+
+  (fn cap_find
+    (params (cap i64) (count u64) (opid u64)) (ret i64) (effects alloc)
+    (let i (const u64 0))
+    (let found (const i64 -1))
+    (while (and (lt i count) (lt found (const i64 0))) (do
+      (let cid (call cap_get cap i (const u64 0)))
+      (if (eq cid opid)
+        (do (set found (cast wrap i64 i)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return found))
+
+  (fn count_fds (params) (ret u64) (effects io alloc)
+    ; Count open descriptors in the low fd table without importing std.fs.
+    (let i (const i64 0))
+    (let n (const u64 0))
+    (while (lt i (const i64 32)) (do
+      (let r (call fd_get_cloexec i))
+      (if (ge r (const i64 0))
+        (do (set n (add n (const u64 1))))
+        (do))
+      (set i (add i (const i64 1)))))
+    (return n))
+
+  (fn say
+    (params (s string)) (ret unit) (effects io alloc)
+    (let ln (call concat s "\n"))
+    (let w (call os_write (const i64 1) ln))
+    (return (const unit)))
+
+  ; --- per-step operation handlers ----------------------------------------
+
+  (fn op_timer_add
+    (params (loop i64) (tmr i64) (res i64) (a u64) (b u64))
+    (ret unit) (effects io alloc)
+    (let slot (const u64 0))
+    (let s (const u64 0))
+    (let free (const bool false))
+    (while (and (lt s (const u64 8)) (not free)) (do
+      (let tv (bytes.load_u64_le tmr (mul s (const u64 8)) (const u64 0)))
+      (if (eq tv (const u64 0))
+        (do
+          (set slot s)
+          (set free (const bool true)))
+        (do))
+      (set s (add s (const u64 1)))))
+    (if free
+      (do
+        (let is_far (ne (band b (const u64 1)) (const u64 0)))
+        (let delay (select is_far (const u64 60000) (const u64 0)))
+        (let tid (call timer_start loop delay (const u64 0)))
+        (if (gt tid (const i64 0))
+          (do
+            (let st (bytes.store_u64_le tmr (mul slot (const u64 8))
+                        (cast wrap u64 tid)))
+            (call res_set res (const u64 1) (cast wrap u64 tid) (const u64 0)
+                  (const bool true)))
+          (do
+            (call res_set res (const u64 0) (const u64 0) (const u64 0)
+                  (const bool false)))))
+      (do
+        ; All 8 slots occupied: skip deterministically on both backends.
+        (call res_set res (const u64 2) (const u64 0) (const u64 0)
+              (const bool true))))
+    (return (const unit)))
+
+  (fn op_timer_cancel
+    (params (loop i64) (tmr i64) (res i64) (a u64))
+    (ret unit) (effects io alloc)
+    (let slot (band a (const u64 7)))
+    (let tid (bytes.load_u64_le tmr (mul slot (const u64 8)) (const u64 0)))
+    (if (ne tid (const u64 0))
+      (do
+        (let stopped (call timer_stop loop (cast wrap i64 tid)))
+        (let z (bytes.store_u64_le tmr (mul slot (const u64 8)) (const u64 0)))
+        (call res_set res
+              (select stopped (const u64 1) (const u64 0))
+              tid (const u64 0) stopped))
+      (do
+        (let bad (call timer_stop loop (const i64 0)))
+        (call res_set res
+              (select bad (const u64 1) (const u64 0))
+              (const u64 0) (const u64 0) (not bad))))
+    (return (const unit)))
+
+  (fn op_fd_add
+    (params (loop i64) (sst i64) (ctx i64) (res i64) (step u64))
+    (ret unit) (effects io alloc)
+    (let rfd (cast wrap i64 (bytes.load_u64_le ctx (const u64 0) (const u64 0))))
+    (let reg (bytes.load_u64_le sst (const u64 0) (const u64 0)))
+    (if (eq reg (const u64 0))
+      (do
+        (let ok (call add_fd loop rfd (call event_read)
+                    (add (const u64 1000) step)))
+        (if ok
+          (do (let w (bytes.store_u64_le sst (const u64 0) (const u64 1))))
+          (do))
+        (call res_set res
+              (select ok (const u64 1) (const u64 0))
+              (const u64 0) (const u64 0) ok))
+      (do
+        (let dup (call add_fd loop rfd (call event_read)
+                      (add (const u64 2000) step)))
+        (call res_set res
+              (select dup (const u64 1) (const u64 0))
+              (const u64 0) (const u64 0) (not dup))))
+    (return (const unit)))
+
+  (fn op_fd_remove
+    (params (loop i64) (sst i64) (ctx i64) (res i64))
+    (ret unit) (effects io alloc)
+    (let rfd (cast wrap i64 (bytes.load_u64_le ctx (const u64 0) (const u64 0))))
+    (let reg (bytes.load_u64_le sst (const u64 0) (const u64 0)))
+    (if (ne reg (const u64 0))
+      (do
+        (let ok (call remove_fd loop rfd))
+        (if ok
+          (do (let w (bytes.store_u64_le sst (const u64 0) (const u64 0))))
+          (do))
+        (call res_set res
+              (select ok (const u64 1) (const u64 0))
+              (const u64 0) (const u64 0) ok))
+      (do
+        (let bad (call remove_fd loop rfd))
+        (call res_set res
+              (select bad (const u64 1) (const u64 0))
+              (const u64 0) (const u64 0) (not bad))))
+    (return (const unit)))
+
+  (fn op_fd_write
+    (params (ctx i64) (res i64))
+    (ret unit) (effects io alloc)
+    (let wfd (cast wrap i64 (bytes.load_u64_le ctx (const u64 8) (const u64 0))))
+    (let rc (call pipe_write wfd "x"))
+    (call res_set res (cast wrap u64 rc) (const u64 0) (const u64 0)
+          (eq rc (const i64 1)))
+    (return (const unit)))
+
+  (fn op_fd_read
+    (params (loop i64) (sst i64) (ctx i64) (res i64))
+    (ret unit) (effects io alloc)
+    (let rfd (cast wrap i64 (bytes.load_u64_le ctx (const u64 0) (const u64 0))))
+    (let reg (bytes.load_u64_le sst (const u64 0) (const u64 0)))
+    (let n (const u64 0))
+    (if (eq reg (const u64 0))
+      (do
+        (let data (call pipe_read rfd (const u64 64)))
+        (set n (str.len data)))
+      (do
+        ; Model rule: direct drains of a registered fd are excluded because
+        ; io_uring one-shot POLL_ADD latches readiness in a queued CQE while
+        ; epoll is level-triggered and re-evaluates after a drain. Leave the
+        ; bytes queued for the next readiness poll.
+        (set n (const u64 0))))
+    (call res_set res n (const u64 0) (const u64 0)
+          (le n (const u64 64)))
+    (return (const unit)))
+
+  (fn err_pick
+    (params (a u64)) (ret i64) (effects)
+    (let sel (band a (const u64 7)))
+    (let out (const i64 0))
+    (if (eq sel (const u64 1))
+      (do (set out (call enoent)))
+      (do))
+    (if (eq sel (const u64 2))
+      (do (set out (call ebadf)))
+      (do))
+    (if (eq sel (const u64 3))
+      (do (set out (call einval)))
+      (do))
+    (if (eq sel (const u64 4))
+      (do (set out (const i64 110)))
+      (do))
+    (return out))
+
+  (fn op_begin_op
+    (params (loop i64) (opb i64) (res i64) (a u64) (b u64) (step u64))
+    (ret unit) (effects io alloc)
+    (let slot (band a (const u64 3)))
+    (let off (mul slot (const u64 8)))
+    (let existing (bytes.load_u64_le opb off (const u64 0)))
+    (if (eq existing (const u64 0))
+      (do
+        (let kind (add (const u64 1) (band b (const u64 7))))
+        (let token (add (mul step (const u64 131))
+                        (band b (const u64 17))))
+        (let id (call op_begin loop (cast wrap u32 kind) token (const i64 0)))
+        (let st (call op_state loop id))
+        (let tok (call op_token loop id))
+        (if (gt id (const i64 0))
+          (do (let w (bytes.store_u64_le opb off (cast wrap u64 id))))
+          (do))
+        (call res_set res
+              (select (gt id (const i64 0)) (const u64 1) (const u64 0))
+              (cast wrap u64 st) tok
+              (and (gt id (const i64 0))
+                   (and (eq st (const u32 1)) (eq tok token)))))
+      (do
+        (let bad (call op_begin loop (const u32 1) (const u64 0)
+                      (const i64 -1)))
+        (call res_set res
+              (select (lt bad (const i64 0)) (const u64 1) (const u64 0))
+              (const u64 0) (const u64 0) (lt bad (const i64 0)))))
+    (return (const unit)))
+
+  (fn op_finish_op
+    (params (loop i64) (opb i64) (res i64) (a u64) (b u64))
+    (ret unit) (effects io alloc)
+    (let slot (band a (const u64 3)))
+    (let off (mul slot (const u64 8)))
+    (let idu (bytes.load_u64_le opb off (const u64 0)))
+    (if (ne idu (const u64 0))
+      (do
+        (let id (cast wrap i64 idu))
+        (let result (cast wrap i64 (band b (const u64 255))))
+        (let err (call err_pick a))
+        (let fin (call op_finish loop id result err))
+        (let z (bytes.store_u64_le opb off (const u64 0)))
+        (let st (call op_state loop id))
+        (let rres (call op_result loop id))
+        (let rerr (call op_error loop id))
+        (call res_set res
+              (select fin (const u64 1) (const u64 0))
+              (cast wrap u64 st)
+              (cast wrap u64 rres)
+              (and fin
+                   (and (eq st (const u32 2))
+                        (and (eq rres result) (eq rerr err))))))
+      (do
+        (let bad (call op_finish loop (const i64 0) (const i64 0)
+                      (const i64 0)))
+        (call res_set res
+              (select bad (const u64 1) (const u64 0))
+              (const u64 0) (const u64 0) (not bad))))
+    (return (const unit)))
+
+  (fn op_cancel_op
+    (params (loop i64) (opb i64) (res i64) (a u64))
+    (ret unit) (effects io alloc)
+    (let slot (band a (const u64 3)))
+    (let off (mul slot (const u64 8)))
+    (let idu (bytes.load_u64_le opb off (const u64 0)))
+    (if (ne idu (const u64 0))
+      (do
+        (let id (cast wrap i64 idu))
+        (let can (call op_cancel loop id))
+        (let z (bytes.store_u64_le opb off (const u64 0)))
+        (let st (call op_state loop id))
+        (call res_set res
+              (select can (const u64 1) (const u64 0))
+              (cast wrap u64 st) (const u64 0)
+              (and can (eq st (const u32 3)))))
+      (do
+        (let bad (call op_cancel loop (const i64 0)))
+        (call res_set res
+              (select bad (const u64 1) (const u64 0))
+              (const u64 0) (const u64 0) (not bad))))
+    (return (const unit)))
+
+  (fn op_submit_nop
+    (params (loop i64) (ctx i64) (cap i64) (sst i64) (res i64) (step u64))
+    (ret unit) (effects io alloc)
+    (let is_uring (ne (bytes.load_u64_le ctx (const u64 48) (const u64 0))
+                      (const u64 0)))
+    (let tok (add (mul step (const u64 17)) (const u64 3)))
+    (let id (call submit_nop loop tok (const i64 0)))
+    (if is_uring
+      (do
+        (let cc (bytes.load_u64_le sst (const u64 8) (const u64 0)))
+        (if (and (gt id (const i64 0)) (lt cc (const u64 128)))
+          (do
+            (call cap_put cap cc (cast wrap u64 id) (const u64 21) tok
+                  (const u64 0) (const u64 2))
+            (let w (bytes.store_u64_le sst (const u64 8)
+                        (add cc (const u64 1))))
+            (call res_set res (const u64 1) (const u64 0) (const u64 0)
+                  (const bool true)))
+          (do
+            (call res_set res (const u64 0) (const u64 0) (const u64 0)
+                  (const bool false)))))
+      (do
+        (let e (call os_errno))
+        (let good (and (eq id (const i64 -1)) (eq e (call enosys))))
+        (call res_set res
+              (select good (const u64 1) (const u64 0))
+              (const u64 0) (const u64 0) good)))
+    (return (const unit)))
+
+  (fn op_submit_read
+    (params (loop i64) (ctx i64) (cap i64) (sst i64) (res i64)
+            (a u64) (step u64))
+    (ret unit) (effects io alloc)
+    (let is_uring (ne (bytes.load_u64_le ctx (const u64 48) (const u64 0))
+                      (const u64 0)))
+    (let crfd (cast wrap i64 (bytes.load_u64_le ctx (const u64 16) (const u64 0))))
+    (let cwfd (cast wrap i64 (bytes.load_u64_le ctx (const u64 24) (const u64 0))))
+    (let rbuf (cast wrap i64
+                (bytes.load_u64_le ctx (const u64 32) (const u64 0))))
+    (let tok (add (mul step (const u64 19)) (const u64 5)))
+    (let variant (band a (const u64 7)))
+    (let dbgr (call env_get "ANIO_PARITY_DEBUG"))
+    (if (ne (str.len dbgr) (const u64 0))
+      (do
+        (call say (call concat "SR_IN variant=" (call format_u64 variant)))
+        (call say (call concat "SR_IN a=" (call format_u64 a)))
+        (call say (call concat "SR_IN uring="
+                 (select is_uring "1" "0"))))
+      (do))
+    (if (le variant (const u64 4))
+      (do
+        (let wr (call pipe_write cwfd "capdata!"))
+        (let wrok (eq wr (const i64 8)))
+        (let id1 (call submit_read loop crfd rbuf (const u64 8)
+                    (call all_ones) tok (const i64 0)))
+        (if is_uring
+          (do
+            (let cc (bytes.load_u64_le sst (const u64 8) (const u64 0)))
+            (if (and (gt id1 (const i64 0)) (lt cc (const u64 128)))
+              (do
+                (call cap_put cap cc (cast wrap u64 id1) (const u64 10) tok
+                      (const u64 8) (const u64 1))
+                (let w (bytes.store_u64_le sst (const u64 8)
+                            (add cc (const u64 1))))
+                (call res_set res (const u64 1) variant (const u64 1)
+                      (and wrok (const bool true))))
+              (do
+                (call res_set res (const u64 0) variant (const u64 1)
+                      (const bool false)))))
+          (do
+            (let e1 (call os_errno))
+            (let good1 (and (eq id1 (const i64 -1)) (eq e1 (call enosys))))
+            (call res_set res
+                  (select good1 (const u64 1) (const u64 0))
+                  variant (select good1 (const u64 1) (const u64 0))
+                  (and good1 wrok)))))
+      (do
+        (if (le variant (const u64 6))
+          (do
+            (let id2 (call submit_read loop (const i64 -1) rbuf
+                        (const u64 8) (call all_ones) tok (const i64 0)))
+            (let e2 (call os_errno))
+            (let want2 (select is_uring (call ebadf) (call enosys)))
+            (let good2 (and (eq id2 (const i64 -1)) (eq e2 want2)))
+            (call res_set res
+                  (select good2 (const u64 1) (const u64 0))
+                  variant (const u64 0) good2))
+          (do
+            (let id3 (call submit_read loop crfd rbuf (const u64 0)
+                        (call all_ones) tok (const i64 0)))
+            (let e3 (call os_errno))
+            (let want3 (select is_uring (call einval) (call enosys)))
+            (let good3 (and (eq id3 (const i64 -1)) (eq e3 want3)))
+            (call res_set res
+                  (select good3 (const u64 1) (const u64 0))
+                  variant (const u64 0) good3)))))
+    (return (const unit)))
+
+  (fn op_submit_write
+    (params (loop i64) (ctx i64) (cap i64) (sst i64) (res i64)
+            (a u64) (step u64))
+    (ret unit) (effects io alloc)
+    (let is_uring (ne (bytes.load_u64_le ctx (const u64 48) (const u64 0))
+                      (const u64 0)))
+    (let cwfd (cast wrap i64 (bytes.load_u64_le ctx (const u64 24) (const u64 0))))
+    (let wbuf (cast wrap i64
+                (bytes.load_u64_le ctx (const u64 40) (const u64 0))))
+    (let tok (add (mul step (const u64 23)) (const u64 7)))
+    (let variant (band a (const u64 7)))
+    (if (le variant (const u64 4))
+      (do
+        (let id1 (call submit_write loop cwfd wbuf (const u64 8)
+                    (call all_ones) tok (const i64 0)))
+        (if is_uring
+          (do
+            (let cc (bytes.load_u64_le sst (const u64 8) (const u64 0)))
+            (if (and (gt id1 (const i64 0)) (lt cc (const u64 128)))
+              (do
+                (call cap_put cap cc (cast wrap u64 id1) (const u64 11) tok
+                      (const u64 8) (const u64 2))
+                (let w (bytes.store_u64_le sst (const u64 8)
+                            (add cc (const u64 1))))
+                (call res_set res (const u64 1) variant (const u64 0)
+                      (const bool true)))
+              (do
+                (call res_set res (const u64 0) variant (const u64 0)
+                      (const bool false)))))
+          (do
+            (let e1 (call os_errno))
+            (let good1 (and (eq id1 (const i64 -1)) (eq e1 (call enosys))))
+            (call res_set res
+                  (select good1 (const u64 1) (const u64 0))
+                  variant (const u64 0) good1))))
+      (do
+        (if (le variant (const u64 6))
+          (do
+            (let id2 (call submit_write loop (const i64 -1) wbuf
+                        (const u64 8) (call all_ones) tok (const i64 0)))
+            (let e2 (call os_errno))
+            (let want2 (select is_uring (call ebadf) (call enosys)))
+            (let good2 (and (eq id2 (const i64 -1)) (eq e2 want2)))
+            (call res_set res
+                  (select good2 (const u64 1) (const u64 0))
+                  variant (const u64 0) good2))
+          (do
+            (let id3 (call submit_write loop cwfd wbuf (const u64 0)
+                        (call all_ones) tok (const i64 0)))
+            (let e3 (call os_errno))
+            (let want3 (select is_uring (call einval) (call enosys)))
+            (let good3 (and (eq id3 (const i64 -1)) (eq e3 want3)))
+            (call res_set res
+                  (select good3 (const u64 1) (const u64 0))
+                  variant (const u64 0) good3)))))
+    (return (const unit)))
+
+  (fn op_loop_post
+    (params (loop i64) (res i64) (b u64) (step u64))
+    (ret unit) (effects io alloc)
+    (let sel (band b (const u64 3)))
+    (let ev (select (eq sel (const u64 0)) (const u32 1)
+              (select (eq sel (const u64 1)) (const u32 2)
+                (select (eq sel (const u64 2)) (const u32 4)
+                  (const u32 1)))))
+    (let tok (add (mul step (const u64 29)) (const u64 11)))
+    (let ok (call loop_post loop tok ev))
+    (call res_set res
+          (select ok (const u64 1) (const u64 0))
+          (const u64 0) (const u64 0) ok)
+    (return (const unit)))
+
+  (fn op_negative
+    (params (loop i64) (ctx i64) (res i64) (a u64))
+    (ret unit) (effects io alloc)
+    (let variant (band a (const u64 7)))
+    (let chk (const bool true))
+    (if (eq variant (const u64 0))
+      (do
+        (let nv0 (call op_begin loop (const u32 1) (const u64 0)
+                     (const i64 -1)))
+        (set chk (eq nv0 (const i64 -1))))
+      (do))
+    (if (eq variant (const u64 1))
+      (do
+        (let nv1 (call op_finish loop (const i64 -1) (const i64 0)
+                     (const i64 0)))
+        (set chk (not nv1)))
+      (do))
+    (if (eq variant (const u64 2))
+      (do
+        (let nv2 (call op_cancel loop (const i64 0)))
+        (set chk (not nv2)))
+      (do))
+    (if (eq variant (const u64 3))
+      (do
+        (let nv3 (call timer_stop loop (const i64 0)))
+        (set chk (not nv3)))
+      (do))
+    (if (eq variant (const u64 4))
+      (do
+        (let nv4 (call add_fd loop (const i64 -1) (call event_read)
+                     (const u64 1)))
+        (set chk (not nv4)))
+      (do))
+    (if (eq variant (const u64 5))
+      (do
+        (let rfd5 (cast wrap i64 (bytes.load_u64_le ctx (const u64 0)
+                             (const u64 0))))
+        (let nv5 (call add_fd loop rfd5 (call event_read) (const u64 0)))
+        (set chk (not nv5)))
+      (do))
+    (if (eq variant (const u64 6))
+      (do
+        (let nv6 (call remove_fd loop (const i64 -1)))
+        (set chk (not nv6)))
+      (do))
+    (if (eq variant (const u64 7))
+      (do
+        (let rfd7 (cast wrap i64 (bytes.load_u64_le ctx (const u64 0)
+                             (const u64 0))))
+        (let nv7 (call add_fd loop rfd7 (const u32 0) (const u64 1)))
+        (set chk (not nv7)))
+      (do))
+    (call res_set res
+          (select chk (const u64 1) (const u64 0))
+          (const u64 0) (const u64 0) chk)
+    (return (const unit)))
+
+  (fn op_loop_wake
+    (params (loop i64) (res i64))
+    (ret unit) (effects io alloc)
+    (call loop_wake loop)
+    (let stopped (call loop_stopped loop))
+    (call res_set res
+          (select stopped (const u64 0) (const u64 1))
+          (const u64 0) (const u64 0) (not stopped))
+    (return (const unit)))
+
+  ; --- trace execution ----------------------------------------------------
+
+  (fn do_poll_step
+    (params (loop i64) (tmr i64) (cap i64) (sst i64) (res i64) (out i64)
+            (side u64))
+    (ret unit) (effects io alloc)
+    (let prc (call poll loop (const i64 0)))
+    (let rcnt (call ready_count loop))
+    (let pok (and (ge prc (const i64 0)) (eq prc rcnt)))
+    (let rh (const u64 0))
+    (let rcount (const u64 0))
+    (let ri (const u64 0))
+    (let ru (cast wrap u64 rcnt))
+    (let capc (bytes.load_u64_le sst (const u64 8) (const u64 0)))
+    (let dbgs (call env_get "ANIO_PARITY_DEBUG"))
+    (let dbgon (ne (str.len dbgs) (const u64 0)))
+    (while (lt ri ru) (do
+      (let rtok (call ready_token loop ri))
+      (let rev (call ready_events loop ri))
+      (let rrres (call ready_result loop ri))
+      (let rrerr (call ready_error loop ri))
+      (let rrop (call ready_op loop ri))
+      (let rcap (const bool false))
+      (if (and (ne rrop (const i64 0)) (gt capc (const u64 0)))
+        (do
+          (let rcf (call cap_find cap capc (cast wrap u64 rrop)))
+          (if (ge rcf (const i64 0))
+            (do
+              (let rcfu (cast wrap u64 rcf))
+              (let rmid (call cap_get cap rcfu (const u64 0)))
+              (let rmtok (call cap_get cap rcfu (const u64 16)))
+              (let rmres (call cap_get cap rcfu (const u64 24)))
+              (let rmev (call cap_get cap rcfu (const u64 32)))
+              (let rmst (call cap_get cap rcfu (const u64 40)))
+              (let rvld (and (eq rtok rmtok)
+                             (and (eq (cast wrap u64 rev) rmev)
+                                  (and (eq rrres (cast wrap i64 rmres))
+                                       (and (eq rrerr (const i64 0))
+                                            (eq (cast wrap u64 rrop) rmid))))))
+              (let rbase (mul rcfu (const u64 64)))
+              (let rws1 (bytes.store_u64_le cap (add rbase (const u64 40))
+                           (bor rmst (const u64 2))))
+              (if (not rvld)
+                (do
+                  (let rws2 (bytes.store_u64_le cap (add rbase (const u64 48))
+                               (const u64 1))))
+                (do))
+              (set rcap (const bool true)))
+            (do)))
+        (do))
+      (if (not rcap)
+        (do
+          (if dbgon
+            (do
+              (call say (call concat "READY side=" (call format_u64 side)))
+              (call say (call concat "READY tok=" (call format_u64 rtok)))
+              (call say (call concat "READY ev="
+                      (call format_u64 (cast wrap u64 rev))))
+              (call say (call concat "READY res=" (call format_i64 rrres)))
+              (call say (call concat "READY err=" (call format_i64 rrerr))))
+            (do))
+          (set rcount (add rcount (const u64 1)))
+          (let eh (call mix (const u64 1469598103934665603) rtok))
+          (set eh (call mix eh (cast wrap u64 rev)))
+          (set eh (call mix eh (cast wrap u64 rrres)))
+          (set eh (call mix eh (cast wrap u64 rrerr)))
+          (set eh (call mix eh
+                     (select (eq rrop (const i64 0))
+                             (const u64 1) (const u64 0))))
+          (set rh (add rh eh))
+          (if (ne (band rev (const u32 8)) (const u32 0))
+            (do
+              (let tsi (const u64 0))
+              (while (lt tsi (const u64 8)) (do
+                (let tvv (bytes.load_u64_le tmr (mul tsi (const u64 8))
+                            (const u64 0)))
+                (if (eq tvv rtok)
+                  (do
+                    (let zww (bytes.store_u64_le tmr (mul tsi (const u64 8))
+                                (const u64 0))))
+                  (do))
+                (set tsi (add tsi (const u64 1))))))
+            (do)))
+        (do))
+      (set ri (add ri (const u64 1)))))
+    (let wo0 (bytes.store_u64_le out (const u64 0) rcount))
+    (let wo1 (bytes.store_u64_le out (const u64 8) rh))
+    (call res_set res (const u64 0) (const u64 0) (const u64 0) pok)
+    (return (const unit)))
+
+  (fn drain_completions
+    (params (loop i64) (cap i64) (sst i64) (out i64))
+    (ret bool) (effects io alloc)
+    (let ccnt (call completion_count loop))
+    (let ccount (const u64 0))
+    (let ch (const u64 1469598103934665603))
+    (let capc (bytes.load_u64_le sst (const u64 8) (const u64 0)))
+    (let okc (const bool true))
+    (if (gt ccnt (const u64 0))
+      (do
+        (let cj (const u64 0))
+        (while (lt cj ccnt) (do
+          (let cop (call completion_op loop cj))
+          (let ctok (call completion_token loop cj))
+          (let ckind (call completion_kind loop cj))
+          (let cres (call completion_result loop cj))
+          (let cerr (call completion_error loop cj))
+          (let chit (const bool false))
+          (if (and (gt cop (const i64 0)) (gt capc (const u64 0)))
+            (do
+              (let cfi (call cap_find cap capc (cast wrap u64 cop)))
+              (if (ge cfi (const i64 0))
+                (do
+                  (let cfiu (cast wrap u64 cfi))
+                  (let cmid (call cap_get cap cfiu (const u64 0)))
+                  (let cmkind (call cap_get cap cfiu (const u64 8)))
+                  (let cmtok (call cap_get cap cfiu (const u64 16)))
+                  (let cmres (call cap_get cap cfiu (const u64 24)))
+                  (let cmst (call cap_get cap cfiu (const u64 40)))
+                  (let cvld (and (eq (cast wrap u64 ckind) cmkind)
+                                 (and (eq ctok cmtok)
+                                      (and (eq cres (cast wrap i64 cmres))
+                                           (and (eq cerr (const i64 0))
+                                                (eq (cast wrap u64 cop) cmid))))))
+                  (let cbase (mul cfiu (const u64 64)))
+                  (let cws1 (bytes.store_u64_le cap (add cbase (const u64 40))
+                               (bor cmst (const u64 1))))
+                  (if (not cvld)
+                    (do
+                      (let cws2 (bytes.store_u64_le cap
+                                   (add cbase (const u64 48))
+                                   (const u64 1))))
+                    (do))
+                  (set chit (const bool true)))
+                (do)))
+            (do))
+          (if (not chit)
+            (do
+              (set ccount (add ccount (const u64 1)))
+              (set ch (call mix ch ctok))
+              (set ch (call mix ch (cast wrap u64 ckind)))
+              (set ch (call mix ch (cast wrap u64 cres)))
+              (set ch (call mix ch (cast wrap u64 cerr)))
+              (set ch (call mix ch
+                         (select (gt cop (const i64 0))
+                                 (const u64 1) (const u64 0)))))
+            (do))
+          (set cj (add cj (const u64 1)))))
+        (let clr (call clear_completions loop))
+        (set okc (eq clr ccnt)))
+      (do))
+    (let co0 (bytes.store_u64_le out (const u64 16) ccount))
+    (let co1 (bytes.store_u64_le out (const u64 24) ch))
+    (return okc))
+
+  (fn cap_validate_poll
+    (params (cap i64) (sst i64)) (ret bool) (effects io alloc)
+    (let capc (bytes.load_u64_le sst (const u64 8) (const u64 0)))
+    (let capok (const bool true))
+    (if (gt capc (const u64 0))
+      (do
+        (let ci (const u64 0))
+        (while (lt ci capc) (do
+          (let cstt (call cap_get cap ci (const u64 40)))
+          (let cbad (call cap_get cap ci (const u64 48)))
+          (if (or (ne cstt (const u64 3)) (ne cbad (const u64 0)))
+            (do (set capok (const bool false)))
+            (do))
+          (set ci (add ci (const u64 1)))))
+        (let ccz (bytes.store_u64_le sst (const u64 8) (const u64 0))))
+      (do))
+    (return capok))
+
+  (fn cleanup_tracked
+    (params (loop i64) (tmr i64) (opb i64) (sst i64) (ctx i64) (cap i64))
+    (ret u64) (effects io alloc)
+    (let is_uring (ne (bytes.load_u64_le ctx (const u64 48) (const u64 0))
+                      (const u64 0)))
+    (let rfd (cast wrap i64 (bytes.load_u64_le ctx (const u64 0) (const u64 0))))
+    (let regl (bytes.load_u64_le sst (const u64 0) (const u64 0)))
+    (if (ne regl (const u64 0))
+      (do
+        (let rr (call remove_fd loop rfd))
+        (if rr
+          (do
+            (let z0 (bytes.store_u64_le sst (const u64 0) (const u64 0))))
+          (do)))
+      (do))
+    (let ti (const u64 0))
+    (while (lt ti (const u64 8)) (do
+      (let tv2 (bytes.load_u64_le tmr (mul ti (const u64 8)) (const u64 0)))
+      (if (ne tv2 (const u64 0))
+        (do
+          (let ts2 (call timer_stop loop (cast wrap i64 tv2)))
+          (let z1 (bytes.store_u64_le tmr (mul ti (const u64 8))
+                      (const u64 0))))
+        (do))
+      (set ti (add ti (const u64 1)))))
+    (let oi (const u64 0))
+    (while (lt oi (const u64 4)) (do
+      (let ov (bytes.load_u64_le opb (mul oi (const u64 8)) (const u64 0)))
+      (if (ne ov (const u64 0))
+        (do
+          (let oc (call op_cancel loop (cast wrap i64 ov)))
+          (let z2 (bytes.store_u64_le opb (mul oi (const u64 8))
+                      (const u64 0))))
+        (do))
+      (set oi (add oi (const u64 1)))))
+    (let leftover (bytes.load_u64_le sst (const u64 8) (const u64 0)))
+    (if (gt leftover (const u64 0))
+      (do
+        (let ci2 (const u64 0))
+        (while (lt ci2 leftover) (do
+          (let cid2 (call cap_get cap ci2 (const u64 0)))
+          (if (gt cid2 (const u64 0))
+            (do (let oc2 (call op_cancel loop (cast wrap i64 cid2))))
+            (do))
+          (set ci2 (add ci2 (const u64 1)))))
+        (let tries (const u64 0))
+        (while (and is_uring
+                    (and (gt (call io_uring_pending_requests loop)
+                             (const u64 0))
+                         (lt tries (const u64 32)))) (do
+          (let pr (call poll loop (const i64 0)))
+          (set tries (add tries (const u64 1))))))
+      (do))
+    (let cl0 (call completion_count loop))
+    (if (gt cl0 (const u64 0))
+      (do (let clr2 (call clear_completions loop)))
+      (do))
+    (return leftover))
+
+  (fn execute_side
+    (params (loop i64) (seq i64) (steps u64) (trace i64) (side u64)
+            (fault_on bool) (fault_op u64) (fault_a u64) (fault_b u64)
+            (status i64))
+    (ret unit) (effects io alloc)
+    (let tmr (bytes.new (const u64 64)))
+    (let tsl (bytes.set_len tmr (const u64 64)))
+    (let opb (bytes.new (const u64 32)))
+    (let osl (bytes.set_len opb (const u64 32)))
+    (let sst (bytes.new (const u64 64)))
+    (let ssl (bytes.set_len sst (const u64 64)))
+    (let ctx (bytes.new (const u64 64)))
+    (let csl (bytes.set_len ctx (const u64 64)))
+    (let cap (bytes.new (const u64 8192)))
+    (let cpl (bytes.set_len cap (const u64 8192)))
+    (let res (bytes.new (const u64 32)))
+    (let rsl (bytes.set_len res (const u64 32)))
+    (let out (bytes.new (const u64 32)))
+    (let osl2 (bytes.set_len out (const u64 32)))
+    (let pair (call pipe_create))
+    (let cap_pair (call pipe_create))
+    (let rfd (call pipe_read_fd pair))
+    (let wfd (call pipe_write_fd pair))
+    (let crfd (call pipe_read_fd cap_pair))
+    (let cwfd (call pipe_write_fd cap_pair))
+    (let rbuf (bytes.new (const u64 64)))
+    (let rsl2 (bytes.set_len rbuf (const u64 64)))
+    (let wbuf (bytes.new (const u64 64)))
+    (let wsl (bytes.set_len wbuf (const u64 64)))
+    (let wcp (bytes.copy_from_str wbuf (const u64 0) "fuzzdata"
+               (const u64 0) (const u64 8)))
+    (let backend (call loop_backend loop))
+    (let is_uring (eq backend (const u32 3)))
+    (let cw0 (bytes.store_u64_le ctx (const u64 0) (cast wrap u64 rfd)))
+    (let cw1 (bytes.store_u64_le ctx (const u64 8) (cast wrap u64 wfd)))
+    (let cw16 (bytes.store_u64_le ctx (const u64 16) (cast wrap u64 crfd)))
+    (let cw24 (bytes.store_u64_le ctx (const u64 24) (cast wrap u64 cwfd)))
+    (let cw32 (bytes.store_u64_le ctx (const u64 32) (cast wrap u64 rbuf)))
+    (let cw40 (bytes.store_u64_le ctx (const u64 40) (cast wrap u64 wbuf)))
+    (let cw48 (bytes.store_u64_le ctx (const u64 48)
+                 (select is_uring (const u64 1) (const u64 0))))
+    (let inv_fail (const u64 0))
+    (let step (const u64 0))
+    (while (lt step steps) (do
+      (let soff (mul step (const u64 24)))
+      (let op (bytes.load_u64_le seq soff (const u64 0)))
+      (let a (bytes.load_u64_le seq (add soff (const u64 8)) (const u64 0)))
+      (let b (bytes.load_u64_le seq (add soff (const u64 16)) (const u64 0)))
+      (if (eq op (const u64 0))
+        (do
+          (call do_poll_step loop tmr cap sst res out side))
+        (do
+          (if (eq op (const u64 1))
+            (do (call op_timer_add loop tmr res a b))
+            (do))
+          (if (eq op (const u64 2))
+            (do (call op_timer_cancel loop tmr res a))
+            (do))
+          (if (eq op (const u64 3))
+            (do (call op_fd_add loop sst ctx res step))
+            (do))
+          (if (eq op (const u64 4))
+            (do (call op_fd_remove loop sst ctx res))
+            (do))
+          (if (eq op (const u64 5))
+            (do (call op_fd_write ctx res))
+            (do))
+          (if (eq op (const u64 6))
+            (do (call op_fd_read loop sst ctx res))
+            (do))
+          (if (eq op (const u64 7))
+            (do (call op_begin_op loop opb res a b step))
+            (do))
+          (if (eq op (const u64 8))
+            (do (call op_finish_op loop opb res a b))
+            (do))
+          (if (eq op (const u64 9))
+            (do (call op_cancel_op loop opb res a))
+            (do))
+          (if (eq op (const u64 10))
+            (do (call op_submit_nop loop ctx cap sst res step))
+            (do))
+          (if (eq op (const u64 11))
+            (do (call op_submit_read loop ctx cap sst res a step))
+            (do))
+          (if (eq op (const u64 12))
+            (do (call op_submit_write loop ctx cap sst res a step))
+            (do))
+          (if (eq op (const u64 13))
+            (do (call op_loop_post loop res b step))
+            (do))
+          (if (eq op (const u64 14))
+            (do (call op_negative loop ctx res a))
+            (do))
+          (if (eq op (const u64 15))
+            (do (call op_loop_wake loop res))
+            (do))))
+      (let clear_ok (call drain_completions loop cap sst out))
+      (let shared_rc (const u64 0))
+      (let shared_rh (const u64 1469598103934665603))
+      (if (eq op (const u64 0))
+        (do
+          (set shared_rc (bytes.load_u64_le out (const u64 0) (const u64 0)))
+          (set shared_rh (bytes.load_u64_le out (const u64 8) (const u64 0))))
+        (do))
+      (let shared_cc (bytes.load_u64_le out (const u64 16) (const u64 0)))
+      (let shared_ch (bytes.load_u64_le out (const u64 24) (const u64 0)))
+      (let out0 (bytes.load_u64_le res (const u64 0) (const u64 0)))
+      (let out1 (bytes.load_u64_le res (const u64 8) (const u64 0)))
+      (let out2 (bytes.load_u64_le res (const u64 16) (const u64 0)))
+      (let okv (bytes.load_u64_le res (const u64 24) (const u64 0)))
+      (if (eq op (const u64 0))
+        (do
+          (let capok (call cap_validate_poll cap sst))
+          (set out0 (const u64 1))
+          (set out1 (select capok (const u64 1) (const u64 0)))
+          (set okv (select (and (ne okv (const u64 0)) capok)
+                      (const u64 1) (const u64 0))))
+        (do))
+      (if (not clear_ok)
+        (do (set okv (const u64 0)))
+        (do))
+      (let tcnt (cast wrap u64 (call timer_count loop)))
+      (let pcnt (call op_pending_count loop))
+      (let capc_now (bytes.load_u64_le sst (const u64 8) (const u64 0)))
+      (let pnorm (select (ge pcnt capc_now)
+                         (sub pcnt capc_now)
+                         (const u64 0)))
+      (if (and fault_on
+               (and (eq side (const u64 1))
+                    (and (eq op fault_op)
+                         (and (eq a fault_a) (eq b fault_b)))))
+        (do (set out0 (bxor out0 (const u64 1))))
+        (do))
+      (call rec_store trace step op a b out0 out1 out2
+            shared_rc shared_rh shared_cc shared_ch tcnt pnorm okv)
+      (set step (add step (const u64 1)))))
+    (let leftover_cap (call cleanup_tracked loop tmr opb sst ctx cap))
+    (let opend (call op_pending_count loop))
+    (let tend (cast wrap u64 (call timer_count loop)))
+    (let cend (call completion_count loop))
+    (let pendreq (call io_uring_pending_requests loop))
+    (let st0 (bytes.store_u64_le status (const u64 0) opend))
+    (let st1 (bytes.store_u64_le status (const u64 8) tend))
+    (let st2 (bytes.store_u64_le status (const u64 16) cend))
+    (let st3 (bytes.store_u64_le status (const u64 24) pendreq))
+    (let st4 (bytes.store_u64_le status (const u64 32) inv_fail))
+    (let st5 (bytes.store_u64_le status (const u64 40) (const u64 0)))
+    (let regleft (bytes.load_u64_le sst (const u64 0) (const u64 0)))
+    (let st6 (bytes.store_u64_le status (const u64 48) regleft))
+    (let st7 (bytes.store_u64_le status (const u64 56) (const u64 0)))
+    (call pipe_close_pair pair)
+    (call pipe_close_pair cap_pair)
+    (bytes.free tmr)
+    (bytes.free opb)
+    (bytes.free sst)
+    (bytes.free ctx)
+    (bytes.free cap)
+    (bytes.free res)
+    (bytes.free out)
+    (bytes.free rbuf)
+    (bytes.free wbuf)
+    (return (const unit)))
+
+  (fn run_one
+    (params (backend_req u32) (seq i64) (steps u64) (trace i64) (side u64)
+            (fault_on bool) (fault_op u64) (fault_a u64) (fault_b u64))
+    (ret unit) (effects io alloc)
+    (let fd0 (call count_fds))
+    (let loop (call loop_new_with_backend backend_req))
+    (let status (bytes.new (const u64 64)))
+    (let ssl (bytes.set_len status (const u64 64)))
+    (let loopok (gt loop (const i64 0)))
+    (if loopok
+      (do
+        (call execute_side loop seq steps trace side fault_on
+              fault_op fault_a fault_b status))
+      (do
+        (let sz0 (bytes.store_u64_le status (const u64 0) (const u64 1)))
+        (let sz1 (bytes.store_u64_le status (const u64 8) (const u64 1)))
+        (let sz2 (bytes.store_u64_le status (const u64 16) (const u64 1)))
+        (let sz3 (bytes.store_u64_le status (const u64 24) (const u64 1)))
+        (let sz4 (bytes.store_u64_le status (const u64 32) (const u64 1)))
+        (let sz5 (bytes.store_u64_le status (const u64 40) (const u64 1)))
+        (let sz6 (bytes.store_u64_le status (const u64 48) (const u64 1)))
+        (let sz7 (bytes.store_u64_le status (const u64 56) (const u64 1)))))
+    (if loopok
+      (do (call loop_free loop))
+      (do))
+    (let fd1 (call count_fds))
+    (let delta (select (ge fd1 fd0) (sub fd1 fd0) (sub fd0 fd1)))
+    (let s0 (bytes.load_u64_le status (const u64 0) (const u64 0)))
+    (let s1 (bytes.load_u64_le status (const u64 8) (const u64 0)))
+    (let s2 (bytes.load_u64_le status (const u64 16) (const u64 0)))
+    (let s3 (bytes.load_u64_le status (const u64 24) (const u64 0)))
+    (let s4 (bytes.load_u64_le status (const u64 32) (const u64 0)))
+    (let s5 (bytes.load_u64_le status (const u64 40) (const u64 0)))
+    (let s6 (bytes.load_u64_le status (const u64 48) (const u64 0)))
+    (let inv (and loopok
+                  (and (eq delta (const u64 0))
+                       (and (eq s0 (const u64 0))
+                            (and (eq s1 (const u64 0))
+                                 (and (eq s2 (const u64 0))
+                                      (and (eq s3 (const u64 0))
+                                           (and (eq s4 (const u64 0))
+                                                (eq s5 (const u64 0))))))))))
+    (call rec_store trace steps steps delta s0 s1 s2 s3 s4 s5 s6
+          (select inv (const u64 1) (const u64 0))
+          (const u64 0) (const u64 0) (const u64 0))
+    (bytes.free status)
+    (return (const unit)))
+
+  (fn check_seq
+    (params (seq i64) (steps u64) (fault_on bool)
+            (fault_op u64) (fault_a u64) (fault_b u64))
+    (ret i64) (effects io alloc)
+    (let tsz (mul (add steps (const u64 1)) (const u64 104)))
+    (let ta (bytes.new tsz))
+    (let tasl (bytes.set_len ta tsz))
+    (let tb (bytes.new tsz))
+    (let tbsl (bytes.set_len tb tsz))
+    (call run_one (const u32 1) seq steps ta (const u64 0)
+          (const bool false) (const u64 0) (const u64 0) (const u64 0))
+    (call run_one (const u32 3) seq steps tb (const u64 1)
+          fault_on fault_op fault_a fault_b)
+    (let rec (const u64 0))
+    (let mismatch (const i64 -1))
+    (while (and (le rec steps) (lt mismatch (const i64 0))) (do
+      (let fld (const u64 0))
+      (let rbase_a (mul rec (const u64 104)))
+      (let rbase_b (mul rec (const u64 104)))
+      (while (and (lt fld (const u64 13)) (lt mismatch (const i64 0))) (do
+        (let off (mul fld (const u64 8)))
+        (let va (bytes.load_u64_le ta (add rbase_a off) (const u64 0)))
+        (let vb (bytes.load_u64_le tb (add rbase_b off) (const u64 0)))
+        (if (ne va vb)
+          (do (set mismatch (cast wrap i64 rec)))
+          (do))
+        (set fld (add fld (const u64 1)))))
+      (if (lt mismatch (const i64 0))
+        (do
+          (if (lt rec steps)
+            (do
+              (let chka (bytes.load_u64_le ta
+                            (add rbase_a (const u64 96)) (const u64 0)))
+              (let chkb (bytes.load_u64_le tb
+                            (add rbase_b (const u64 96)) (const u64 0)))
+              (if (or (ne chka (const u64 1)) (ne chkb (const u64 1)))
+                (do (set mismatch (cast wrap i64 rec)))
+                (do)))
+            (do
+              (let inva (bytes.load_u64_le ta
+                            (add rbase_a (const u64 72)) (const u64 0)))
+              (let invb (bytes.load_u64_le tb
+                            (add rbase_b (const u64 72)) (const u64 0)))
+              (let fda (bytes.load_u64_le ta
+                           (add rbase_a (const u64 8)) (const u64 0)))
+              (let fdb (bytes.load_u64_le tb
+                           (add rbase_b (const u64 8)) (const u64 0)))
+              (if (or (ne inva (const u64 1))
+                      (or (ne invb (const u64 1))
+                          (or (ne fda (const u64 0))
+                              (ne fdb (const u64 0)))))
+                (do (set mismatch (cast wrap i64 rec)))
+                (do)))))
+        (do))
+      (set rec (add rec (const u64 1)))))
+    (let dbg (call env_get "ANIO_PARITY_DEBUG"))
+    (if (and (ne (str.len dbg) (const u64 0)) (ge mismatch (const i64 0)))
+      (do
+        (let mrec (cast wrap u64 mismatch))
+        (let fi (const u64 0))
+        (while (lt fi (const u64 13)) (do
+          (let dba (mul mrec (const u64 104)))
+          (let dbb (mul mrec (const u64 104)))
+          (let dbo (mul fi (const u64 8)))
+          (let dva (bytes.load_u64_le ta (add dba dbo) (const u64 0)))
+          (let dvb (bytes.load_u64_le tb (add dbb dbo) (const u64 0)))
+          (call say
+            (call concat "PARITY_DEBUG rec="
+              (call concat (call format_u64 mrec)
+                (call concat " f="
+                  (call concat (call format_u64 fi)
+                    (call concat " a="
+                      (call concat (call format_u64 dva)
+                        (call concat " b=" (call format_u64 dvb)))))))))
+          (set fi (add fi (const u64 1)))))
+        (let dbr (const u64 0)))
+      (do))
+    (bytes.free ta)
+    (bytes.free tb)
+    (return mismatch))
+
+  ; --- deterministic sequence generation ----------------------------------
+
+  (fn gen_seq
+    (params (seed u64) (steps u64)) (ret i64) (effects io alloc)
+    (let sz (mul steps (const u64 24)))
+    (let h (bytes.new sz))
+    (let sl (bytes.set_len h sz))
+    (let state (bxor (const u64 15134653816238867459)
+                     (mul seed (const u64 11400714819323198485))))
+    (if (eq state (const u64 0))
+      (do (set state (const u64 11400714819323198485)))
+      (do))
+    (let step (const u64 0))
+    (let mid (select (gt steps (const u64 1))
+                     (sub (shr steps (const u64 1)) (const u64 1))
+                     (const u64 0)))
+    (let last (sub steps (const u64 1)))
+    (while (lt step steps) (do
+      (set state (bxor state (shl state (const u64 13))))
+      (set state (bxor state (shr state (const u64 7))))
+      (set state (bxor state (shl state (const u64 17))))
+      (let r0 state)
+      (set state (bxor state (shl state (const u64 13))))
+      (set state (bxor state (shr state (const u64 7))))
+      (set state (bxor state (shl state (const u64 17))))
+      (let r1 state)
+      (set state (bxor state (shl state (const u64 13))))
+      (set state (bxor state (shr state (const u64 7))))
+      (set state (bxor state (shl state (const u64 17))))
+      (let r2 state)
+      (let raw (band r0 (const u64 15)))
+      (let op (select (eq raw (const u64 0)) (const u64 15) raw))
+      (if (or (eq step mid) (eq step last))
+        (do (set op (const u64 0)))
+        (do))
+      (let a (band r1 (const u64 255)))
+      (let b (band r2 (const u64 255)))
+      (let off (mul step (const u64 24)))
+      (let w0 (bytes.store_u64_le h off op))
+      (let w1 (bytes.store_u64_le h (add off (const u64 8)) a))
+      (let w2 (bytes.store_u64_le h (add off (const u64 16)) b))
+      (set step (add step (const u64 1)))))
+    (return h))
+
+  (fn emit_repro_line
+    (params (seed u64) (work i64) (len u64)) (ret unit) (effects io alloc)
+    (let acc "")
+    (let dbge (call env_get "ANIO_PARITY_MINIMIZE"))
+    (let verbose (ne (str.len dbge) (const u64 0)))
+    (let i (const u64 0))
+    (while (lt i len) (do
+      (let off (mul i (const u64 24)))
+      (let op (bytes.load_u64_le work off (const u64 0)))
+      (let a (bytes.load_u64_le work (add off (const u64 8)) (const u64 0)))
+      (let b (bytes.load_u64_le work (add off (const u64 16)) (const u64 0)))
+      (if verbose
+        (do
+          (call say
+            (call concat "PARITY_MIN_STEP i="
+              (call concat (call format_u64 i)
+                (call concat " op="
+                  (call concat (call format_u64 op)
+                    (call concat " a="
+                      (call concat (call format_u64 a)
+                        (call concat " b=" (call format_u64 b))))))))))
+        (do))
+      (if (gt i (const u64 0))
+        (do (set acc (call concat acc ";")))
+        (do))
+      (set acc (call concat acc
+                  (call concat (call format_u64 op)
+                    (call concat ":"
+                      (call concat (call format_u64 a)
+                        (call concat ":" (call format_u64 b)))))))
+      (set i (add i (const u64 1)))))
+    (call say
+      (call concat "PARITY_REPRO seed="
+        (call concat (call format_u64 seed)
+          (call concat " steps="
+            (call concat (call format_u64 len) (call concat " seq=" acc))))))
+    (return (const unit)))
+
+  (fn minimize
+    (params (work i64) (len_in u64) (scratch i64)
+            (fault_on bool) (fault_op u64) (fault_a u64) (fault_b u64))
+    (ret u64) (effects io alloc)
+    ; prefix minimization (binary search on earliest failing prefix)
+    (let lo (const u64 1))
+    (let hi len_in)
+    (while (lt lo hi) (do
+      (let mid (shr (add lo hi) (const u64 1)))
+      (let p (const u64 0))
+      (while (lt p mid) (do
+        (let po (mul p (const u64 24)))
+        (let v0 (bytes.load_u64_le work po (const u64 0)))
+        (let v1 (bytes.load_u64_le work (add po (const u64 8)) (const u64 0)))
+        (let v2 (bytes.load_u64_le work (add po (const u64 16)) (const u64 0)))
+        (let q0 (bytes.store_u64_le scratch po v0))
+        (let q1 (bytes.store_u64_le scratch (add po (const u64 8)) v1))
+        (let q2 (bytes.store_u64_le scratch (add po (const u64 16)) v2))
+        (set p (add p (const u64 1)))))
+      (let mm (call check_seq scratch mid fault_on fault_op fault_a fault_b))
+      (if (ge mm (const i64 0))
+        (do (set hi mid))
+        (do (set lo (add mid (const u64 1)))))))
+    (let len lo)
+    (let prefix_mm (call check_seq work len fault_on fault_op fault_a fault_b))
+    (if (lt prefix_mm (const i64 0))
+      (do (set len len_in))
+      (do))
+    ; greedy single-step deletion
+    (let changed (const bool true))
+    (while (and changed (gt len (const u64 1))) (do
+      (set changed (const bool false))
+      (let idx (const u64 0))
+      (while (lt idx len) (do
+        (let src (const u64 0))
+        (let dst (const u64 0))
+        (while (lt src len) (do
+          (if (ne src idx)
+            (do
+              (let so (mul src (const u64 24)))
+              (let doff (mul dst (const u64 24)))
+              (let v0_2 (bytes.load_u64_le work so (const u64 0)))
+              (let v1_2 (bytes.load_u64_le work (add so (const u64 8))
+                          (const u64 0)))
+              (let v2_2 (bytes.load_u64_le work (add so (const u64 16))
+                          (const u64 0)))
+              (let q0_2 (bytes.store_u64_le scratch doff v0_2))
+              (let q1_2 (bytes.store_u64_le scratch (add doff (const u64 8)) v1_2))
+              (let q2_2 (bytes.store_u64_le scratch (add doff (const u64 16)) v2_2))
+              (set dst (add dst (const u64 1))))
+            (do))
+          (set src (add src (const u64 1)))))
+        (let mm2 (call check_seq scratch (sub len (const u64 1))
+                     fault_on fault_op fault_a fault_b))
+        (if (ge mm2 (const i64 0))
+          (do
+            (let cp (const u64 0))
+            (let newlen (sub len (const u64 1)))
+            (while (lt cp newlen) (do
+              (let co (mul cp (const u64 24)))
+              (let v0_3 (bytes.load_u64_le scratch co (const u64 0)))
+              (let v1_3 (bytes.load_u64_le scratch (add co (const u64 8))
+                          (const u64 0)))
+              (let v2_3 (bytes.load_u64_le scratch (add co (const u64 16))
+                          (const u64 0)))
+              (let q0_3 (bytes.store_u64_le work co v0_3))
+              (let q1_3 (bytes.store_u64_le work (add co (const u64 8)) v1_3))
+              (let q2_3 (bytes.store_u64_le work (add co (const u64 16)) v2_3))
+              (set cp (add cp (const u64 1)))))
+            (set len newlen)
+            (set changed (const bool true)))
+          (do (set idx (add idx (const u64 1)))))))))
+    (return len))
+
+  (fn parse_triple
+    (params (s string) (fallback u64)) (ret u64) (effects io alloc)
+    (return (call parse_u64_or s fallback)))
+
+  (fn main (params) (ret u32) (effects io alloc abort)
+    (let env_first (call env_get "ANIO_PARITY_SEED_FIRST"))
+    (let env_count (call env_get "ANIO_PARITY_SEED_COUNT"))
+    (let env_steps (call env_get "ANIO_PARITY_STEPS"))
+    (let first (call parse_u64_or env_first (const u64 1)))
+    (let nseeds (call parse_u64_or env_count (const u64 16)))
+    (let steps (call parse_u64_or env_steps (const u64 104)))
+    (let probe (call io_uring_probe))
+    (let pl (call loop_new_with_backend (const u32 3)))
+    (let pback (select (gt pl (const i64 0))
+                       (call loop_backend pl) (const u32 0)))
+    (let pfb (select (gt pl (const i64 0))
+                     (call loop_fallback_error pl) (const i64 0)))
+    (if (gt pl (const i64 0))
+      (do (call loop_free pl))
+      (do))
+    (call say
+      (call concat "PARITY_BACKEND requested=3 actual="
+        (call concat (call format_u64 (cast wrap u64 pback))
+          (call concat " fallback_errno=" (call format_i64 pfb)))))
+    (let probe0 (eq probe (const i64 0)))
+    (if (and probe0 (not (and (eq pback (const u32 3)) (eq pfb (const i64 0)))))
+      (do
+        (call say "PARITY_BACKEND_ERROR io_uring probe ok but backend unexpected")
+        (abort))
+      (do))
+    (if (and (not probe0)
+             (not (and (eq pback (const u32 1)) (gt pfb (const i64 0)))))
+      (do
+        (call say "PARITY_BACKEND_ERROR io_uring probe failed but fallback unexpected")
+        (abort))
+      (do))
+    (let repro (call env_get "ANIO_PARITY_REPRO"))
+    (let fmatch (call env_get "ANIO_PARITY_FAULT_MATCH"))
+    (let fault_on (gt (str.len fmatch) (const u64 0)))
+    (let fop (const u64 0))
+    (let fa (const u64 0))
+    (let fb (const u64 0))
+    (if fault_on
+      (do
+        (set fop (call parse_triple (call split_part fmatch ":" (const u64 0))
+                      (const u64 0)))
+        (set fa (call parse_triple (call split_part fmatch ":" (const u64 1))
+                     (const u64 0)))
+        (set fb (call parse_triple (call split_part fmatch ":" (const u64 2))
+                     (const u64 0))))
+      (do))
+    (if (gt (str.len repro) (const u64 0))
+      (do
+        ; replay mode
+        (let rcount (call split_count repro ";"))
+        (let rseq (bytes.new (mul rcount (const u64 24))))
+        (let rsl (bytes.set_len rseq (mul rcount (const u64 24))))
+        (let ri (const u64 0))
+        (while (lt ri rcount) (do
+          (let part (call split_part repro ";" ri))
+          (let rop (call parse_triple (call split_part part ":" (const u64 0))
+                        (const u64 0)))
+          (let ra (call parse_triple (call split_part part ":" (const u64 1))
+                       (const u64 0)))
+          (let rb (call parse_triple (call split_part part ":" (const u64 2))
+                       (const u64 0)))
+          (let roff (mul ri (const u64 24)))
+          (let rw0 (bytes.store_u64_le rseq roff rop))
+          (let rw1 (bytes.store_u64_le rseq (add roff (const u64 8)) ra))
+          (let rw2 (bytes.store_u64_le rseq (add roff (const u64 16)) rb))
+          (set ri (add ri (const u64 1)))))
+        (let rmm (call check_seq rseq rcount fault_on fop fa fb))
+        (if (lt rmm (const i64 0))
+          (do
+            (call say
+              (call concat "PARITY_REPRO_RESULT steps="
+                (call concat (call format_u64 rcount) " mismatches=0")))
+            (bytes.free rseq)
+            (return (const u32 0)))
+          (do
+            (call say
+              (call concat "PARITY_REPRO_RESULT steps="
+                (call concat (call format_u64 rcount)
+                  (call concat " mismatches=1 step="
+                    (call format_i64 rmm)))))
+            (let rmin (call env_get "ANIO_PARITY_MINIMIZE"))
+            (let rlen (select (gt (str.len rmin) (const u64 0))
+                              rcount (const u64 0)))
+            (if (gt rlen (const u64 0))
+              (do
+                (let rscratch (bytes.new (mul rcount (const u64 24))))
+                (let rss (bytes.set_len rscratch (mul rcount (const u64 24))))
+                (let mlen_r (call minimize rseq rcount rscratch
+                               fault_on fop fa fb))
+                (call emit_repro_line (const u64 0) rseq mlen_r)
+                (bytes.free rscratch))
+              (do (call emit_repro_line (const u64 0) rseq rcount)))
+            (bytes.free rseq)
+            (abort)))
+        )
+      (do))
+    ; normal seed loop
+    (let env_fstep (call env_get "ANIO_PARITY_FAULT_STEP"))
+    (let fstep (call parse_u64_or env_fstep (const u64 18446744073709551615)))
+    (let mismatches (const u64 0))
+    (let seeded (const u64 0))
+    (while (lt seeded nseeds) (do
+      (let seed (add first seeded))
+      (let seq (call gen_seq seed steps))
+      (let f_on (const bool false))
+      (let ff_op (const u64 0))
+      (let ff_a (const u64 0))
+      (let ff_b (const u64 0))
+      (if (lt fstep steps)
+        (do
+          (let foff (mul fstep (const u64 24)))
+          (set ff_op (bytes.load_u64_le seq foff (const u64 0)))
+          (set ff_a (bytes.load_u64_le seq (add foff (const u64 8))
+                        (const u64 0)))
+          (set ff_b (bytes.load_u64_le seq (add foff (const u64 16))
+                        (const u64 0)))
+          (set f_on (const bool true)))
+        (do))
+      (let mm (call check_seq seq steps f_on ff_op ff_a ff_b))
+      (if (lt mm (const i64 0))
+        (do
+          (call say
+            (call concat "PARITY_SEED seed="
+              (call concat (call format_u64 seed)
+                (call concat " steps="
+                  (call concat (call format_u64 steps) " mismatches=0")))))
+          (bytes.free seq))
+        (do
+          (call say
+            (call concat "PARITY_SEED seed="
+              (call concat (call format_u64 seed)
+                (call concat " steps="
+                  (call concat (call format_u64 steps) " mismatches=1")))))
+          (call say
+            (call concat "PARITY_MISMATCH seed="
+              (call concat (call format_u64 seed)
+                (call concat " step=" (call format_i64 mm)))))
+          (let smin (call env_get "ANIO_PARITY_MINIMIZE"))
+          (if (gt (str.len smin) (const u64 0))
+            (do
+              (let mscratch (bytes.new (mul steps (const u64 24))))
+              (let mssl (bytes.set_len mscratch (mul steps (const u64 24))))
+              (let mlen_s (call minimize seq steps mscratch
+                             f_on ff_op ff_a ff_b))
+              (call emit_repro_line seed seq mlen_s)
+              (bytes.free mscratch))
+            (do (call emit_repro_line seed seq steps)))
+          (bytes.free seq)
+          (set mismatches (add mismatches (const u64 1)))
+          (call say
+            (call concat "PARITY_FUZZ seeds="
+              (call concat (call format_u64 nseeds)
+                (call concat " steps="
+                  (call concat (call format_u64 (mul nseeds steps))
+                    (call concat " mismatches="
+                      (call format_u64 mismatches)))))))
+          (abort)))
+      (set seeded (add seeded (const u64 1)))))
+    (let no_score (call env_get "ANIO_PARITY_NO_SCORE"))
+    (if (eq (str.len no_score) (const u64 0))
+      (do
+        (call say
+          (call concat "PARITY_FUZZ seeds="
+            (call concat (call format_u64 nseeds)
+              (call concat " steps="
+                (call concat (call format_u64 (mul nseeds steps))
+                  (call concat " mismatches="
+                    (call format_u64 mismatches))))))))
+      (do))
+    (return (const u32 0))))
