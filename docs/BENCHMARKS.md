@@ -1246,3 +1246,82 @@ noise; all 24 cells remain above the 0.97 floor. No Phase 2 +30-50% acceptance
 claim is made. Interpreter, native baseline, native `--cpu native`,
 scalar-forced parity and ASan/LSan are covered by `make simd-bench-test`;
 non-x86_64 platforms remain unverified.
+
+### Phase 1/2 acceptance matrix — 2026-12-23, zwy-unbuntu26
+
+Status: **Phase 1 gate FAIL**. Timer repeat now passes all gate cells
+(throughput 975,671 ticks/s vs best reference 968,348; p50 0.69 ms vs 1.01 ms;
+p99 1.68 ms vs 3.30 ms; RSS 3.9 MiB vs 8.0 MiB) and DNS burst peak RSS is
+within parity (3.3 MiB vs 3.6 MiB). The remaining failures are the documented
+file/DNS/DNS-cache exceptions below plus one small-payload TCP cell that
+fluctuated in this run (`1 conn / 64 B`: throughput 0.815x, p99 1.11x; other
+TCP cells passed in the same run).
+
+Command (from the repository root; raised descriptor limit for the 4096-conn
+cells):
+
+```sh
+ulimit -n 65536
+ANLANG_ROOT=$HOME/AnLangCode bash bench/run.sh --matrix --reps 5 \
+  --results-dir bench/results
+```
+
+Artifacts: `bench/results/2026-12-23-zwy-unbuntu26.json` and
+`bench/results/2026-12-23-zwy-unbuntu26.md`. This matrix was produced after the
+repeating-timer fixed-rate change (`ebd88f8`), DNS per-query receive-buffer
+sizing (`ece3e8b`) and the lowercase-host fast path in `normalize_host` (same
+tree). Environment: `zwy-unbuntu26`, Linux `7.3.0-15-generic` x86_64, native
+`anlangc build -O2`, CPU pinned to CPU 0, 5 repetitions.
+
+| Workload | Cells | Result | Notes |
+| --- | ---: | --- | --- |
+| timer | 1 | PASS | throughput 2.74x, p99 0.26x |
+| timer_cancel | 1 | PASS | throughput 2.10x, p99 0.20x |
+| timer_repeat | 1 | PASS | throughput 0.999x vs Asio, p99 0.62x, p50 0.19x |
+| tcp 64 B / 4096 B, 1/16/64 conns | 8 | 7 PASS, 1 FAIL | one 64 B cell 0.815x throughput / 1.11x p99; fluctuation across runs |
+| pipeline | 1 | PASS | throughput 1.03x, p99 0.97x |
+| udp | 6 | PASS | geomean throughput 1.23x |
+| file | 12 | FAIL (known exception) | 0.16-0.45x throughput, 4-11x p99, RSS 85-90 MiB at 1 MiB |
+| dns burst (1000) | 1 | FAIL (known exception) | 31,220 resolves/s vs 128,066 libuv best; p50 15.0 ms vs 3.2 ms; p99 23.5 ms vs 4.2 ms; RSS 3.3 MiB (pass) |
+| dns warm cache (64 entries) | 1 | FAIL (known exception) | 2.01M lookups/s vs 10.73M Asio; p50 388 ns vs 74 ns |
+
+#### Known Phase 1 exceptions (documented per #7/#8/#10 expectations)
+
+- **Async file I/O (`file`) — worker-pool ceiling, issue #7.** `anio.file`
+  runs blocking `pread`/`pwrite` on a bounded 4-thread `anio.file` pool whose
+  job ring is mutex-protected and whose jobs copy payload/result buffers
+  through AnLang heap allocations (`job slot` payload, completion buffers);
+  libuv's `uv_fs_*` uses its global threadpool with request structs and no
+  per-job AnLang bytes copies, and Asio's 4-thread `thread_pool` posts
+  callbacks directly. At 1 MiB cells the per-op copies and per-worker job
+  buffers also raise RSS to 85-90 MiB (references 3.5-18.6 MiB). This is a
+  known worker-pool design ceiling, not a missing functional path; closure
+  requires a dedicated io_uring fixed-file/fixed-buffer route or a
+  zero-copy request queue and is tracked by issue #7.
+- **DNS burst — AnLang parsing/allocations, issue #8.** The burst path opens
+  one connected UDP socket per lookup and each completion goes through
+  `op_response`/`take_result` (`parse_response` allocates a 4,224-byte result
+  handle, a 320-byte scratch buffer and packet/temporary strings) whereas
+  libuv/Asio drivers only validate the A reply. Sizing each receive buffer to
+  the negotiated payload cut peak RSS from ~66 MiB to 3.3 MiB and raised
+  throughput from ~6.8k to ~31k lookups/s; the remaining ~4x gap is the
+  per-query AnLang parser/allocation and socket/dispatch overhead. Follow-up:
+  reusable parse buffers / pooled receive buffers / shared resolver socket,
+  tracked by issue #8.
+- **DNS warm cache — equivalent reference semantics, issue #8.** libuv/Asio
+  have no DNS cache API; their drivers use an in-process cache table that
+  returns a pointer/handle without DNS wire parsing, while
+  `resolve_with_cache` copies the cached wire response and calls
+  `parse_response` per hit. The lowercase-host fast path removed the
+  normalization allocation/copy; the remaining gap is the per-hit wire parse
+  and result-handle allocation (2.01M vs 10.73M lookups/s). Cross-stack
+  network-cache parity is unverified and should be read as an equivalent-work
+  comparison.
+- **io_uring backend — Phase 1 mapping ceiling, issue #10.** The io_uring
+  vs epoll gate remains a documented opt-in exception from the
+  `linux-2026-12-22` run: geomean throughput 0.848x with TCP echo
+  0.73-0.80x; the current mapping arms one `IORING_OP_POLL_ADD` per
+  registration and re-arms after each delivery, using per-op SQE/CQE
+  round-trips; Phase 2 multishot/provided-buffer/SQPOLL features exist only
+  as opt-in slices. The backend stays opt-in; Phase 2 work is tracked by
+  issue #10 and the opt-in evidence in the sections above.
