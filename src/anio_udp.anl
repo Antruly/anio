@@ -24,6 +24,9 @@
                              (ip_multicast_loop os_ip_multicast_loop)
                              fd_close))
   (import "std/errno.anl" (only ebadf einval))
+  (import "anio.anl"
+    (only (cancel_fd anio_cancel_fd)
+          (close_fd_pending anio_close_fd_pending)))
 
   ; Raw non-blocking IPv4 UDP datagram helpers. The caller owns the i64 socket
   ; fds and drives them through the anio loop (add_fd/remove_fd/poll).
@@ -306,6 +309,16 @@
     (params (fd i64)) (ret unit) (effects io alloc)
     (let closed (call fd_close fd))
     (return (const unit)))
+
+  (fn cancel_pending
+    (doc "cancel pending anio loop operations bound to fd and unregister it without closing the fd; returns stable errno (0 cancelled/unregistered, EBADF invalid/freed loop or negative fd, ENOENT nothing pending or registered)")
+    (params (loop i64) (fd i64)) (ret i64) (effects io alloc)
+    (return (call anio_cancel_fd loop fd)))
+
+  (fn close_pending
+    (doc "close-while-pending for a UDP fd: cancel pending operations, unregister the fd and close it deterministically; returns stable errno (0 closed, EBADF invalid/freed loop, negative fd or close failure)")
+    (params (loop i64) (fd i64)) (ret i64) (effects io alloc)
+    (return (call anio_close_fd_pending loop fd)))
 
   (fn listen_new_v4
     (doc "create and bind an IPv4 UDP socket; returns fd or -1 (closes fd on failure)")

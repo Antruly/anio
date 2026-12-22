@@ -48,7 +48,8 @@ queue; its functions are listed in §8 and [STABLE_API.md](STABLE_API.md).
 | --- | --- |
 | `op_begin(loop i64, kind u32, token u64, deadline_ms i64) -> i64` | Begin a pending operation and return its positive stable id, or `-1` on invalid/freed/stopped loop, negative or overflowing deadline, id exhaustion, or table full at the maximum capacity. |
 | `op_finish(loop i64, op i64, result i64, err i64) -> bool` | Transition a pending operation to completed, store `result`/`err`, append one completion record. `false` if not pending, unknown, forged, cross-loop, or the completion queue is full. |
-| `op_cancel(loop i64, op i64) -> bool` | Transition a pending operation to cancelled without appending a completion. `false` if not pending/known. |
+| `op_cancel(loop i64, op i64) -> bool` | Transition a pending operation to cancelled without appending a completion; the terminal record stores `result = -1` and `error = err_cancelled()` (`125`). `false` if not pending/known. |
+| `op_cancel_ex(loop i64, op i64) -> i64` | Explicit stable-errno cancellation: `0` when a pending op was cancelled (same transition as `op_cancel`), `EBADF` (`9`) invalid/freed loop, `EINVAL` (`22`) non-positive op id, `ENOENT` (`2`) unknown/stale/cross-loop id, `EALREADY` (`114`) already completed, `ECANCELED` (`125`) already cancelled. No completion is ever appended. |
 | `op_state(loop i64, op i64) -> u32` | State: `0` free/unknown, `1` pending, `2` completed, `3` cancelled. |
 | `op_token(loop i64, op i64) -> u64` | Operation token, `0` when unknown/evicted/free loop. |
 | `op_kind(loop i64, op i64) -> u32` | Operation kind, `0` when unknown/evicted/free loop. |
@@ -81,6 +82,10 @@ queue; its functions are listed in §8 and [STABLE_API.md](STABLE_API.md).
 | `run_once(loop i64, timeout_ms i64, prepare_cb fn, idle_cb fn, check_cb fn) -> i64` | One hooked iteration: prepare -> idle/conditional timeout -> poll -> check; returns ready-event count, `-1` invalid/freed/nested/syscall error, `0` stopped. |
 | `run(loop i64, timeout_ms i64, prepare_cb fn, idle_cb fn, check_cb fn) -> i64` | Repeat hooked iterations until stopped or failure; returns summed ready-event count or `-1`. |
 | `err_timeout() -> i64` | Stable deadline-expiry completion error code `110` (`ANIO_ERR_TIMEOUT`). |
+| `err_cancelled() -> i64` | Stable cancellation error code `125` (`ANIO_ERR_CANCELLED`; same numeric value as Linux `ECANCELED` and `err_chain_cancelled()`). Stored in `op_result`/`op_error` as `-1`/`125` on cancellation and used as the stable outcome code. |
+| `timer_cancel(loop i64, id i64) -> i64` | Explicit stable-errno timer cancellation: `0` cancelled, `EBADF` (`9`) invalid/freed loop, `EINVAL` (`22`) non-positive id, `ENOENT` (`2`) unknown/fired/already cancelled. No timer event is produced. |
+| `cancel_fd(loop i64, fd i64) -> i64` | Cancel every pending operation bound to `fd` (action ops with `aux0 == fd`, plain io_uring request slots with that fd and IOCP pending submissions) and unregister `fd` from the loop without closing it. Stable return: `0` cancelled/unregistered, `EBADF` (`9`) invalid/freed loop or negative fd, `ENOENT` (`2`) nothing pending or registered. |
+| `close_fd_pending(loop i64, fd i64) -> i64` | Deterministic close-while-pending: cancel all pending operations bound to `fd`, unregister `fd`, then close it. Stable return: `0` closed, `EBADF` (`9`) invalid/freed loop, negative fd or close failure. Pending ops become state `3` with `result -1, error err_cancelled()`, append no completion and emit no ready event. |
 
 Cross-thread control APIs interacting with this model (module `anio`):
 `loop_post_cancel(loop, op)` queues a cancellation request from another thread;
@@ -177,7 +182,7 @@ Per-operation state values:
 | `0` | free/unknown | Empty record, unknown id, evicted/recycled id, or invalid/freed loop. |
 | `1` | pending | Operation is active and may be finished, cancelled, or expired by its deadline. |
 | `2` | completed | Finished by `op_finish` or deadline expiry; one completion was appended. |
-| `3` | cancelled | Cancelled by `op_cancel`; no completion was appended. |
+| `3` | cancelled | Cancelled by `op_cancel`/`op_cancel_ex`/`cancel_fd`/`close_fd_pending`; no completion was appended; the record stores `result = -1`, `error = err_cancelled()` (`125`). |
 
 Legal transitions:
 
@@ -186,12 +191,15 @@ Legal transitions:
 | — | `op_begin` (allocates/initializes slot) | pending | no | id > 0 |
 | pending | `op_finish(loop, op, result, err)` | completed | yes (`result`, `err`) | `true` |
 | pending | deadline passes and `poll` expires it | completed | yes (result `0`, error `err_timeout()`) | — |
-| pending | `op_cancel(loop, op)` | cancelled | no | `true` |
+| pending | `op_cancel(loop, op)` / `op_cancel_ex` | cancelled | no | `true` / `0` |
+| pending | `cancel_fd(loop, fd)` / `close_fd_pending(loop, fd)` (bound op) | cancelled | no | `0` |
 | completed | `op_finish` | unchanged | no | `false` |
 | completed | `op_cancel` | unchanged | no | `false` |
+| completed | `op_cancel_ex` | unchanged | no | `EALREADY` (`114`) |
 | cancelled | `op_finish` | unchanged | no | `false` |
 | cancelled | `op_cancel` | unchanged | no | `false` |
-| unknown/free/forged/cross-loop | any op operation | unchanged | no | `false` / `0` / `-1` |
+| cancelled | `op_cancel_ex` | unchanged | no | `ECANCELED` (`125`) |
+| unknown/free/forged/cross-loop | any op operation | unchanged | no | `false` / `0` / `-1` (or `ENOENT`/`EINVAL`/`EBADF` for `op_cancel_ex`) |
 
 All illegal transitions are rejected deterministically without modifying state
 or appending a completion. There is no transition back to pending: ids are
@@ -313,6 +321,7 @@ deadlines.
 | Code | Constant | Meaning |
 | --- | --- | --- |
 | `110` | `err_timeout()` | Operation deadline expired. Completion `result` is `0`, `error` is `110`; op record state becomes completed with the same result/error. `anio.tls.err_tls_timeout()` is an alias for this value. |
+| `125` | `err_cancelled()` | Stable cancellation error code (`ANIO_ERR_CANCELLED`, numeric `125`, same value as Linux `ECANCELED` and `err_chain_cancelled()`). A cancelled op record stores `result = -1`, `error = 125` and appends no completion; explicit cancellation APIs return `0` when applied and the stable rejection codes `EBADF` (`9`), `EINVAL` (`22`), `ENOENT` (`2`), `EALREADY` (`114`) or `ECANCELED` (`125`) as documented above. |
 | `100001` | `anio.tls.err_tls_invalid()` | TLS invalid argument/state (including write data > 1 MiB). |
 | `100002` | `anio.tls.err_tls_unavailable()` | TLS provider/runtime or supported backend unavailable. |
 | `100003` | `anio.tls.err_tls_tcp()` | TLS TCP transport failure. |
@@ -342,6 +351,51 @@ errors, signal watches, DNS, UDP/TCP and worker helpers, including
 field (`ENOENT`/`EACCES`/`EISDIR`/`EINVAL`/`EFBIG`/`EBADF`/`ENAMETOOLONG`, plus
 `ECANCELED` for queued jobs cancelled by `pool_shutdown`), with `result -1`;
 see §8.
+
+## 6.1 Cancellation and close-while-pending semantics
+
+- **Explicit cancellation API.** `timer_cancel(loop, id)` cancels a pending
+  timer; `op_cancel_ex(loop, op)` cancels any pending op (generic op, TCP
+  read/write/connect/accept action op, DNS/TLS/file op or low-level io_uring
+  submission); `cancel_fd(loop, fd)` cancels every pending operation bound to
+  an fd and unregisters the fd without closing it. All three return a stable
+  errno: `0` when the cancellation was applied, `EBADF` for invalid/freed loops
+  or negative fds/ids as specified, `EINVAL` for non-positive ids, `ENOENT` for
+  unknown/stale/already-terminated targets, `EALREADY` for completed ops and
+  `ECANCELED` for already-cancelled ops. The existing boolean helpers
+  (`timer_stop`, `op_cancel`, `anio.file.cancel`, `anio.op_tcp.cancel`) are
+  unchanged and use the same underlying transition.
+- **Terminal cancellation result.** Cancelling a pending operation sets state
+  `3`, `result = -1`, `error = err_cancelled()` (`125`), decrements
+  `op_pending_count`, unregisters action fds, frees owned buffers and appends
+  no completion record or ready event. A later `poll` therefore cannot deliver
+  a completion/callback for the cancelled operation; late io_uring CQEs are
+  discarded as dead letters (and an accepted fd returned by a cancelled
+  accept CQE is closed so it cannot leak). Repeating cancellation on the
+  cancelled op fails deterministically (`op_cancel` returns `false`,
+  `op_cancel_ex` returns `ECANCELED`); cancelling a completed/expired op fails
+  (`false` / `EALREADY`) without changing its stored result/error.
+- **Close-while-pending.** `close_fd_pending(loop, fd)` (also wrapped as
+  `anio.tcp.close_pending`, `anio.udp.close_pending` and
+  `anio.pipe.close_pending`) cancels every pending op bound to the fd, removes
+  its loop registration (epoll/io_uring) and then closes the fd. The cancelled
+  ops append no completion, emit no ready event and leave pending/completion
+  counters at zero; the fd count returns to the pre-open baseline and the
+  descriptor can be reused safely. `anio.pipe.cancel_pending_pair` /
+  `close_pending` apply the same rules to both encoded pipe ends. Callers that
+  close an fd directly must cancel pending ops first with `op_cancel_ex` /
+  `cancel_fd` / `op_cancel` (or use `close_fd_pending`) so cancellation and
+  close are deterministic. `loop_shutdown` cancels all pending ops and clears
+  pending timers with the same terminal record fields.
+- **Verification.** `make cancel-semantics-test`
+  (`tests/anio_cancel_semantics_smoke.py`) drives a table of timer, op-model,
+  TCP read/write/connect/accept, UDP, pipe, loop-shutdown and low-level
+  io_uring cancellation/close cases across explicit epoll, requested io_uring
+  and `ANIO_IO_URING_DISABLE=1` fallback loops, asserting stable errnos, fd
+  counts, zero pending/completion/timer counters, duplicate-cancel and
+  cancel-completed negatives, no completion/ready delivery after cancel,
+  interpreter/native line-by-line parity (`CANCEL_PASS case=<op>.<phase>
+  errno=<n>`, `CANCEL_SEMANTICS_OK cases=41`) and a native ASan/LSan pass.
 
 ## 7. Loop lifecycle and memory strategy
 

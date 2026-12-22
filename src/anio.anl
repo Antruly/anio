@@ -29,7 +29,7 @@
                               shutdown
                               (errno os_errno)))
   (import "std/errno.anl" (only eagain ewouldblock eintr enosys einval ebadf enomem
-                                eopnotsupp eoverflow ebusy eio emfile))
+                                eopnotsupp eoverflow ebusy eio emfile enoent ealready ecanceled))
   (import "std/time.anl" (only monotonic_ns))
   (import "std/mem.anl" (only arena_new arena_alloc arena_free (valid mem_valid)))
   (import "std/env.anl" (only (get env_get)))
@@ -224,6 +224,11 @@
     (doc "stable completion error code for operation deadline expiry (110)")
     (params) (ret i64) (effects)
     (return (const i64 110)))
+
+  (fn err_cancelled
+    (doc "stable cancellation error code stored on cancelled operations and returned as the cancellation outcome (125; ANIO_ERR_CANCELLED)")
+    (params) (ret i64) (effects)
+    (return (const i64 125)))
 
   ; --- IOCP registration / pending-submission tables (pure AnLang state) ---
 
@@ -2345,6 +2350,20 @@
       (do (call store_field loop (const u64 56) newc)))
     (return (const bool true)))
 
+  (fn timer_cancel
+    (doc "cancel a pending timer and return a stable errno: 0 cancelled, EBADF invalid/freed loop, EINVAL non-positive id, ENOENT unknown/fired/already cancelled")
+    (params (loop i64) (id i64)) (ret i64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (call ebadf)))
+      (do))
+    (if (le id (const i64 0))
+      (do (return (call einval)))
+      (do))
+    (if (call timer_stop loop id)
+      (do (return (const i64 0)))
+      (do))
+    (return (call enoent)))
+
   (fn timer_count
     (doc "pending timer count")
     (params (loop i64)) (ret i64) (effects io alloc)
@@ -3263,8 +3282,8 @@
     (call op_free_buf a base)
     (let opu (bytes.load_u64_le a (add base (const u64 24)) (const u64 0)))
     (let w1 (bytes.store_u64_le a base (const u64 3)))
-    (let w2 (bytes.store_u64_le a (add base (const u64 32)) (const u64 0)))
-    (let w3 (bytes.store_u64_le a (add base (const u64 40)) (const u64 0)))
+    (let w2 (bytes.store_u64_le a (add base (const u64 32)) (cast wrap u64 (const i64 -1))))
+    (let w3 (bytes.store_u64_le a (add base (const u64 40)) (cast wrap u64 (call err_cancelled))))
     (let pc (call load_field loop (const u64 136)))
     (if (gt pc (const u64 0))
       (do (call store_field loop (const u64 136) (sub pc (const u64 1))))
@@ -3283,6 +3302,30 @@
       (do (call uring_cancel_for_op loop opu))
       (do (const unit)))
     (return (and w1 (and w2 w3))))
+
+  (fn op_cancel_ex
+    (doc "cancel a pending operation and return a stable errno: 0 cancelled, EBADF invalid/freed loop, EINVAL non-positive op, ENOENT unknown/stale, EALREADY already completed, ECANCELED already cancelled")
+    (params (loop i64) (op i64)) (ret i64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (call ebadf)))
+      (do))
+    (if (le op (const i64 0))
+      (do (return (call einval)))
+      (do))
+    (let st (call op_state loop op))
+    (if (eq st (const u32 1))
+      (do
+        (if (call op_cancel loop op)
+          (do (return (const i64 0)))
+          (do (return (call enoent)))))
+      (do))
+    (if (eq st (const u32 2))
+      (do (return (call ealready)))
+      (do))
+    (if (eq st (const u32 3))
+      (do (return (call ecanceled)))
+      (do))
+    (return (call enoent)))
 
   (fn loop_shutdown
     (doc "gracefully shut down the loop: cancel pending operations, clear pending timers, set stop flag and wake a blocked poll; returns cancelled op count")
@@ -4431,6 +4474,10 @@
         (let st (call uring_req_get loop rs (const u64 0)))
         (if (eq st (const u64 4))
           (do
+            (let dkind (call uring_req_get loop rs (const u64 8)))
+            (if (and (eq dkind (const u64 3)) (ge res (const i64 0)))
+              (do (let dacc (call fd_close res)))
+              (do (const unit)))
             (call uring_req_free_owned loop rs)
             (call uring_req_clear loop rs)
             (call uring_ctl_set loop (const u64 72) (add dead (const u64 1)))
@@ -5222,6 +5269,134 @@
       (do (const unit)))
     (let epfd (cast wrap i64 (call load_field loop (const u64 32))))
     (return (call epoll_del epfd fd)))
+
+  (fn uring_req_bound_fd
+    (private)
+    (params (loop i64) (opu u64) (fdu u64)) (ret bool) (effects io alloc)
+    (let rs (call uring_req_find_op loop opu))
+    (if (eq rs (const u64 18446744073709551615))
+      (do (return (const bool false)))
+      (do))
+    (let rst (call uring_req_get loop rs (const u64 0)))
+    (if (ne rst (const u64 1))
+      (do (return (const bool false)))
+      (do))
+    (let rk (call uring_req_get loop rs (const u64 8)))
+    (if (or (eq rk (const u64 14))
+            (or (eq rk (const u64 21))
+                (or (eq rk (const u64 25))
+                    (or (eq rk (const u64 28)) (eq rk (const u64 29))))))
+      (do (return (const bool false)))
+      (do))
+    (return (eq (call uring_req_get loop rs (const u64 40)) fdu)))
+
+  (fn cancel_fd
+    (doc "cancel all pending operations bound to fd (action ops, plain io_uring submissions and IOCP pending submissions) and unregister fd from the loop without closing it; returns stable errno: 0 cancelled/unregistered, EBADF invalid/freed loop or negative fd, ENOENT nothing pending or registered")
+    (params (loop i64) (fd i64)) (ret i64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (call ebadf)))
+      (do))
+    (if (lt fd (const i64 0))
+      (do (return (call ebadf)))
+      (do))
+    (let a (band loop (const i64 281474976710640)))
+    (let op_off (call load_field loop (const u64 112)))
+    (let used (call load_field loop (const u64 168)))
+    (let fdu (cast wrap u64 fd))
+    (let backend (call load_field loop (const u64 184)))
+    (let cancelled (const u64 0))
+    (let owned (const bool false))
+    (let i (const u64 0))
+    (while (lt i used) (do
+      (let base (add op_off (mul i (const u64 96))))
+      (if (eq (bytes.load_u64_le a base (const u64 0)) (const u64 1))
+        (do
+          (let act (bytes.load_u64_le a (add base (const u64 88)) (const u64 0)))
+          (let opu (bytes.load_u64_le a (add base (const u64 24)) (const u64 0)))
+          (let bound (const bool false))
+          (if (ne act (const u64 0))
+            (do
+              (let aux0v (bytes.load_u64_le a (add base (const u64 64)) (const u64 0)))
+              (if (eq aux0v fdu)
+                (do
+                  (set bound (const bool true))
+                  (if (eq act (const u64 5))
+                    (do (set owned (const bool true)))
+                    (do)))
+                (do)))
+            (do
+              (if (eq backend (const u64 3))
+                (do (set bound (call uring_req_bound_fd loop opu fdu)))
+                (do))
+              (if (eq backend (const u64 2))
+                (do
+                  (let pslot (call pending_find_fd loop fd))
+                  (if (ne pslot (const u64 18446744073709551615))
+                    (do
+                      (let pend (call load_field loop (const u64 200)))
+                      (let pbase (add pend (call pending_base pslot)))
+                      (let pop (bytes.load_u64_le a (add pbase (const u64 8)) (const u64 0)))
+                      (if (eq pop opu)
+                        (do (set bound (const bool true)))
+                        (do)))
+                    (do)))
+                (do))))
+          (if bound
+            (do
+              (let okc (call op_cancel loop (cast wrap i64 opu)))
+              (if okc
+                (do (set cancelled (add cancelled (const u64 1))))
+                (do)))
+            (do)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (let removed (const bool false))
+    (if (not owned)
+      (do
+        (let rm (call remove_fd loop fd))
+        (if rm
+          (do (set removed (const bool true)))
+          (do)))
+      (do))
+    (if (or (gt cancelled (const u64 0)) removed)
+      (do (return (const i64 0)))
+      (do))
+    (return (call enoent)))
+
+  (fn close_fd_pending
+    (doc "close-while-pending: cancel all pending operations bound to fd, unregister fd, then close fd deterministically; returns stable errno: 0 closed, EBADF invalid/freed loop, negative fd or close failure")
+    (params (loop i64) (fd i64)) (ret i64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (call ebadf)))
+      (do))
+    (if (lt fd (const i64 0))
+      (do (return (call ebadf)))
+      (do))
+    (let a (band loop (const i64 281474976710640)))
+    (let op_off (call load_field loop (const u64 112)))
+    (let used (call load_field loop (const u64 168)))
+    (let fdu (cast wrap u64 fd))
+    (let owned (const bool false))
+    (let i (const u64 0))
+    (while (lt i used) (do
+      (let base (add op_off (mul i (const u64 96))))
+      (if (and (eq (bytes.load_u64_le a base (const u64 0)) (const u64 1))
+               (and (eq (bytes.load_u64_le a (add base (const u64 88)) (const u64 0)) (const u64 5))
+                    (eq (bytes.load_u64_le a (add base (const u64 64)) (const u64 0)) fdu)))
+        (do (set owned (const bool true)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (let cr (call cancel_fd loop fd))
+    (if (eq cr (call ebadf))
+      (do (return (call ebadf)))
+      (do))
+    (if owned
+      (do (return (const i64 0)))
+      (do))
+    (if (call fd_close fd)
+      (do (return (const i64 0)))
+      (do))
+    (return (call ebadf)))
 
   (fn iocp_begin_submit
     (private)
@@ -7647,6 +7822,9 @@
     (let bid (band (shr cflags (const u64 16)) (const u64 65535)))
     (if (eq st (const u64 4))
       (do
+        (if (and (eq kind (const u64 19)) (ge res (const i64 0)))
+          (do (let macc (call fd_close res)))
+          (do (const unit)))
         (if (and hasbuf (eq kind (const u64 20)))
           (do (call uring_opt_pbuf_recycle loop bid))
           (do))

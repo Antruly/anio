@@ -10,6 +10,11 @@
       (fd_close os_fd_close)
       (fd_set_nonblock os_fd_set_nonblock)
       (fd_set_cloexec os_fd_set_cloexec)))
+  (import "anio.anl"
+    (only (cancel_fd anio_cancel_fd)
+          (close_fd_pending anio_close_fd_pending)
+          (loop_backend anio_loop_backend)))
+  (import "std/errno.anl" (only ebadf enoent))
 
   ; Non-blocking pipe helpers driven by the anio loop (add_fd/remove_fd/poll).
   ; A pipe pair is encoded as one positive i64 handle:
@@ -119,4 +124,51 @@
   (fn last_errno
     (doc "current thread errno value after a pipe helper call")
     (params) (ret i64) (effects io alloc)
-    (return (call os_errno))))
+    (return (call os_errno)))
+
+  (fn cancel_pending
+    (doc "cancel pending anio loop operations bound to pipe fd and unregister it without closing; returns stable errno (0 cancelled/unregistered, EBADF invalid/freed loop or negative fd, ENOENT nothing pending or registered)")
+    (params (loop i64) (fd i64)) (ret i64) (effects io alloc)
+    (return (call anio_cancel_fd loop fd)))
+
+  (fn cancel_pending_pair
+    (doc "cancel pending anio loop operations on both ends of an encoded pipe pair and unregister them without closing; returns stable errno (0 when either was cancelled/unregistered, ENOENT when none, EBADF invalid/freed loop or negative pair)")
+    (params (loop i64) (pair i64)) (ret i64) (effects io alloc)
+    (if (eq (call anio_loop_backend loop) (const u32 0))
+      (do (return (call ebadf)))
+      (do))
+    (if (le pair (const i64 0))
+      (do (return (call ebadf)))
+      (do))
+    (let rfd (call read_fd pair))
+    (let wfd (call write_fd pair))
+    (let cr (call anio_cancel_fd loop rfd))
+    (let cw (const i64 0))
+    (if (ne wfd rfd)
+      (do (set cw (call anio_cancel_fd loop wfd)))
+      (do))
+    (if (or (eq cr (const i64 0)) (eq cw (const i64 0)))
+      (do (return (const i64 0)))
+      (do))
+    (return (call enoent)))
+
+  (fn close_pending
+    (doc "close-while-pending for an encoded pipe pair: cancel pending loop operations on both fds, unregister them and close both ends; returns stable errno (0 closed, EBADF invalid/freed loop, negative pair or close failure)")
+    (params (loop i64) (pair i64)) (ret i64) (effects io alloc)
+    (if (eq (call anio_loop_backend loop) (const u32 0))
+      (do (return (call ebadf)))
+      (do))
+    (if (le pair (const i64 0))
+      (do (return (call ebadf)))
+      (do))
+    (let rfd (call read_fd pair))
+    (let wfd (call write_fd pair))
+    (let cr (call anio_close_fd_pending loop rfd))
+    (let cw (const i64 0))
+    (if (ne wfd rfd)
+      (do (set cw (call anio_close_fd_pending loop wfd)))
+      (do))
+    (if (or (ne cr (const i64 0)) (ne cw (const i64 0)))
+      (do (return (call ebadf)))
+      (do))
+    (return (const i64 0))))

@@ -2,7 +2,7 @@
   (module anio.op_tcp)
 
   (import "anio.anl"
-    (only op_begin op_finish op_cancel op_set_aux op_aux
+    (only op_begin op_finish op_cancel op_cancel_ex op_set_aux op_aux
           op_state op_kind
           add_fd remove_fd
           event_read event_write))
@@ -213,6 +213,11 @@
         (return (call finish_or_fail loop op (const i64 -1) (call einval))))
       (do))
     (return op))
+
+  (fn cancel
+    (doc "cancel a pending TCP operation and return a stable errno (0 cancelled, EBADF invalid/freed loop, EINVAL non-positive op, ENOENT unknown/stale, EALREADY completed, ECANCELED already cancelled); no completion is appended")
+    (params (loop i64) (op i64)) (ret i64) (effects io alloc)
+    (return (call op_cancel_ex loop op)))
 
   (fn op_data
     (doc "return a copy of the received bytes of a completed recv operation; empty when none, pending, cancelled, timed out or unknown")
