@@ -1195,13 +1195,19 @@ def base_env():
     return env
 
 
+# The interpreter caps a run at a fixed evaluation step budget. Epoll and
+# disabled loops fit 11 cases per process; io_uring's poll/harvest path is
+# instruction-heavy, so its chunks are smaller to stay under that budget while
+# still running every case in both interpreter and native modes.
 CHUNK_SIZE = 11
+URING_CHUNK_SIZE = 4
 
 
-def chunk_ranges():
+def chunk_ranges(mode):
     n = len(CASE_SPECS)
-    return [(start, min(start + CHUNK_SIZE, n))
-            for start in range(0, n, CHUNK_SIZE)]
+    size = URING_CHUNK_SIZE if mode == "uring" else CHUNK_SIZE
+    return [(start, min(start + size, n))
+            for start in range(0, n, size)]
 
 
 def expected_for(backend, fb):
@@ -1301,8 +1307,8 @@ def main():
 
         core_lines_by_scenario = {}
         mode_outputs = {}
-        ranges = chunk_ranges()
         for mode, extra in scenarios:
+            ranges = chunk_ranges(mode)
             iout = b""
             nout = b""
             sanout = b""
