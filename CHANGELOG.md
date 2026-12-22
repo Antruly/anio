@@ -582,6 +582,21 @@ Entries are generated from conventional commit subjects.
 
 ### Changed
 
+- Timer store rewritten in pure AnLang as a tickless hierarchical timing wheel
+  (6 levels x 64 buckets at 1 ms tick, saturating far-deadline handling) with a
+  growable `bytes` table of 32-byte slot records (free-list reuse, 64 initial
+  slots doubling up to 524288), an open-addressed id-hash `bytes` table
+  (128 entries doubling up to 1048576) for O(1) `timer_stop` lookup/unlink, a
+  FIFO due list and lazy horizon recomputation; the public
+  `timer_start`/`timer_stop`/`timer_count` API, timer ids/tokens, 64-timer
+  per-poll cap and repeating timer semantics are unchanged. Added
+  `tests/anio_perf_timer_smoke.py` and `make perf-timer-test` (interpreter +
+  native correctness for repeat/cancel/large timer counts/expiry ordering
+  across wheel levels/large deadlines, deterministic same-workload A/B native
+  microbenchmark against the pre-wheel baseline with loose regression floors
+  and `PERF_TIMER_OK` marker; CI runs it), and updated `docs/API.md`,
+  `docs/ANLANG.md`, `docs/ARCHITECTURE.md`, `docs/OP_MODEL.md`,
+  `docs/STABLE_API.md`, `docs/ROADMAP.md`, `docs/BENCHMARKS.md` and this file.
 - Migrated loop state and fixed loop tables to `std.mem` arenas: the
   sequence/state block, ready table, op table, completion queue and IOCP
   registration/pending/metadata tables now live in one `std.mem` arena per

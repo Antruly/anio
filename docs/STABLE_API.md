@@ -358,8 +358,8 @@ growth.
 
 | Signature | Effects | Semantics and failure rules | Stability |
 | --- | --- | --- | --- |
-| `loop_new() -> i64` | `io alloc` | Create a loop selected by `ANIO_BACKEND` (unset/`epoll` default epoll fd + wakeup eventfd + timer heap/op/ready tables on Linux, IOCP when `epoll_create` reports `ENOSYS` on Windows; `io_uring`/`uring` and `auto` try io_uring and fall back to epoll recording the setup errno; `iocp` explicit; unknown value returns `0` with `EINVAL`). Loop state and fixed tables live in a per-loop `std.mem` arena. Returns a positive generation-tagged loop handle, or `0` on failure after releasing partial resources. | stable (additive provider selection) |
-| `loop_free(loop i64) -> unit` | `io alloc` | Cancel/drain pending IOCP requests where applicable, close backend resources, free owned action-op buffers, timer heap and IOCP receive-data buffer, and free the loop `std.mem` arena containing the state block and ready/op/completion/IOCP tables (no tombstone header is retained). No-op on `0`, negative, stale or already-freed loops. | stable |
+| `loop_new() -> i64` | `io alloc` | Create a loop selected by `ANIO_BACKEND` (unset/`epoll` default epoll fd + wakeup eventfd + timer table/op/ready tables on Linux, IOCP when `epoll_create` reports `ENOSYS` on Windows; `io_uring`/`uring` and `auto` try io_uring and fall back to epoll recording the setup errno; `iocp` explicit; unknown value returns `0` with `EINVAL`). Loop state and fixed tables live in a per-loop `std.mem` arena. Returns a positive generation-tagged loop handle, or `0` on failure after releasing partial resources. | stable (additive provider selection) |
+| `loop_free(loop i64) -> unit` | `io alloc` | Cancel/drain pending IOCP requests where applicable, close backend resources, free owned action-op buffers, the timer table and its id hash, and IOCP receive-data buffer, and free the loop `std.mem` arena containing the state block and ready/op/completion/IOCP tables (no tombstone header is retained). No-op on `0`, negative, stale or already-freed loops. | stable |
 | `loop_wake(loop i64) -> unit` | `io alloc` | Wake a blocked `poll` without stopping: eventfd signal +1 on epoll; `PostQueuedCompletionStatus(port, 0, 0, NULL)` key 0 on IOCP. No-op on invalid/freed loops. | stable (additive) |
 | `loop_stop(loop i64) -> unit` | `io alloc` | Set the stop flag and call `loop_wake` so a blocked `poll` returns promptly. No-op on invalid/freed loops. | stable |
 | `loop_stopped(loop i64) -> bool` | `io alloc` | True when the stop flag is set; `false` for invalid/freed loops. | stable |
@@ -368,9 +368,9 @@ growth.
 | `loop_post_cancel(loop i64, op i64) -> bool` | `io alloc` | Thread-safe control request: enqueue cancellation of pending `op`; processed by the next `poll` on the loop thread through `op_cancel` (fd unregistered, owned buffers freed, no completion). `false` for invalid/freed/stopped loop, non-positive `op`, full queue, or IOCP in this slice (epoll/io_uring supported). | stable (additive) |
 | `loop_post_stop(loop i64) -> bool` | `io alloc` | Thread-safe control request: enqueue a stop request; the next `poll` that reaches the record sets the stop flag (and clears ready state/returns `0` as for a stopped loop). `false` for invalid/freed/already-stopped loop, full queue, or IOCP in this slice (epoll/io_uring supported). | stable (additive) |
 | `loop_backend(loop i64) -> u32` | `io alloc` | Backend id: `1` epoll, `2` IOCP, `3` io_uring, `0` invalid/freed. | stable (additive) |
-| `timer_start(loop i64, delay_ms u64, repeat_ms u64) -> i64` | `io alloc` | Schedule a timer due after `delay_ms` monotonic milliseconds; `repeat_ms == 0` is one-shot, `> 0` repeats every `repeat_ms` after each firing. Returns positive timer id, or `0` on invalid/freed loop, stopped loop, or heap growth failure. | stable |
-| `timer_stop(loop i64, id i64) -> bool` | `io alloc` | Remove a pending timer from the heap. `true` when removed; `false` for invalid/freed loop, non-positive id, unknown id, or a timer already fired/removed. | stable |
-| `timer_count(loop i64) -> i64` | `io alloc` | Number of timers currently pending in the heap; `0` for invalid/freed loops. | stable |
+| `timer_start(loop i64, delay_ms u64, repeat_ms u64) -> i64` | `io alloc` | Schedule a timer due after `delay_ms` monotonic milliseconds; `repeat_ms == 0` is one-shot, `> 0` repeats every `repeat_ms` after each firing. Returns positive timer id, or `0` on invalid/freed loop, stopped loop, or timer table/id-hash allocation failure. | stable |
+| `timer_stop(loop i64, id i64) -> bool` | `io alloc` | Remove a pending timer via O(1) id lookup and unlink it from the timing wheel or due list. `true` when removed; `false` for invalid/freed loop, non-positive id, unknown id, or a timer already fired/removed. | stable |
+| `timer_count(loop i64) -> i64` | `io alloc` | Number of timers currently pending in the timer store; `0` for invalid/freed loops. | stable |
 | `hook_prepare()/hook_idle()/hook_check() -> u32` | `(effects)` | Pure hook-kind constants `1` prepare, `2` idle, `3` check. | stable (additive) |
 | `loop_hook_register(loop i64, kind u32, ctx u64) -> i64` | `io alloc` | Register an ordered hook slot for `kind` with user `ctx`; returns a positive loop-tag/slot/order-tagged handle or `0` for invalid/freed/stopped loop, invalid kind, duplicate active `(kind, ctx)`, full 64-slot table or allocation failure. | stable (additive) |
 | `loop_hook_unregister(loop i64, handle i64) -> bool` | `io alloc` | Remove an active hook slot; `true` when removed, `false` for invalid/freed loop or unknown/stale/already-removed/cross-loop handle. | stable (additive) |
@@ -1004,8 +1004,9 @@ No loop state, op kinds, action codes, fds or `std.os` primitives are added.
   64 raw events), and excess events are dropped rather than queued across
   polls. Callers must drain readiness after each `poll`.
 - **Ordering.** Timer events from one `poll` are emitted in nondecreasing
-  deadline order (binary min-heap); timers with equal deadlines have unspecified
-  relative order. Timer entries precede I/O entries in the ready list. I/O
+  1 ms expiry-tick order (tiered timing wheel cascade and FIFO due list);
+  timers expiring in the same millisecond have unspecified relative order.
+  Timer entries precede I/O entries in the ready list. I/O
   entries are in `epoll_wait` return order, which provides no ordering
   guarantee. Callers must not rely on ordering between I/O events or between
   an I/O event and a timer in the same batch beyond timers-before-I/O.
@@ -1015,7 +1016,8 @@ No loop state, op kinds, action codes, fds or `std.os` primitives are added.
   conversion to nanoseconds), firing at most once per `poll`; `timer_count`
   stays at 1 while a repeating timer is armed. Timer events carry
   `events == 8` and `token == id`.
-- **`timer_stop`.** Cancels a pending timer by removing it from the heap; no
+- **`timer_stop`.** Cancels a pending timer by removing it from the timing
+  wheel or due list (O(1) id-hash lookup); no
   event is produced. It returns `false` for unknown, non-positive, already
   fired/removed ids and invalid/freed loops. A repeating timer may be stopped
   between polls; stopping after a timer fired returns `false`.
@@ -1064,8 +1066,9 @@ No loop state, op kinds, action codes, fds or `std.os` primitives are added.
 - **Graceful shutdown.** `loop_shutdown` (and `anio.worker.shutdown`) runs on
   the loop thread, cancels every pending operation through `op_cancel` (so
   action fds are unregistered, signal watches unwatch their last handler, and
-  owned buffers freed without completions), clears the pending timer heap
-  count, sets the stop flag, clears ready counts and wakes a blocked `poll`; it
+  owned buffers freed without completions), clears pending timers (zeroes the
+  timer table header and frees its id hash, resetting the live count), sets the
+  stop flag, clears ready counts and wakes a blocked `poll`; it
   returns the cancelled op count. Callers on other threads use `loop_post_stop`
   (or `loop_wake` plus a loop-thread check) instead. Listener/socket fds remain
   caller-owned; signal self-pipe fds are loop-owned and close on `loop_free`.
@@ -1297,7 +1300,7 @@ No loop state, op kinds, action codes, fds or `std.os` primitives are added.
   remains the env switch that forces explicit epoll fallback (reason `10`).
 - **Freed/stale loops.** `loop_free` closes loop-owned resources and frees the
   loop arena (state block plus ready/op/completion/registration tables), the
-  timer heap, the receive-data buffer, any loop-owned post/control pipe and
+  timer table and its id hash, the receive-data buffer, any loop-owned post/control pipe and
   lazily created signal self-pipe fds and drain buffers, and (on io_uring) the
   request-table `bytes` buffer after destroying the ring (which
   cancels/unmaps/closes it and releases pending kernel requests); remaining
@@ -1492,11 +1495,11 @@ Guarantees the thin adapter may depend on:
   ready/op/completion/registration tables); `listen_v4` closes its fd on
   failure; `loop_free` never closes caller-owned fds (except `submit_close`
   fd ownership transferred to the kernel on successful submission).
-- No hidden allocation on the epoll `poll` hot path once timers fit the
-  existing heap capacity; allocation happens in `loop_new`, when `timer_start`
-  grows the timer heap (geometric capacity doubling via `bytes.reserve` +
-  `bytes.set_len`), and when `op_begin` grows the op table (geometric doubling
-  up to 16384 slots). IOCP `poll` only grows the loop receive-data buffer when a
+- No hidden allocation on the epoll `poll` hot path; allocation happens in
+  `loop_new`, when `timer_start` exhausts timer slots (geometric table doubling
+  via `bytes.reserve` + `bytes.set_len`, up to 524288 slots) or grows/rebuilds
+  the timer id-hash table (up to 1048576 entries), and when `op_begin` grows the
+  op table (geometric doubling up to 16384 slots). IOCP `poll` only grows the loop receive-data buffer when a
   completed recv payload is appended; deferral/ready buffers are preallocated.
 - Single-threaded loop ownership: loop-mutating functions are loop-thread only;
   errno via `last_errno()` is thread-local. Cross-thread interaction is limited
@@ -1926,7 +1929,7 @@ Pre-vendor checklist for any standard-library vendor PR:
   lifecycle, overlapped operations, wakeup, socket/file mapping, primitives
   and VM test evidence.
 - [ARCHITECTURE.md](ARCHITECTURE.md) — internal loop model, state header,
-  timer heap and ready buffer layout.
+  timer table/id hash and ready buffer layout.
 - [ANLANG.md](ANLANG.md) — AnLang-first implementation boundary and polling
   API overview.
 - [CHANGELOG.md](../CHANGELOG.md) — release history and public changes.

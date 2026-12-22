@@ -375,6 +375,80 @@ acceptance-scale results.
 
 ## Current results
 
+### Timer timing-wheel and expiry slice — 2026-12-22, zwy-unbuntu26
+
+Status: **microbenchmark gate PASS under loose thresholds** (correctness and
+interpreter/native parity pass, deterministic native A/B measured); **the full
+Phase 1/2 acceptance matrix was not rerun by this slice, and the latest
+published matrix gate remains Phase 1 gate FAIL (1k DNS burst cell) and Phase 2
+NOT_MET — no new Phase 1 or Phase 2 pass is claimed.**
+
+Optimization (pure AnLang in `src/anio.anl`, public API/ids/ready-event
+semantics unchanged): the timer heap was replaced by a tickless hierarchical
+timing wheel (6 levels x 64 buckets at 1 ms tick, saturating far-deadline
+handling) with 32-byte slot records in a growable `bytes` table (free-list
+reuse, 64 initial slots doubling up to 524288), an open-addressed id-hash
+`bytes` table (128 entries doubling up to 1048576) for O(1) `timer_stop`
+lookup/unlink (the previous implementation linearly scanned the heap), a FIFO
+due list and lazy horizon recomputation. Ready entries remain preallocated and
+written inline (at most 64 timer-ready entries per poll).
+
+Commands run from the repository root:
+
+```sh
+ANLANG_ROOT=/home/zwy/AnLangCode make test
+ANLANG_ROOT=/home/zwy/AnLangCode make perf-timer-test
+# underlying test:
+#   ANLANG_ROOT=/home/zwy/AnLangCode python3 tests/anio_perf_timer_smoke.py
+```
+
+`tests/anio_perf_timer_smoke.py` builds the same fixed workload against the
+current tree and against the pre-wheel baseline source extracted from git
+commit `98aa81c380fcc0e5340c439e2c7fd9fe716e9a51` (falling back to the archived
+baseline JSON on shallow checkouts without that commit), runs them in
+interleaved order 3 times and reports medians. Host/kernel/compiler as above
+(2026-12-22 `zwy-unbuntu26`, Linux 7.3.0-15-generic x86_64, `anlangc 0.1.0`,
+native `anlangc build -O2`; the host was shared/loaded, so small-workload
+timings include noise). Raw output from the final run:
+
+```text
+PERF_TIMER_CURRENT native_one_total_ns=499157 native_one_rate_per_s=10016888.5 native_cancel_ns=69558 native_cancel_rate_per_s=71882457.8 native_repeat_total_ns=6180820
+PERF_TIMER_BEFORE commit=98aa81c380fcc0e5340c439e2c7fd9fe716e9a51 one_total_ns=372524 cancel_ns=359191 repeat_total_ns=6174058
+PERF_TIMER_AFTER  baseline=98aa81c380fcc0e5340c439e2c7fd9fe716e9a51 head=HEAD one_total_ns=537246 cancel_ns=158797 repeat_total_ns=6179358
+PERF_TIMER_DELTA one_total_speedup=0.693x cancel_speedup=2.262x repeat_total_speedup=0.999x
+PERF_TIMER_OK correctness=interpreter+native one_timers=5000 cancel_timers=5000 repeat_timers=32 repeat_fires=3 gate=PASS (loose floors 20000/s one-shot, 20000/s cancel)
+```
+
+Native A/B microbenchmark (3 interleaved repetitions, medians; artifact
+`bench/results/2026-12-22-zwy-unbuntu26-timer-wheel.json`):
+
+| Workload | Metric | Before (`98aa81c`) | After (wheel) | Change |
+| --- | --- | ---: | ---: | ---: |
+| 5,000 zero-delay one-shot timers (schedule+fire) | total ns | 372,524 | 537,246 | 0.693x (-30.7% throughput) |
+| same | timers/s | 13,421,954.0 | 9,306,723.5 | -30.7% |
+| 5,000 future timers scheduled then cancelled | cancel ns | 359,191 | 158,797 | 2.262x (+126.2% throughput) |
+| same | cancels/s | 13,920,170.6 | 31,486,740.9 | +126.2% |
+| 32 repeating timers x 3 fires x 2 ms | total ns | 6,174,058 | 6,179,358 | 0.999x (wait-bound ~6 ms) |
+
+Honest notes: the measured gain is O(1) cancellation (2.26x on 5,000 cancels
+in this run; 3.91x in an earlier 2,000-cancel sample), while the zero-delay
+one-shot storm was ~31% slower in this small capture because every
+`timer_start` now also inserts a slot into the id hash and free-list structure
+instead of only appending to the heap; the repeat workload is dominated by the
+6 ms of actual periodic waits (0.999x). Both current paths remain far above
+the deliberately loose regression floors (20,000 one-shot/s and 20,000
+cancel/s) and the microbenchmark gate is **PASS**, but this slice does not
+claim an overall throughput win and the small-workload numbers vary with host
+load. Correctness in interpreter and native modes passed for repeating timers,
+cancellation, 96-timer batches, expiry ordering across wheel levels, mixed
+cancellation and arbitrarily large deadlines (`PERF_TIMER_CORRECTNESS_OK`,
+`PERF_TIMER_OK`). The published full matrix still has **Phase 1 gate FAIL**
+at the 1k DNS burst cell (0.0742x throughput, 16.72x p99 against libuv/Asio;
+all timer/timer_cancel/TCP/UDP/RSS cells pass) and **Phase 2 NOT_MET**; the
+remaining items are the DNS burst engine follow-up (per-query 65,535-byte
+receive allocation and linear op-table scans) and a fresh quiet-host full-matrix
+rerun after this timer change. Other platforms remain unknown/unverified.
+
 ### Expanded bench workloads slice — 2026-12-22, zwy-unbuntu26
 
 Status: **implemented and smoke-validated; no new full acceptance claim**.

@@ -255,7 +255,7 @@ observed through explicit poll steps. No public API changed for this slice.
 | `loop_post_stop(loop i64) -> bool` | Thread-safe request to stop the loop; processed by the next `poll` (sets stop flag, clears ready state, returns `0`). `false` on invalid/freed/already-stopped loop, full queue or IOCP in this slice (epoll/io_uring supported). |
 | `loop_backend(loop i64) -> u32` | Backend id: 1 epoll (Linux), 2 IOCP (Windows), 3 io_uring (Linux), 0 invalid/freed. |
 | `timer_start(loop i64, delay_ms u64, repeat_ms u64) -> i64` | Schedule timer; `repeat_ms == 0` is one-shot. Returns id, 0 on failure/stopped. |
-| `timer_stop(loop i64, id i64) -> bool` | Cancel a pending timer. |
+| `timer_stop(loop i64, id i64) -> bool` | Cancel a pending timer via O(1) id-hash lookup and unlink from the timing wheel/due list. |
 | `timer_count(loop i64) -> i64` | Pending timer count. |
 | `poll(loop i64, timeout_ms i64) -> i64` | One loop iteration. `timeout_ms` < 0 waits for I/O/wakeup, 0 non-blocking, > 0 max wait; the wait is shortened to the earliest timer or pending operation deadline. Fires due timers, collects I/O readiness/completions, dispatches ready entries to pending event-driven ops (kind `anio.op_tcp` helpers), and then expires still-pending operations whose deadline passed (up to 64 per poll, deterministic order; a completion observed in the same poll wins over an elapsed deadline) before returning. Returns ready-event count or -1 on syscall error. |
 | `hook_prepare()/hook_idle()/hook_check() -> u32` | Pure hook-kind constants `1`/`2`/`3`. |
@@ -1453,8 +1453,11 @@ recorded only when a full matrix run is published under `bench/results/`.
 ## Performance notes (Phase 2 engine slice)
 
 Public functions, signatures and semantics are unchanged. Internally the engine
-uses a binary min-heap of 24-byte timer records grown geometrically with
-`bytes.reserve`/`bytes.set_len`, with an immediate-deadline fast path for
+uses a tickless hierarchical timing wheel (6 levels x 64 buckets at 1 ms tick,
+with saturating far-deadline handling) backed by a growable `bytes` table of
+32-byte timer slots (free-list reuse, 64 initial slots doubling up to 524288),
+an open-addressed id-hash table (128 entries doubling up to 1048576) for O(1)
+`timer_stop`, a FIFO due list and an immediate-deadline fast path for
 zero-delay timers; preallocated ready entries written inline in `poll` (IOCP
 metadata cleared only when present); 96-byte op records with geometric op-table
 growth; and an idle `poll` fast path that skips clock reads, wait computation
@@ -1464,7 +1467,8 @@ stored self handle/magic). The tables remain arena-backed and `io_uring`
 request/registration state is unchanged. Same-machine before/after
 measurements from the Phase 2 slice branch (`9fd8312` -> `ca230be`) and
 reproducibility commands are in [BENCHMARKS.md](BENCHMARKS.md); `make
-perf-test` runs the optimized-path regression smoke.
+perf-test` runs the optimized-path regression smoke and `make perf-timer-test`
+runs the timer-wheel correctness/A-B microbenchmark smoke.
 
 ## Planned Phase 1 surface
 

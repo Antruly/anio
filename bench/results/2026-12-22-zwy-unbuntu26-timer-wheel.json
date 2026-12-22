@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "date": "2026-12-22",
+  "timestamp": "2026-12-22T18:10:51+08:00",
+  "mode": "microbenchmark-ab",
+  "host": "zwy-unbuntu26",
+  "kernel": "Linux 7.3.0-15-generic #15-Ubuntu SMP PREEMPT_DYNAMIC Mon Nov 30 18:49:54 UTC 2026",
+  "arch": "x86_64",
+  "cpu_model": "Intel(R) Core(TM) i7-14700K",
+  "compiler": {
+    "anlangc_path": "/home/zwy/AnLangCode/build/anlangc",
+    "anlangc_version": "anlangc 0.1.0",
+    "flags": "anlangc build -O2"
+  },
+  "command": "ANLANG_ROOT=/home/zwy/AnLangCode make perf-timer-test",
+  "test": "tests/anio_perf_timer_smoke.py",
+  "baseline_commit": "98aa81c380fcc0e5340c439e2c7fd9fe716e9a51",
+  "wheel_commit": "583b37de2bf8a0f52bb20bb2a62061e8b4504237",
+  "repetitions": 3,
+  "aggregation": "median of 3 interleaved current/baseline runs",
+  "note": "Shared/loaded host; small-workload timings include noise. Zero-delay one-shot storm includes id-hash insertion overhead in the wheel implementation; cancellation benefits from O(1) id-hash lookup/unlink.",
+  "workloads": {
+    "one_shot_zero_delay": {
+      "timers": 5000,
+      "before_total_ns": 372524,
+      "after_total_ns": 537246,
+      "before_rate_per_s": 13421954.0,
+      "after_rate_per_s": 9306723.5,
+      "speedup": 0.693
+    },
+    "timer_cancel": {
+      "timers": 5000,
+      "before_ns": 359191,
+      "after_ns": 158797,
+      "before_rate_per_s": 13920170.6,
+      "after_rate_per_s": 31486740.9,
+      "speedup": 2.262
+    },
+    "timer_repeat": {
+      "timers": 32,
+      "repeat_ms": 2,
+      "fires": 3,
+      "before_total_ns": 6174058,
+      "after_total_ns": 6179358,
+      "speedup": 0.999
+    }
+  },
+  "interpreter_parity_sample": {
+    "one_timers": 64,
+    "one_total_ns": 811076170,
+    "cancel_timers": 32,
+    "cancel_ns": 211183620,
+    "repeat_total_ns": 209821295,
+    "deterministic_output_equal_to_native": true
+  },
+  "native_current_sample": {
+    "one_total_ns": 499157,
+    "one_rate_per_s": 10016888.5,
+    "cancel_ns": 69558,
+    "cancel_rate_per_s": 71882457.8,
+    "repeat_total_ns": 6180820
+  },
+  "gate": {
+    "microbenchmark": "PASS",
+    "loose_floors": {
+      "one_shot_rate_per_s": 20000,
+      "cancel_rate_per_s": 20000,
+      "repeat_max_ns": 30000000000
+    },
+    "full_matrix_rerun": false,
+    "published_phase1_gate": "FAIL (1k DNS burst cell; timer/cancel/TCP/UDP/RSS cells pass)",
+    "published_phase2_status": "NOT_MET"
+  }
+}

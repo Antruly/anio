@@ -28,14 +28,14 @@ little-endian `u64` fields (the source accesses them at absolute arena offsets
 | --- | --- |
 | 0 | backend handle (epoll fd, IOCP port handle, or io_uring ring handle) |
 | 8 | wakeup eventfd (epoll/io_uring) or 0 (IOCP) |
-| 16 | timer heap `bytes` handle |
-| 24 | heap count |
+| 16 | timer table `bytes` handle |
+| 24 | live timer count |
 | 32 | next timer id |
 | 40 | stopped flag |
 | 48 | ready count |
 | 56 | timer-ready count |
 | 64 | ready table arena offset |
-| 72 | heap capacity (records, doubles in place up to 524288) |
+| 72 | timer slot capacity (records, doubles in place up to 524288) |
 | 80 | op table arena offset |
 | 88 | op table slot capacity (64 initial, doubles up to 16384) |
 | 96 | next op sequence number |
@@ -68,8 +68,8 @@ little-endian `u64` fields (the source accesses them at absolute arena offsets
 The ready, ready-metadata, op, completion and backend
 registration/pending tables are allocated from the loop's `std.mem` arena, so
 `loop_free` releases the state block and all of those tables together with one
-`arena_free`. The timer heap is
-a separate growable `bytes` buffer whose capacity is reused across timer
+`arena_free`. The timer table and its id-hash table are separate growable
+`bytes` buffers whose slot capacity and hash storage are reused across timer
 cycles (doubling via `bytes.reserve`/`bytes.set_len`); the IOCP receive-data
 buffer is also a separate `bytes` handle.
 
@@ -82,10 +82,14 @@ field access. Freed or stale handles therefore fail validation without
 retaining a tombstone state header, and a reused arena address receives a new
 generation. `loop_new` rejects arena handles that are not 16-byte aligned or
 do not fit in 48 bits (satisfied by the supported 64-bit targets).
-Timer heap records are 24 bytes: `id`, `deadline_ns`, `repeat_ns`. The heap
-starts with 64 records (1536 bytes) and doubles capacity via `bytes.reserve` +
-`bytes.set_len` when full. Zero-delay timers are stored with an immediate
-deadline (`0`) instead of reading the clock per `timer_start`.
+Timer table records are 32 bytes (`id`, `deadline_ns`, `repeat_ns`, intrusive
+wheel/due links) in a 3200-byte-header table of 6 x 64 timing-wheel buckets;
+slots start at 64 and double capacity via `bytes.reserve` + `bytes.set_len` (up
+to 524288) with a free list. A separate open-addressed id-hash `bytes` table
+(128 entries doubling up to 1048576) maps id to slot for O(1) `timer_stop`; a
+FIFO due list feeds due timers in nondecreasing 1 ms expiry-tick order.
+Zero-delay timers are linked directly to the due list without reading the
+clock per `timer_start`.
 The ready buffer holds up to 128 entries of 16 bytes: `token`, `events`, and is
 written inline by `fire_due`/`collect_io` (no helper call or allocation per
 event). IOCP completion metadata is stored in a parallel 40-byte record per
@@ -124,7 +128,7 @@ doubles capacity up to 16384 slots. The completion buffer is a fixed 4096 x
   loop per worker.
 - Graceful shutdown: `loop_shutdown` on the loop thread cancels all pending
   ops via `op_cancel` (unregistering action fds and freeing owned buffers),
-  clears the timer heap count, sets the stop flag, resets ready counters and
+  clears the timer table (freeing its id hash), sets the stop flag, resets ready counters and
   wakes a blocked `poll`; it returns the cancelled op count. Caller-owned
   listener/socket fds are not closed.
 - `poll(loop, timeout_ms)` computes the wait from the earliest timer/op
@@ -138,8 +142,8 @@ doubles capacity up to 16384 slots. The completion buffer is a fixed 4096 x
   most once per poll and is rescheduled at `now + repeat`.
 - Timer ids start at 1; timer events carry `events=8` and `token=id`. I/O tokens
   are user tokens (nonzero).
-- `timer_stop` removes a pending timer from the heap; already-fired or unknown
-  ids return false.
+- `timer_stop` removes a pending timer from the timing wheel or due list via
+  O(1) id-hash lookup; already-fired or unknown ids return false.
 - Operation ids are `(seq << 32) | loop_tag`; `poll` waits for the earliest
   timer or pending op deadline and expires up to 64 due ops in
   `(deadline_ns, op_id)` order, appending completions with
@@ -163,10 +167,10 @@ growing on demand up to the `std.mem` 16 MiB payload cap) holding the state
 block, the 128-entry ready buffer and its IOCP metadata table, the 64-slot op
 table (96-byte records, doubling up to 16384 slots), the 4096-record
 completion queue and, for IOCP, the 64 registration, 64 pending-submission and
-metadata tables. The timer heap starts at 64 24-byte records in its own `bytes`
-buffer and doubles capacity in place on growth; growth allocates no separate loop
-state. IOCP loops also allocate a 4 KiB receive-data buffer and the shared
-completion port.
+metadata tables. The timer table starts at 64 32-byte slots plus a 3200-byte
+header and a 128-entry id hash in separate `bytes` buffers; slot/hash growth
+allocates no separate loop state. IOCP loops also allocate a 4 KiB receive-data
+buffer and the shared completion port.
 
 Epoll `poll` does no heap allocation; it performs byte-buffer loads/stores
 plus one syscall. Ready entries are written inline in the timer/IO collection
@@ -176,15 +180,16 @@ read, wait computation, timer/op scans and ready dispatch. IOCP `poll` performs 
 receive-data `bytes` buffer when a completed recv payload is appended. The
 op table grows only in `op_begin` after validation when there is no reusable
 slot, and free/terminal slots are reused so repeated operations stay bounded.
-Timer heap capacity is reused across start/stop/fire cycles and stopped timers
-compact the heap. After `valid_loop` succeeds, internal table loads/stores use
+Timer slot capacity is reused through the free list across start/stop/fire
+cycles and `timer_stop` unlinks in O(1) through the id hash. After
+`valid_loop` succeeds, internal table loads/stores use
 the unchecked `bytes.*_unchecked` primitives on bounds-checked indices; all
 external entry points validate handles, counts and indexes first.
 
 `loop_free` scans the op table for owned action-op buffers, closes loop-owned
 backend handles (and cancels/drains pending IOCP requests best-effort), closes
-the epoll post-pipe fds, frees the timer heap, post-drain buffer and
-receive-data buffer, and calls `arena_free` on the loop arena, releasing the
+the epoll post-pipe fds, frees the timer table and id hash, post-drain buffer
+and receive-data buffer, and calls `arena_free` on the loop arena, releasing the
 state block and all arena-backed tables. No per-loop tombstone header remains
 allocated; stale handles are rejected through the tagged handle self-check and
 `bytes.is_live`. `loop_post*` allocates a transient 32-byte `bytes` record per

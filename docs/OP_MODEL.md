@@ -2,7 +2,8 @@
 
 Status: implemented in `src/anio.anl` (module `anio`), pure AnLang with a
 per-loop `std.mem` arena for the state and table storage and a reusable
-`bytes` timer heap; Linux epoll, Windows IOCP and Linux io_uring backends share
+`bytes`-backed tickless hierarchical timing wheel (with an id hash table and
+FIFO due list); Linux epoll, Windows IOCP and Linux io_uring backends share
 the same op model, with io_uring integration in `src/anio.anl` and the provider
 facade `src/anio_uring.anl` (`anio.uring`). Normative requirements come from
 [STDLIB_CONTRACT.md](STDLIB_CONTRACT.md) §2 and RFC Antruly/anio#6.
@@ -273,8 +274,11 @@ finished work).
   and are expired on subsequent polls (whose wait is computed as `0` because
   the earliest deadline is already due).
 - **Wait computation**: `compute_wait` considers the earliest pending timer
-  deadline and the earliest pending operation deadline, and shortens the
-  `epoll_wait` timeout to the earliest of those and the caller `timeout_ms`.
+  horizon (or `0` when a timer is already on the due list) and the earliest
+  pending operation deadline, and shortens the `epoll_wait` timeout to the
+  earliest of those and the caller `timeout_ms`. The wheel horizon is recomputed
+  by scanning live timer slots only when marking it dirty (for example after a
+  cancelled horizon timer).
   `timeout_ms == 0` remains non-blocking, but `poll` still expires any
   operation whose deadline has already passed. `timeout_ms < 0` waits until the
   earliest timer/operation deadline, I/O readiness, or wakeup.
@@ -405,9 +409,9 @@ see §8.
   table, completion queue, ready-metadata table and backend registration /
   pending tables. Field offsets below are relative to the state block start
   (absolute arena offsets are `field + 32`): `0` backend handle, `8` wakeup
-  handle, `16` timer heap `bytes` handle, `24` heap count, `32` next timer id,
+  handle, `16` timer table `bytes` handle, `24` live timer count, `32` next timer id,
   `40` stopped, `48` ready count, `56` timer-ready count, `64` ready arena
-  offset, `72` heap capacity, `80` op-table arena offset, `88` op-slot
+  offset, `72` timer slot capacity (records), `80` op-table arena offset, `88` op-slot
   capacity, `96` next op sequence, `104` pending count, `112` completion arena
   offset, `120` completion count, `128` loop tag, `136` op-slot high-water
   count, `144` reuse-list head (slot + 1 encoded, `0` empty), `152` backend tag
@@ -434,12 +438,29 @@ see §8.
   arena handle, checks `bytes.is_live`, and compares the stored self handle
   and magic before any dereference, so freed/stale/forged handles are rejected
   without a tombstone allocation.
-- **Timer heap**: a growable `bytes` buffer of 24-byte records (`id`,
-  `deadline_ns`, `repeat_ns`) starting at 64 records. Growth doubles
-  capacity in place via `bytes.reserve` + `bytes.set_len` (up to 524288
-  records) and `timer_stop` compacts the heap, so capacity is reused across
-  cycles. Zero-delay timers use an immediate deadline fast path without a
-  clock read, and heap/ready hot paths use inline 24-byte record loads/stores.
+- **Timer store**: a growable `bytes` table (state field `16`) holds a
+  3200-byte header plus 32-byte slot records (`id`, `deadline_ns`, `repeat_ns`,
+  and intrusive next/prev/head links): header words capacity/used/free-head/
+  live-count/due-head/due-tail, id-hash handle/capacity/shift/used, horizon
+  tick/deadline/dirty, last tick/init flag, wheel count/meta-dirty, and
+  6 levels x 64 wheel bucket heads (`128 + 384 * 8 = 3200` bytes). Slots start
+  at 64, double in place via `bytes.reserve` + `bytes.set_len` up to 524288,
+  and are recycled through a free list, so capacity is reused without
+  compaction. A second growable `bytes` buffer is an open-addressed
+  `id -> slot` hash table (empty `0`, tombstone `UINT64_MAX`, capacity starts
+  at 128 and doubles up to 1048576), giving O(1) `timer_stop` lookup/unlink.
+  Tickless timing-wheel levels use 1 ms buckets and each level advances every
+  `2^(6k)` ms; level 0 covers 1 ms, level 1 64 ms, level 2 4.096 s, level 3
+  262.144 s, level 4 4.66 h and level 5 12.4 days (64 level-5 buckets span
+  `2^36` ms), with saturating arithmetic keeping overflowing ms-to-ns
+  deadlines pending. `timer_start` places a timer by the highest differing tick bit;
+  zero-delay timers link straight onto the FIFO due list without a clock read;
+  `timer_advance` cascades coarse-to-fine and queues reached slots on the due
+  list; `fire_due` emits at most 64 timer-ready entries per poll in
+  nondecreasing 1 ms expiry-tick order (equal-tick order unspecified) and
+  re-arms repeating timers at `now_ns + repeat_ns`. `timer_stop` looks up and
+  unlinks in O(1), updates the due/wheel count and marks the horizon dirty when
+  needed. Timer slot/ready hot paths use inline loads/stores.
 - **Op table**: one arena region of 96-byte records:
   `0 state`, `8 kind`, `16 token`, `24 op_id`, `32 result`, `40 error`,
   `48 deadline_ns`, `56 reuse link`, `64 aux0`, `72 aux1`, `80 aux2`,
@@ -459,8 +480,8 @@ see §8.
 - **`loop_free`**: cancels/drains pending IOCP requests best-effort and closes
   loop-owned backend handles, frees owned action-op `aux1` buffers while
   scanning the op table (closing any still-registered DNS query action
-  `aux3 = 5` loop-owned socket during the same scan), frees the timer heap
-  `bytes` buffer, closes the loop-owned post-queue pipe (write end first so
+  `aux3 = 5` loop-owned socket during the same scan), frees the timer table
+  `bytes` buffer and its id hash table, closes the loop-owned post-queue pipe (write end first so
   racing posters get `EBADF`) and, when a signal watch was ever created,
   unwatches remaining pending signal handlers and closes the signal self-pipe
   read/write fds and frees its drain buffer, then calls
@@ -521,8 +542,8 @@ see §8.
   mode `2`; files/buffers tables likewise), frees any
   remaining owned/staging request buffers, closes/unmaps any signal self-pipe
   fds and drain buffer, unmaps the raw ring/scratch/pool host mappings, closes
-  the wake eventfd and host fd, frees the request table, rbuf, raw CQE buffer
-  and timer heap, then releases the arena.
+  the wake eventfd and host fd, frees the request table, rbuf, raw CQE buffer,
+  timer table and timer id hash, then releases the arena.
 - **Hook table**: the first `loop_hook_register` lazily allocates one
   2080-byte `bytes` buffer (32-byte header: magic, next registration order;
   64 x 32-byte slots: active, kind, ctx, order) stored at state field `240`
@@ -533,12 +554,12 @@ see §8.
 - **Memory boundedness**: a loop that repeatedly begins/finishes/cancels
   operations reuses slots and keeps its tables at the peak-concurrency size;
   clearing completions resets the queue count without allocation. Repeated
-  loop create/free cycles release their arena, timer heap, post pipe and
+  loop create/free cycles release their arena, timer table/id hash, post pipe and
   signal self-pipe on every `loop_free` with no tombstone retention;
   `tests/anio_op_smoke.py` exercises 1000 begin/cancel/finish cycles under
   AddressSanitizer when available; `tests/anio_mem_smoke.py` (`make mem-test`)
   covers repeated loop/op/timer cycles, forged/stale handle rejection,
-  slot/heap reuse and a native AddressSanitizer/LeakSanitizer pass;
+  slot/table reuse and a native AddressSanitizer/LeakSanitizer pass;
   `tests/anio_signal_wakeup_smoke.py` (`make signal-wakeup-test`) covers
   cross-thread post/wakeup parity (epoll + io_uring), worker post stress,
   cross-thread timer preservation, stop/cancel races, signal watches and
@@ -749,6 +770,7 @@ Existing coverage remains:
 
 ```sh
 ANLANG_ROOT=/home/zwy/AnLangCode make test        # timer smoke
+ANLANG_ROOT=/home/zwy/AnLangCode make perf-timer-test  # timer wheel correctness + A/B microbenchmark
 ANLANG_ROOT=/home/zwy/AnLangCode make tcp-test    # TCP smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make op-tcp-test # TCP op integration smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make dns-test    # DNS wire/cache/async UDP smoke

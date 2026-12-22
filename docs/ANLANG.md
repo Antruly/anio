@@ -25,7 +25,7 @@ wrappers are syscall-thin only:
   `iocp_recv_data`; loop/timer/op state, pending tables, cancellation and
   fairness policy remain here in AnLang.
 - Future platform work adds `io_uring` and kqueue wrappers to `std.os`; the
-  loop, timer heap, handle table, dispatch, cancellation and fairness policy
+  loop, timing wheel, handle table, dispatch, cancellation and fairness policy
   remain here in AnLang.
 
 The intent is to move even these wrappers behind AnLang's C FFI bindings as the
@@ -54,7 +54,7 @@ Module `anio` (source `src/anio.anl`):
 | `loop_post_stop(loop i64) -> bool` | Thread-safe request to stop the loop (processed by next `poll`); epoll/io_uring. |
 | `loop_backend(loop i64) -> u32` | Backend id: 1 epoll, 2 IOCP, 0 invalid/freed. |
 | `timer_start(loop i64, delay_ms u64, repeat_ms u64) -> i64` | Schedule a timer. Returns positive timer id, 0 on failure. `repeat_ms == 0` is one-shot. |
-| `timer_stop(loop i64, id i64) -> bool` | Cancel a pending timer; false if unknown/already fired. |
+| `timer_stop(loop i64, id i64) -> bool` | Cancel a pending timer (O(1) id lookup); false if unknown/already fired. |
 | `timer_count(loop i64) -> i64` | Pending timer count. |
 | `poll(loop i64, timeout_ms i64) -> i64` | Run one iteration. `timeout_ms` < 0 waits for I/O or wakeup, 0 is non-blocking, >0 waits at most that long. Returns ready event count (>=0) or negative error. |
 | `hook_prepare/idle/check() -> u32` | Hook-kind constants `1`/`2`/`3`; `loop_hook_register/unregister/count/total/handle/ctx/kind/valid` manage ordered hook slots with user `ctx` (duplicate `(kind, ctx)`, stale/forged/cross-loop handles rejected). |
@@ -195,15 +195,21 @@ platform-specific speedup claim; `make simd-scan-test` covers scalar/SIMD
 parity in interpreter and native modes. See [API.md](API.md) and
 [STABLE_API.md](STABLE_API.md).
 
-Timers are stored in a binary min-heap of 24-byte records (`id`, `deadline_ns`,
-`repeat_ns`) in a growable AnLang `bytes` buffer starting at 64 records and
-doubling capacity with `bytes.reserve` + `bytes.set_len`; capacity is reused
-across start/stop/fire cycles and zero-delay timers use an immediate deadline
-fast path. Loop state, the ready-event buffer, the 96-byte op-record table
+Timers are stored in a tickless hierarchical timing wheel (6 levels x 64
+buckets, 1 ms tick) backed by a growable AnLang `bytes` table: a 3200-byte
+header plus 32-byte slot records (`id`, `deadline_ns`, `repeat_ns`, intrusive
+links), starting at 64 slots, doubling capacity with `bytes.reserve` +
+`bytes.set_len` up to 524288, and recycling slots through a free list; an
+open-addressed id-hash `bytes` table (128 entries doubling up to 1048576)
+gives O(1) `timer_stop` lookup/unlink, a FIFO due list feeds `fire_due` (at most
+64 timer entries per poll in nondecreasing 1 ms expiry-tick order), and
+zero-delay timers use an immediate deadline fast path. Far deadlines use
+saturating ms-to-ns arithmetic and remain pending in the coarse level. Loop
+state, the ready-event buffer, the 96-byte op-record table
 (starting at 64 slots, doubling up to 16384 slots with free/terminal slot
 reuse), the fixed 4096-record completion queue and the IOCP/io_uring tables
 live in a per-loop `std.mem` arena; `loop_free` releases the arena plus the
-timer/receive buffers. Loop handles are generation-tagged with a stored self
+timer table/id hash and receive buffers. Loop handles are generation-tagged with a stored self
 handle and magic, so freed/stale/forged handles are rejected without retaining
 tombstones. Ready entries are written inline in the timer/IO collection paths.
 One `poll` call fires at most 64 due timers, collects I/O readiness and

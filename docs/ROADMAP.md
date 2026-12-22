@@ -13,12 +13,14 @@ and the behavioral/performance validation plan against both libraries.
 
 ## Phase 0 — AnLang foundation (current)
 
-- Engine implemented in AnLang: `src/anio.anl` (loop state, binary-heap timers,
-  ready events, wakeup handling, stop/free) using only `bytes` buffers, a
+- Engine implemented in AnLang: `src/anio.anl` (loop state, tickless
+  hierarchical timing-wheel timers with O(1) id-hash cancellation, ready
+  events, wakeup handling, stop/free) using only `bytes` buffers, a
   per-loop `std.mem` arena (`arena_new`/`arena_alloc`/`arena_free`),
   `std.time.monotonic_ns` and syscall-thin `std.os` wrappers.
 - Loop state, ready/op/completion and IOCP tables live in the per-loop
-  `std.mem` arena; the timer heap reuses its growable capacity. Loop handles
+  `std.mem` arena; the timer table reuses its growable slot capacity and id
+  hash. Loop handles
   are generation-tagged with a validated self handle, so `loop_free` releases
   the arena and timer/receive buffers with zero tombstone retention while
   stale/forged handles are rejected (`make mem-test`). The normative loop
@@ -172,7 +174,7 @@ future work.
    Unix socket/pipe, file read/write, DNS, TLS-hook, cancellation, stress
    (10k+ concurrent sockets/timers), cross-backend parity (epoll vs io_uring).
 2. Memory and concurrency: ASan/UBSan clean, TSan clean for wakeup/cancel,
-   leak check after loop destroy (loop arena, timer heap and owned buffers are
+   leak check after loop destroy (loop arena, timer table/hash and owned buffers are
    released; `tests/anio_mem_smoke.py` runs a native LeakSanitizer pass).
 3. Portability: Linux x86_64, Linux aarch64 (CI), macOS arm64/x86_64, Windows
    x64 build and smoke tests; backend names and fallbacks asserted.
@@ -322,7 +324,25 @@ keeps the functional/security gates green.
 - Intrusive handles and slab allocators; zero heap allocation on the hot path
   after warm-up; per-loop arenas (loop state/fixed tables now use a
   `std.mem` arena; further timer/op slab tuning remains).
-- Hierarchical timing wheel for timers; O(1) cancel.
+- Hierarchical timing wheel for timers; O(1) cancel. Implemented in the
+  pure-AnLang timer slice in `src/anio.anl`: tickless 6-level x 64-bucket
+  timing wheel (1 ms tick, saturating far-deadline handling), 32-byte slot
+  records with free-list reuse in a growable `bytes` table, open-addressed id
+  hash for O(1) `timer_stop`, FIFO due list and incremental horizon
+  maintenance; public timer API/semantics unchanged. Covered by
+  `make perf-timer-test` (`tests/anio_perf_timer_smoke.py`: correctness in
+  interpreter and native modes, deterministic same-workload A/B
+  microbenchmark against the pre-wheel commit, loose regression floors and
+  `PERF_TIMER_OK` marker). Same-host numbers and the current Phase 1/Phase 2
+  gate status are recorded in [BENCHMARKS.md](BENCHMARKS.md). Same-host native
+  A/B medians (3 interleaved reps): 5,000-timer cancellation 359,191 ns ->
+  158,797 ns (2.26x), 5,000 zero-delay one-shot storm 372,524 ns -> 537,246 ns
+  (0.69x, hash/slot bookkeeping overhead), repeating storm 6.174 ms -> 6.179 ms
+  (wait-bound, 0.999x); interpreter+native correctness passed and the
+  microbenchmark gate is PASS under loose floors (20,000/s), while this slice
+  claims no overall throughput win. The full matrix was not rerun by this
+  slice, so the latest published Phase 1 gate remains FAIL at the 1k DNS burst
+  cell and Phase 2 remains NOT_MET (no new Phase 1 or Phase 2 pass is claimed).
 - Lock-free single-threaded loop core with explicit cross-thread wakeup queue.
 - Registered buffer pool and scatter/gather vectored I/O; resource recycling.
 - **SIMD (SSE2/AVX2 on x64, NEON on arm64):** buffer classification and
