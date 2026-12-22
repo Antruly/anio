@@ -632,10 +632,11 @@ effects `io alloc` except where noted.
 
 ## Module `anio.udp` (source `src/anio_udp.anl`)
 
-Raw non-blocking IPv4 UDP datagram helpers for connected sockets. Sockets are
-plain `i64` file descriptors returned to the caller; no fds are embedded in
-handles. The caller owns each fd, registers it with the loop via `add_fd`, and
-closes it with `close`. All functions have effects `io alloc`.
+Raw non-blocking IPv4 UDP datagram helpers for connected and unconnected
+sockets. Sockets are plain `i64` file descriptors returned to the caller; no
+fds are embedded in handles. The caller owns each fd, registers it with the
+loop via `add_fd`, and closes it with `close`. All functions have effects
+`io alloc`.
 
 | Function | Description |
 | --- | --- |
@@ -645,16 +646,40 @@ closes it with `close`. All functions have effects `io alloc`.
 | `connect_peer(fd i64, ip string, port u32) -> bool` | Connect UDP socket `fd` to a peer IPv4 address and port. True when `connect` returns 0. |
 | `send(fd i64, data string) -> i64` | Send all bytes on a connected datagram socket with `MSG_NOSIGNAL`. Returns bytes sent or -1. |
 | `recv(fd i64, max_len u64) -> string` | Single datagram receive up to `max_len` bytes. Returns empty string on `EAGAIN`, error, or a zero-length datagram (errno preserved; check `last_errno()`). |
+| `sendto(fd i64, data string, ip string, port u32) -> i64` | Non-blocking unconnected `sendto(2)` to per-datagram `ip:port` with `MSG_DONTWAIT` (no `connect_peer` required; an unbound socket auto-binds). Returns bytes sent or -1 with `last_errno()` preserved (`EBADF` invalid/closed fd, `EINVAL` invalid IP or port outside `0..65535`, `EAGAIN` when the socket cannot accept the datagram). |
+| `recvfrom(fd i64, max_len u64) -> string` | Single non-blocking unconnected `recvfrom(2)` up to `max_len` bytes with `MSG_DONTWAIT`; records the successful source IPv4/port for `recvfrom_peer_ip()`/`recvfrom_peer_port()`. Returns the datagram (empty for a zero-length datagram) or empty string on `EAGAIN`/error with `last_errno()` preserved (`EBADF` invalid/closed fd). |
+| `recvfrom_peer_ip() -> string` | Dotted-quad IPv4 source of the most recent successful `recvfrom` on this thread, or `""` when none has succeeded. |
+| `recvfrom_peer_port() -> i64` | Host byte order source port of the most recent successful `recvfrom` on this thread, or `-1` when none has succeeded. |
+| `set_membership_v4(fd i64, group string, iface_addr string, join bool) -> bool` | Join (`join=true`) or leave (`join=false`) an IPv4 multicast group on a bound UDP socket. Validates fd (`false`/`EBADF`), group as a `224.0.0.0/4` IPv4 address (`false`/`EINVAL`), interface IPv4 (`false`/`EINVAL`) and bound state (`false`/`EINVAL`); returns `false` with `last_errno() = ENOSYS` while AnLangCode `std.os` lacks an IPPROTO_IP `ip_mreq` setsockopt primitive (documented boundary; never fakes membership). |
+| `join_membership_v4(fd i64, group string, iface_addr string) -> bool` | `set_membership_v4(fd, group, iface_addr, true)`; same validation and `ENOSYS` boundary. |
+| `leave_membership_v4(fd i64, group string, iface_addr string) -> bool` | `set_membership_v4(fd, group, iface_addr, false)`; same validation and `ENOSYS` boundary. |
+| `set_multicast_ttl(fd i64, ttl u32) -> bool` | Set outgoing IPv4 multicast TTL on a bound UDP socket; validates fd (`EBADF`), `ttl <= 255` (`EINVAL`) and bound state (`EINVAL`), then returns `false`/`ENOSYS` because `std.os` lacks an IPPROTO_IP `IP_MULTICAST_TTL` setsockopt primitive. |
+| `set_multicast_loop(fd i64, enabled bool) -> bool` | Enable/disable IPv4 multicast loopback on a bound UDP socket; validates fd (`EBADF`) and bound state (`EINVAL`), then returns `false`/`ENOSYS` because `std.os` lacks an IPPROTO_IP `IP_MULTICAST_LOOP` setsockopt primitive. |
 | `last_errno() -> i64` | Current thread errno value after a socket helper call. |
 | `set_reuseaddr(fd i64) -> bool` | Set `SO_REUSEADDR` on the socket fd. |
 | `close(fd i64) -> unit` | Close the socket fd. |
 | `listen_new_v4(ip string, port u32) -> i64` | Create and bind an IPv4 UDP socket. Returns fd, or -1 after closing on failure. `port 0` picks an ephemeral port. |
 
-Limitation: this module currently covers connected datagram sockets only
-(bind local, `connect_peer`, then non-blocking `send`/`recv` driven by the
-loop). Unconnected `sendto`/`recvfrom` with per-datagram destination and source
-address reporting remains a Phase 1 follow-up and requires new `std.os`
-primitives.
+Unconnected semantics: after `socket_v4()` (and optionally `bind_v4()` for a
+fixed or ephemeral local port), `sendto`/`recvfrom` carry the destination and
+source address per datagram without connecting. EAGAIN leaves `last_errno()`
+as `EAGAIN` and the caller waits on loop `add_fd`/`poll` readiness; source
+address/port accessors start at `""`/`-1` and update only on successful
+receives. Multicast boundary: `set_membership_v4`/`join_membership_v4`/
+`leave_membership_v4`/`set_multicast_ttl`/`set_multicast_loop` require a bound
+socket and validate arguments even though the underlying primitive is missing;
+AnLangCode `std.os.setsockopt` currently accepts only `SOL_SOCKET` level and
+`u32` option values (`SO_REUSEADDR`/`SO_REUSEPORT`/`SO_KEEPALIVE`), not
+`IPPROTO_IP` with an 8-byte `ip_mreq` or integer multicast option. The
+functions therefore return `false`/`ENOSYS` instead of changing kernel state,
+and `make udp-unconnected-test` prints an explicit `UDP_UNCONN_SKIP
+case=multicast_loopback` reason rather than claiming a multicast loopback
+pass. `make udp-unconnected-test` (`tests/anio_udp_unconnected_smoke.py`)
+covers connected regression, unconnected sendto/recvfrom plus source
+reporting, invalid/closed fds, unbound/invalid addresses, fd leaks,
+interpreter/native line-by-line parity and ASan/LSan; raw markers are
+`UDP_UNCONN_PASS case=...`, `UDP_UNCONN_SKIP case=... reason=...` and
+`UDP_UNCONN_OK`.
 
 ## Module `anio.dns` (source `src/anio_dns.anl`)
 
@@ -1065,7 +1090,12 @@ and `std.tls` stepwise handles for the TLS protocol/records. `anio.file` uses
 (`spawn_io_alloc`/`join`), `std.sync` (`mutex_*`, `atomic_*`) and
 `std.time.sleep_ms`.
 UDP helpers use `socket_dgram`, `set_reuseaddr`, `bind_v4`, `local_port`,
-`connect_v4`, `send`, `recv`, `errno`, and `fd_close`. DNS helpers reuse the
+`connect_v4`, `send`, `recv`, `sendto_v4`, `recvfrom_v4`,
+`recvfrom_v4_peer_ip`, `recvfrom_v4_peer_port`, `errno`, `set_errno` and
+`fd_close`. The multicast setters validate fd/address/bound state in AnLang
+and return `false`/`ENOSYS` because `std.os.setsockopt` exposes only
+`SOL_SOCKET` numeric options and has no IPPROTO_IP `ip_mreq`/multicast-option
+primitive. DNS helpers reuse the
 connected UDP/socket primitives (with `recv_into` in the loop action dispatch)
 and `file_open_read`/`read`/`fd_close` for optional resolv.conf loading. Pipe helpers use
 `pipe`, `pipe_write`, `read`, `write`, `errno`, `fd_close`,
@@ -1105,6 +1135,15 @@ pending timers and queued completions return to zero. The 104 cases cover:
 | DNS | empty/dot/double-dot/bad-byte/64-byte-label/overlong hosts and bad qtype -> `""`; resolver bound/duplicate validation `0`/`false`; invalid loop/host/negative timeout `-1`; bad nameserver completes `result -1`/`error EINVAL`; silent endpoint expires with `result 0`/`error err_timeout()=110` |
 | UDP/TCP | invalid address/port `-1`/`false` with `EINVAL` (22); invalid fd `-1`/`false`/empty with `EBADF` (9) |
 | worker | invalid/negative/freed/stopped loop handles `-1`/`0`; zero poll budget `0`; shutdown cancels pending op/timer to zero |
+
+`make udp-unconnected-test` (`tests/anio_udp_unconnected_smoke.py`) adds the
+UDP unconnected slice smoke: connected regression, unconnected
+`sendto`/`recvfrom` with source address/port assertions, multiple
+destinations, invalid/closed fd `EBADF`, unbound/non-multicast/out-of-range
+`EINVAL`, the multicast `ENOSYS` primitive boundary plus an explicit
+`UDP_UNCONN_SKIP case=multicast_loopback` reason, fd leak checks,
+interpreter/native line-by-line parity and ASan/LSan, printing
+`UDP_UNCONN_PASS case=...` and `UDP_UNCONN_OK`.
 
 ## Performance verification (benchmark matrix)
 
@@ -1162,8 +1201,13 @@ perf-test` runs the optimized-path regression smoke.
   signal self-pipe.
 - TCP shutdown/close and higher-level handles on top of the `anio.op_tcp`
   helpers (connect/accept/recv/send with op ids and deadlines are implemented).
-- UDP unconnected `sendto`/`recvfrom` with source addresses (connected UDP is
-  in `anio.udp`), Unix sockets, remaining async filesystem operations
+- UDP unconnected `sendto`/`recvfrom` with source addresses are implemented
+  in `anio.udp` (`make udp-unconnected-test`; connected UDP helpers remain
+  unchanged). Multicast join/leave/TTL/loop setters are present with stable
+  validation and an explicit `ENOSYS` boundary because AnLangCode `std.os`
+  lacks an IPPROTO_IP `setsockopt`/`ip_mreq` primitive; multicast loopback is
+  explicitly skipped by the test until that primitive exists. Unix sockets and
+  remaining async filesystem operations
   (`stat`/`rename`/`unlink`/`mkdir`; async open/read/write/append/close and
   whole-file helpers are in `anio.file`). Async DNS is implemented in
   `anio.dns` (above) with an IPv4 connected-UDP transport and optional

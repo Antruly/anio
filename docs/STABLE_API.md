@@ -88,6 +88,8 @@ Module ids:
   `signal_unwatch` self-pipe handler wrappers).
 - `anio.tcp` — source `src/anio_tcp.anl`; imports `std/os.anl` and
   `std/errno.anl`.
+- `anio.udp` — source `src/anio_udp.anl`; imports `std/os.anl` and
+  `std/errno.anl`; raw connected and unconnected IPv4 UDP datagram helpers.
 - `anio.op_tcp` — source `src/anio_op_tcp.anl`; imports `anio.anl`,
   `anio_tcp.anl` and `std/errno.anl`.
 - `anio.worker` — source `src/anio_worker.anl`; imports `anio.anl`; helpers
@@ -271,11 +273,12 @@ Handle and value conventions:
 Exported count in the current source (baseline snapshot `ecb4328` plus the
 unreleased op model, TCP-op helpers, IOCP slice, DNS surface,
 network-advanced/worker surface, TLS-transport surface, io_uring surface,
-Phase 2 hot-path slice, Phase 2 opt-in io_uring surface, signal-wakeup surface
-and async-file surface):
+Phase 2 hot-path slice, Phase 2 opt-in io_uring surface, signal-wakeup surface,
+async-file surface and UDP unconnected slice):
 **122** functions in module `anio` (plus **159** private helpers), **10**
 functions in module `anio.signal`, **10** functions in module `anio.tcp`,
-**9** functions in module `anio.op_tcp` (plus **6** private helpers), **3**
+**19** functions in module `anio.udp` (plus **3** private helpers), **9**
+functions in module `anio.op_tcp` (plus **6** private helpers), **3**
 functions in module `anio.worker`, **83** functions in module `anio.dns`
 (plus **55** private helpers), **51** functions in module `anio.tls` (plus
 **27** private helpers), **34** functions in module `anio.uring` and **28**
@@ -457,6 +460,38 @@ growth.
 | `shutdown_write(fd i64) -> bool` | `io alloc` | Half-close the write side (`shutdown(fd, SHUT_WR)`); `true` on success, `false` with `last_errno()` preserved. | stable |
 | `close(fd i64) -> unit` | `io alloc` | Close the socket fd; return value is ignored (`unit`). | stable |
 | `last_errno() -> i64` | `io alloc` | Current thread errno value after a socket helper call. | stable |
+
+### Module `anio.udp` (`src/anio_udp.anl`)
+
+Raw non-blocking IPv4 UDP datagram helpers for connected and unconnected
+sockets. Caller owns the `i64` fds and drives them with `add_fd`/`remove_fd`/
+`poll`; all functions are `io alloc`. Connected API semantics are unchanged.
+Unconnected `sendto`/`recvfrom` delegate to AnLangCode `std.os`
+`sendto_v4`/`recvfrom_v4` plus source accessors; multicast setters validate
+arguments and bound state and return `false`/`ENOSYS` while `std.os` lacks an
+IPPROTO_IP `setsockopt`/`ip_mreq` primitive (documented boundary, never faked).
+
+| Signature | Effects | Semantics and failure rules | Stability |
+| --- | --- | --- | --- |
+| `socket_v4() -> i64` | `io alloc` | Create a non-blocking IPv4 UDP datagram socket; fd or `-1`. | stable |
+| `bind_v4(fd i64, ip string, port u32) -> bool` | `io alloc` | Bind UDP socket to dotted-quad IPv4 address and port; `false` with errno preserved (`EINVAL` bad IP/port, `EBADF` bad fd). | stable |
+| `local_port(fd i64) -> i64` | `io alloc` | Local IPv4 port in host byte order; `-1` on error; `0` for an unbound socket. | stable |
+| `connect_peer(fd i64, ip string, port u32) -> bool` | `io alloc` | Connect UDP socket to peer IPv4 address and port; `true` when connect returns 0. | stable |
+| `send(fd i64, data string) -> i64` | `io alloc` | Send all bytes on a connected datagram socket; bytes sent or `-1` (errno preserved). | stable |
+| `recv(fd i64, max_len u64) -> string` | `io alloc` | Single datagram receive up to `max_len`; empty string on `EAGAIN`/error/zero-length datagram (errno preserved). | stable |
+| `sendto(fd i64, data string, ip string, port u32) -> i64` | `io alloc` | Non-blocking unconnected `sendto(2)` to per-datagram `ip:port` (no connect; unbound socket auto-binds; `MSG_DONTWAIT`); bytes sent or `-1` with errno preserved (`EBADF` invalid/closed fd, `EINVAL` invalid IP or port > `65535`, `EAGAIN`); empty data sends an empty datagram and returns `0`. | stable (additive) |
+| `recvfrom(fd i64, max_len u64) -> string` | `io alloc` | Single non-blocking unconnected `recvfrom(2)` (`MSG_DONTWAIT`, `EINTR` retry); records successful source IPv4/port; received datagram or empty string on `EAGAIN`/error/zero-length datagram with errno preserved (`EBADF` invalid/closed fd). | stable (additive) |
+| `recvfrom_peer_ip() -> string` | `io alloc` | Dotted-quad IPv4 source of the most recent successful `recvfrom` on this thread, or `""`. | stable (additive) |
+| `recvfrom_peer_port() -> i64` | `io alloc` | Host byte order source port of the most recent successful `recvfrom` on this thread, or `-1`. | stable (additive) |
+| `set_membership_v4(fd i64, group string, iface_addr string, join bool) -> bool` | `io alloc` | Join/leave IPv4 multicast group on a bound socket; validates fd (`EBADF`), group `224.0.0.0/4` (`EINVAL`), interface IPv4 (`EINVAL`) and bound state (`EINVAL`); then `false`/`ENOSYS` because `std.os` lacks IPPROTO_IP `IP_ADD_MEMBERSHIP`/`IP_DROP_MEMBERSHIP` `ip_mreq` primitive. | stable (additive) |
+| `join_membership_v4(fd i64, group string, iface_addr string) -> bool` | `io alloc` | `set_membership_v4(..., true)`; same validation and `ENOSYS` boundary. | stable (additive) |
+| `leave_membership_v4(fd i64, group string, iface_addr string) -> bool` | `io alloc` | `set_membership_v4(..., false)`; same validation and `ENOSYS` boundary. | stable (additive) |
+| `set_multicast_ttl(fd i64, ttl u32) -> bool` | `io alloc` | Set IPv4 multicast TTL on a bound socket; validates fd (`EBADF`), `ttl <= 255` (`EINVAL`) and bound state (`EINVAL`); then `false`/`ENOSYS` because `std.os` lacks IPPROTO_IP `IP_MULTICAST_TTL`. | stable (additive) |
+| `set_multicast_loop(fd i64, enabled bool) -> bool` | `io alloc` | Enable/disable IPv4 multicast loopback on a bound socket; validates fd (`EBADF`) and bound state (`EINVAL`); then `false`/`ENOSYS` because `std.os` lacks IPPROTO_IP `IP_MULTICAST_LOOP`. | stable (additive) |
+| `last_errno() -> i64` | `io alloc` | Current thread errno value after a socket helper call. | stable |
+| `set_reuseaddr(fd i64) -> bool` | `io alloc` | Set `SO_REUSEADDR`; `true` on success. | stable |
+| `close(fd i64) -> unit` | `io alloc` | Close the socket fd; return value ignored. | stable |
+| `listen_new_v4(ip string, port u32) -> i64` | `io alloc` | Create and bind an IPv4 UDP socket; fd or `-1` after closing on failure (`port 0` ephemeral). | stable |
 
 ### Module `anio.op_tcp` (`src/anio_op_tcp.anl`)
 
@@ -1287,9 +1322,15 @@ module):
   <= 64 entries x 64 KiB); legacy high-level requests share the 128-request
   table with internal wait timeouts/fd poll registrations.
 - No unified UDP operation API or thread-pool fallback yet; `anio.udp`
-  provides connected-datagram helpers driven by `add_fd`, `anio.dns` adds one
-  loop-owned connected-UDP receive action (`aux3 = 5`, kind 4101) for async DNS
-  queries on the epoll readiness path, and `anio.tls` adds externally stepped
+  provides connected-datagram helpers plus unconnected `sendto`/`recvfrom`
+  with per-datagram destination and source reporting
+  (`recvfrom_peer_ip`/`recvfrom_peer_port`) driven by `add_fd`, validates
+  multicast membership/TTL/loopback setters on bound sockets but returns
+  `false`/`ENOSYS` because AnLangCode `std.os` exposes only `SOL_SOCKET` u32
+  options and no IPPROTO_IP `ip_mreq`/multicast-option primitive (so multicast
+  loopback is explicitly skipped by `make udp-unconnected-test`, never faked);
+  `anio.dns` adds one loop-owned connected-UDP receive action (`aux3 = 5`,
+  kind 4101) for async DNS queries on the epoll readiness path, and `anio.tls` adds externally stepped
   TLS transport action `aux3 = 6` (kinds `4110..4112`) on the epoll readiness
   path. DNS exports add multi-nameserver IPv4 resolver configs
   (`attempts`/`timeout`/`rotate`), bounded TTL/LRU caching with optional
@@ -1343,6 +1384,7 @@ ANLANG_ROOT=/home/zwy/AnLangCode make tcp-test  # tests/anio_tcp_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make op-test       # tests/anio_op_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make op-tcp-test   # tests/anio_op_tcp_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make udp-test      # tests/anio_udp_smoke.py
+ANLANG_ROOT=/home/zwy/AnLangCode make udp-unconnected-test # tests/anio_udp_unconnected_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make pipe-test     # tests/anio_pipe_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make dns-test      # tests/anio_dns_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make dns-cache-test # tests/anio_dns_cache_smoke.py
@@ -1557,6 +1599,7 @@ Pre-vendor checklist for any standard-library vendor PR:
    in AnLangCode, headers updated to `; vendored from Antruly/anio @ <sha>`,
    and the diff verified idempotent.
 5. `make test`, `make negative-matrix-test`, `make tcp-test`, `make op-test`, `make op-tcp-test`,
+   `make udp-test`, `make udp-unconnected-test`,
    `make dns-test`, `make dns-cache-test`, `make net-advanced-test`,
    `make signal-wakeup-test`, `make tls-transport-test`, `make uring-test`,
    `make uring-bench-test`, `make uring-busypoll-test`, `make uring-stress-test`

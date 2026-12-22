@@ -114,6 +114,10 @@
   ; 5 dns query recv with loop-owned socket fd, 6 externally stepped TLS
   ; transport in anio.tls; action 6 keeps the op pending on readiness and the
   ; loop only unregisters the fd and frees aux1 on terminal transitions).
+  ; Raw unconnected IPv4 UDP helpers (anio.udp sendto/recvfrom and the
+  ; multicast boundary setters in src/anio_udp.anl) stay caller-owned fd
+  ; helpers driven by add_fd/remove_fd/poll readiness; they do not reserve a
+  ; loop action code, so no loop-owned UDP op state is added here.
   ; The op table starts with 64 slots and doubles capacity up to 16384 slots;
   ; completed/cancelled slots are pushed on a LIFO reuse list (reuse_head,
   ; slot+1 encoded) and reused by op_begin. The timer heap doubles capacity as

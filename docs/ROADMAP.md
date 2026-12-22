@@ -58,6 +58,18 @@ reference implementation and must not be extended.
 | Cancellation | cancel pending timers, read/write/connect/accept/fs requests; deterministic close semantics |
 | Handles | explicit ownership, close-while-pending rules, invalid-handle rejection, leak checks |
 
+UDP slice status: `anio.udp` implements connected datagram helpers and the
+unconnected path `socket_v4`/`bind_v4` -> `sendto`/`recvfrom` with per-datagram
+destination and `recvfrom_peer_ip`/`recvfrom_peer_port` source reporting,
+EAGAIN/event readiness and connected-API regression coverage. IPv4 multicast
+basics are exposed as validated `set_membership_v4`/`join_membership_v4`/
+`leave_membership_v4` and `set_multicast_ttl`/`set_multicast_loop` setters, but
+currently return `false`/`ENOSYS` because AnLangCode `std.os` exposes only
+`SOL_SOCKET` u32 socket options and lacks an IPPROTO_IP `ip_mreq`/multicast
+primitive (documented boundary in `src/anio_udp.anl`; `make
+udp-unconnected-test` prints an explicit multicast-loopback skip reason rather
+than a fake pass).
+
 ### Platform backends
 
 - **Linux:** `epoll` + `eventfd`/`timerfd` baseline; `io_uring` selected when

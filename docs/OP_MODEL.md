@@ -519,7 +519,12 @@ a job finishes.
   connected-UDP receive action (`aux3 = 5`, kind `4101`) for async DNS query
   replies, including loop-owned fd close on completion/expiry/cancel;
   multi-nameserver fallback/retry and cache helpers compose that same action
-  over separate sequential ops.
+  over separate sequential ops. `anio.udp` now also exposes raw unconnected
+  `sendto`/`recvfrom` (with `recvfrom_peer_ip`/`recvfrom_peer_port` source
+  reporting) driven by `add_fd`/`poll` readiness, not by op action ids;
+  multicast membership/TTL/loopback setters validate arguments and bound state
+  and return `false`/`ENOSYS` because `std.os` lacks an IPPROTO_IP
+  `setsockopt`/`ip_mreq` primitive, so no loop-owned UDP op state is added.
   TLS transport ops use action `aux3 = 6` (kind `4110..4112`) on Linux epoll
   and are stepped by `anio.tls.step()` after `poll()`; one pending op per TLS
   connection, caller-owned fds, 1 MiB write ops, and no `close_notify` output
@@ -613,6 +618,8 @@ ANLANG_ROOT=/home/zwy/AnLangCode make tcp-test    # TCP smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make op-tcp-test # TCP op integration smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make dns-test    # DNS wire/cache/async UDP smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make dns-cache-test # DNS cache/resolv.conf/fallback smoke
+ANLANG_ROOT=/home/zwy/AnLangCode make udp-test    # connected UDP smoke
+ANLANG_ROOT=/home/zwy/AnLangCode make udp-unconnected-test # unconnected UDP sendto/recvfrom/multicast-boundary smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make net-advanced-test # workers/cross-thread post/shutdown smoke
 ANLANG_ROOT=/home/zwy/AnLangCode make signal-wakeup-test # cross-thread wakeup + POSIX signal smoke
 ```
@@ -622,6 +629,13 @@ connect/accept/recv/send through the completion queue, `op_data`, readiness
 observation, deadline timeout (`err_timeout()`), deterministic cancel, stale/
 forged/cross-loop/duplicate rejects and completion queue bounds/clear in
 interpreter and native modes (with AddressSanitizer when available).
+`tests/anio_udp_unconnected_smoke.py` (`make udp-unconnected-test`) covers
+`anio.udp` connected regression and the unconnected path without op ids:
+unbound/auto-bound `sendto`, `recvfrom` source address/port reporting,
+multiple-destination sends, EAGAIN/event readiness, invalid/closed fd `EBADF`,
+unbound and out-of-range address `EINVAL`, the multicast `ENOSYS` primitive
+boundary with an explicit `UDP_UNCONN_SKIP case=multicast_loopback` reason,
+fd leak checks, interpreter/native line-by-line parity and ASan/LSan.
 `tests/anio_dns_smoke.py` covers `anio.dns` wire vectors/bad packets,
 resolver config, cache TTL/LRU and async connected-UDP queries against a local
 mock with deadline timeout, cancellation and owned-fd cleanup in interpreter

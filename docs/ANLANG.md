@@ -99,6 +99,19 @@ helpers returning plain `i64` fds (`socket_v4`, `listen_v4`, `local_port`,
 /`remove_fd`; no fd is embedded in a loop handle. See `docs/API.md` for the
 full table.
 
+Module `anio.udp` (source `src/anio_udp.anl`): raw non-blocking IPv4 UDP
+helpers for connected sockets (`socket_v4`, `bind_v4`, `connect_peer`, `send`,
+`recv`) and unconnected datagrams (`sendto`, `recvfrom` with
+`recvfrom_peer_ip`/`recvfrom_peer_port` source reporting) driven by
+`add_fd`/`poll`, plus multicast boundary setters (`set_membership_v4`,
+`join_membership_v4`, `leave_membership_v4`, `set_multicast_ttl`,
+`set_multicast_loop`). Multicast setters validate fd, IPv4 group/interface and
+bound state, then return `false`/`ENOSYS` because AnLangCode `std.os` has no
+IPPROTO_IP `setsockopt`/`ip_mreq` primitive; the boundary is documented in the
+module source and never faked (`make udp-unconnected-test` prints an explicit
+`UDP_UNCONN_SKIP case=multicast_loopback` reason). See `docs/API.md` for the
+full table.
+
 Module `anio.pipe` (source `src/anio_pipe.anl`): non-blocking pipe helpers
 driven by the loop (`create`, `read_fd`, `write_fd`, `read`, `write`,
 `set_nonblock`, `close`, `close_pair`, `last_errno`). `create()` returns an

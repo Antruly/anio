@@ -9,6 +9,29 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- Pure-AnLang Phase 1 unconnected UDP slice in `anio.udp` (`src/anio_udp.anl`,
+  no C/C++ engine code, no `std.os` signature or runtime change): new
+  `sendto(fd, data, ip, port)` and `recvfrom(fd, max_len)` helpers reuse
+  AnLangCode `std.os.sendto_v4`/`recvfrom_v4` (non-blocking `MSG_DONTWAIT`,
+  EAGAIN preserved, loop `add_fd`/`poll` readiness) with
+  `recvfrom_peer_ip()`/`recvfrom_peer_port()` source reporting; the existing
+  connected UDP API/semantics are unchanged. Added `set_membership_v4(fd,
+  group, iface_addr, join)` plus `join_membership_v4`/`leave_membership_v4`,
+  `set_multicast_ttl(fd, ttl)` and `set_multicast_loop(fd, enabled)`:
+  arguments, IPv4 multicast group (`224.0.0.0/4`) and bound state are validated
+  (`EBADF` invalid/closed fd, `EINVAL` invalid/non-multicast address, port/TTL
+  out of range or unbound socket), then the setters return `false` with
+  `last_errno() = ENOSYS` because AnLangCode `std.os.setsockopt` only accepts
+  `SOL_SOCKET` u32 options (`SO_REUSEADDR`/`SO_REUSEPORT`/`SO_KEEPALIVE`) and
+  has no IPPROTO_IP `ip_mreq`/`IP_MULTICAST_TTL`/`IP_MULTICAST_LOOP` primitive;
+  the boundary is documented in source and never faked. New
+  `make udp-unconnected-test` (`tests/anio_udp_unconnected_smoke.py`) covers
+  connected regression, unconnected sendto/recvfrom with source address/port
+  checks, multiple destinations, invalid/closed fd, unbound and out-of-range
+  negative cases, multicast validation/boundary with an explicit
+  `UDP_UNCONN_SKIP case=multicast_loopback` reason, fd leaks,
+  interpreter/native line-by-line parity and ASan/LSan, printing
+  `UDP_UNCONN_PASS case=...` and `UDP_UNCONN_OK`.
 - Pure-AnLang Linux io_uring registered fixed-file reuse for the regular-file
   SQE slice (no C/C++ engine code, no new AnLangCode primitive): `anio.file`
   read/write ops on io_uring loops now enable a 64-slot
