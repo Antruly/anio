@@ -4197,10 +4197,12 @@
       (do))
     (let now2 (call monotonic_ns))
     (let tr (call fire_due loop now2))
-    (let expired (call op_expire_due loop now2))
     (let t1 (call drain_pending_harvest loop tr))
     (let total (call collect_iocp loop raw t1))
     (let t2 (call drain_pending_harvest loop (cast wrap u64 total)))
+    ;; Deliver completed I/O first so a ready completion that raced the
+    ;; deadline wins over expiry on this poll.
+    (let expired (call op_expire_due loop now2))
     (call store_field loop (const u64 80) t2)
     (return (cast wrap i64 t2)))
 
@@ -4911,11 +4913,14 @@
           (call uring_ctl_set loop (const u64 112) (const u64 0))
           (let now2 (call monotonic_ns))
           (let tr (call fire_due loop now2))
-          (let expired (call op_expire_due loop now2))
           (let total1 (call uring_harvest_available loop tr))
           (let total1r (call uring_harvest_raw_available loop total1))
           (let total2 (call uring_drain_deferred loop total1r))
           (let handled (call op_dispatch_ready loop tr total2))
+          ;; Harvest and dispatch completions before expiring deadlines so a
+          ;; response CQE already queued in the ring is not discarded as a
+          ;; timeout when interpreter/syscall latency crosses the deadline.
+          (let expired (call op_expire_due loop now2))
           (set total total2)
           (let activity (call uring_ctl_get loop (const u64 112)))
           (let has_def2 (call uring_has_deferred loop))
@@ -4976,11 +4981,11 @@
         (return (const i64 0)))
       (do))
     (let tr (const u64 0))
+    (let now2 (const u64 0))
     (if (or (ne timer_n (const u64 0)) (ne op_n (const u64 0)))
       (do
-        (let now2 (call monotonic_ns))
-        (set tr (call fire_due loop now2))
-        (let expired (call op_expire_due loop now2)))
+        (set now2 (call monotonic_ns))
+        (set tr (call fire_due loop now2)))
       (do (call store_field loop (const u64 88) (const u64 0))))
     (let total (call collect_io loop raw tr))
     (if (ne (call load_field loop (const u64 72)) (const u64 0))
@@ -4992,7 +4997,11 @@
         (return (const i64 0)))
       (do))
     (if (ne op_n (const u64 0))
-      (do (let handled (call op_dispatch_ready loop tr (cast wrap u64 total))))
+      (do
+        (let handled (call op_dispatch_ready loop tr (cast wrap u64 total)))
+        ;; Readiness collected on this poll dispatches before deadline expiry,
+        ;; matching io_uring's harvest-before-expire ordering.
+        (let expired (call op_expire_due loop now2)))
       (do))
     (return total))
 
