@@ -2333,13 +2333,26 @@
         (let err (select (lt sent (const i64 0)) es (call einval)))
         (return (call dns_finish_or_fail loop op (const i64 -1) err)))
       (do))
-    (let buf (bytes.new (call max_udp_packet)))
+    ;; Size the receive buffer to what this query can actually receive:
+    ;; 512 bytes without EDNS, or the negotiated EDNS payload (at least 512).
+    ;; Allocating 64 KiB per in-flight query costs tens of MB and CPU in bursts.
+    (let bsz (const u64 512))
+    (if edns
+      (do
+        (if (gt payload (const u32 512))
+          (do (set bsz (cast wrap u64 payload)))
+          (do))
+        (if (gt bsz (call max_udp_packet))
+          (do (set bsz (call max_udp_packet)))
+          (do)))
+      (do))
+    (let buf (bytes.new bsz))
     (if (le buf (const i64 0))
       (do
         (call close fd)
         (return (call dns_finish_or_fail loop op (const i64 -1) (call einval))))
       (do))
-    (if (not (bytes.set_len buf (call max_udp_packet)))
+    (if (not (bytes.set_len buf bsz))
       (do
         (bytes.free buf)
         (call close fd)
