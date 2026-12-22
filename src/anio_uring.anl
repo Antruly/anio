@@ -16,6 +16,34 @@
           (submit_poll anio_submit_poll)
           (submit_close anio_submit_close)
           (submit_timeout anio_submit_timeout)
+          (submit_write_ex anio_submit_write_ex)
+          (submit_shutdown anio_submit_shutdown)
+          (submit_close_ex anio_submit_close_ex)
+          (submit_write_shutdown_close anio_submit_write_shutdown_close)
+          (iosqe_io_link anio_iosqe_io_link)
+          (iosqe_cqe_skip_success anio_iosqe_cqe_skip_success)
+          (err_chain_cancelled anio_err_chain_cancelled)
+          (uring_chain_state_pending anio_uring_chain_state_pending)
+          (uring_chain_state_completed anio_uring_chain_state_completed)
+          (uring_chain_state_failed anio_uring_chain_state_failed)
+          (uring_chain_state anio_uring_chain_state)
+          (uring_chain_error anio_uring_chain_error)
+          (uring_chain_failed_index anio_uring_chain_failed_index)
+          (uring_chain_ops anio_uring_chain_ops)
+          (uring_chain_completed anio_uring_chain_completed)
+          (uring_chain_cancelled anio_uring_chain_cancelled)
+          (uring_chain_op_id anio_uring_chain_op_id)
+          (uring_link_chains anio_uring_link_chains)
+          (uring_link_chains_completed anio_uring_link_chains_completed)
+          (uring_link_chains_failed anio_uring_link_chains_failed)
+          (uring_link_cancelled_ops anio_uring_link_cancelled_ops)
+          (uring_skip_success_submits anio_uring_skip_success_submits)
+          (uring_skip_success_errors anio_uring_skip_success_errors)
+          (uring_link_feature_link anio_uring_link_feature_link)
+          (uring_link_feature_skip_success anio_uring_link_feature_skip_success)
+          (io_uring_link_probe anio_io_uring_link_probe)
+          (io_uring_link_capabilities anio_io_uring_link_capabilities)
+          (io_uring_link_capability_error anio_io_uring_link_capability_error)
           (io_uring_cq_harvested anio_io_uring_cq_harvested)
           (io_uring_dead_letters anio_io_uring_dead_letters)
           (io_uring_pending_requests anio_io_uring_pending_requests)
@@ -138,6 +166,150 @@
     (doc "submit a ring-owned send of data (copied into ring-owned buffer); op id or -1")
     (params (loop i64) (fd i64) (data string) (token u64) (deadline_ms i64)) (ret i64) (effects io alloc)
     (return (call anio_submit_send loop fd data token deadline_ms)))
+
+  (fn iosqe_io_link
+    (doc "IOSQE_IO_LINK SQE flag value (4)")
+    (params) (ret u32) (effects)
+    (return (call anio_iosqe_io_link)))
+
+  (fn iosqe_cqe_skip_success
+    (doc "IOSQE_CQE_SKIP_SUCCESS SQE flag value (64)")
+    (params) (ret u32) (effects)
+    (return (call anio_iosqe_cqe_skip_success)))
+
+  (fn err_chain_cancelled
+    (doc "stable linked-chain cancellation error code (125)")
+    (params) (ret i64) (effects)
+    (return (call anio_err_chain_cancelled)))
+
+  (fn uring_chain_state_pending
+    (doc "linked chain state: pending (1)")
+    (params) (ret u32) (effects)
+    (return (call anio_uring_chain_state_pending)))
+
+  (fn uring_chain_state_completed
+    (doc "linked chain state: completed (2)")
+    (params) (ret u32) (effects)
+    (return (call anio_uring_chain_state_completed)))
+
+  (fn uring_chain_state_failed
+    (doc "linked chain state: failed (3)")
+    (params) (ret u32) (effects)
+    (return (call anio_uring_chain_state_failed)))
+
+  (fn submit_write_ex
+    (doc "submit write with explicit IOSQE flags; sequential on epoll loops")
+    (params (loop i64) (fd i64) (buf i64) (len u64) (offset u64) (token u64)
+            (deadline_ms i64) (sqe_flags u32)) (ret i64) (effects io alloc)
+    (return (call anio_submit_write_ex loop fd buf len offset token deadline_ms sqe_flags)))
+
+  (fn submit_shutdown
+    (doc "submit shutdown with explicit IOSQE flags; sequential on epoll loops")
+    (params (loop i64) (fd i64) (how u32) (token u64) (deadline_ms i64)
+            (sqe_flags u32)) (ret i64) (effects io alloc)
+    (return (call anio_submit_shutdown loop fd how token deadline_ms sqe_flags)))
+
+  (fn submit_close_ex
+    (doc "submit close with explicit IOSQE flags; sequential on epoll loops")
+    (params (loop i64) (fd i64) (token u64) (deadline_ms i64)
+            (sqe_flags u32)) (ret i64) (effects io alloc)
+    (return (call anio_submit_close_ex loop fd token deadline_ms sqe_flags)))
+
+  (fn submit_write_shutdown_close
+    (doc "submit linked write->shutdown->close chain (IOSQE_IO_LINK) with optional CQE_SKIP_SUCCESS mask on write/shutdown; returns chain id or -1")
+    (params (loop i64) (fd i64) (buf i64) (len u64) (offset u64) (how u32)
+            (skip_mask u32) (token u64) (deadline_ms i64)) (ret i64) (effects io alloc)
+    (return (call anio_submit_write_shutdown_close loop fd buf len offset how skip_mask token deadline_ms)))
+
+  (fn uring_chain_state
+    (doc "linked chain state: 0 unknown, 1 pending, 2 completed, 3 failed")
+    (params (loop i64) (chain i64)) (ret u32) (effects io alloc)
+    (return (call anio_uring_chain_state loop chain)))
+
+  (fn uring_chain_error
+    (doc "first failure errno of a linked chain, or 0")
+    (params (loop i64) (chain i64)) (ret i64) (effects io alloc)
+    (return (call anio_uring_chain_error loop chain)))
+
+  (fn uring_chain_failed_index
+    (doc "index of the first failed linked op, or -1")
+    (params (loop i64) (chain i64)) (ret i64) (effects io alloc)
+    (return (call anio_uring_chain_failed_index loop chain)))
+
+  (fn uring_chain_ops
+    (doc "operation count of a linked chain")
+    (params (loop i64) (chain i64)) (ret u32) (effects io alloc)
+    (return (call anio_uring_chain_ops loop chain)))
+
+  (fn uring_chain_completed
+    (doc "successfully completed linked ops")
+    (params (loop i64) (chain i64)) (ret u32) (effects io alloc)
+    (return (call anio_uring_chain_completed loop chain)))
+
+  (fn uring_chain_cancelled
+    (doc "linked ops cancelled after an earlier failure")
+    (params (loop i64) (chain i64)) (ret u32) (effects io alloc)
+    (return (call anio_uring_chain_cancelled loop chain)))
+
+  (fn uring_chain_op_id
+    (doc "op id of linked chain member index 0..2")
+    (params (loop i64) (chain i64) (index u32)) (ret i64) (effects io alloc)
+    (return (call anio_uring_chain_op_id loop chain index)))
+
+  (fn uring_link_chains
+    (doc "linked chains submitted on this loop")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_uring_link_chains loop)))
+
+  (fn uring_link_chains_completed
+    (doc "linked chains completed successfully")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_uring_link_chains_completed loop)))
+
+  (fn uring_link_chains_failed
+    (doc "linked chains failed")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_uring_link_chains_failed loop)))
+
+  (fn uring_link_cancelled_ops
+    (doc "linked ops cancelled after failure")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_uring_link_cancelled_ops loop)))
+
+  (fn uring_skip_success_submits
+    (doc "operations submitted with IOSQE_CQE_SKIP_SUCCESS")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_uring_skip_success_submits loop)))
+
+  (fn uring_skip_success_errors
+    (doc "failure completions reported for IOSQE_CQE_SKIP_SUCCESS operations")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_uring_skip_success_errors loop)))
+
+  (fn uring_link_feature_link
+    (doc "link capability bit 1: IOSQE_IO_LINK chains")
+    (params) (ret u32) (effects)
+    (return (call anio_uring_link_feature_link)))
+
+  (fn uring_link_feature_skip_success
+    (doc "link capability bit 2: IOSQE_CQE_SKIP_SUCCESS")
+    (params) (ret u32) (effects)
+    (return (call anio_uring_link_feature_skip_success)))
+
+  (fn io_uring_link_probe
+    (doc "probe io_uring link-chain and CQE_SKIP_SUCCESS support; 0 or positive errno")
+    (params) (ret i64) (effects io alloc)
+    (return (call anio_io_uring_link_probe)))
+
+  (fn io_uring_link_capabilities
+    (doc "link feature mask (1 link chain, 2 CQE_SKIP_SUCCESS) or 0")
+    (params) (ret u64) (effects io alloc)
+    (return (call anio_io_uring_link_capabilities)))
+
+  (fn io_uring_link_capability_error
+    (doc "probe one link feature bit (1 or 2); 0 supported or positive errno")
+    (params (feature u32)) (ret i64) (effects io alloc)
+    (return (call anio_io_uring_link_capability_error feature)))
 
   (fn dead_letters
     (doc "count of stale/cancelled/late io_uring completions discarded by the loop")

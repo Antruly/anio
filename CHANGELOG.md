@@ -46,6 +46,33 @@ Entries are generated from conventional commit subjects.
   classes + libuv/Asio) not claimed. Updated `docs/STABLE_API.md`,
   `docs/API.md`, `docs/OP_MODEL.md`, `docs/BENCHMARKS.md` and
   `docs/ROADMAP.md`.
+- Pure-AnLang io_uring link chains and `IOSQE_CQE_SKIP_SUCCESS`:
+  `submit_write_shutdown_close(loop, fd, buf, len, offset, how, skip_mask,
+  token, deadline_ms)` submits linked `write -> shutdown -> close` SQEs on the
+  raw ring (lazily created on standard io_uring loops, write payload staged in a
+  loop-owned host mapping for interpreter/native parity) and returns a chain id.
+  A failure short-circuits follow-up ops with stable
+  `result -1, error err_chain_cancelled()` (`125`), while the failing op reports
+  its own errno; `IOSQE_CQE_SKIP_SUCCESS` (`skip_mask` bits `1`/`2`, or the
+  extended `submit_write_ex`/`submit_shutdown`/`submit_close_ex` SQE-flag
+  helpers) suppresses successful CQEs and reports only failures, with
+  `iosqe_io_link()`/`iosqe_cqe_skip_success()` constants and
+  `err_chain_cancelled()`. Added chain status queries
+  (`uring_chain_state/error/failed_index/ops/completed/cancelled/op_id`),
+  loop counters (`uring_link_chains*`, `uring_link_cancelled_ops`,
+  `uring_skip_success_submits/errors`), link probes
+  (`io_uring_link_probe/capabilities/capability_error`,
+  `uring_link_feature_*`) and `anio.uring` facade forwarders. The epoll
+  fallback backend executes chains sequentially in order with identical
+  completion results/errors and chain status and rejects standalone manual
+  `IOSQE_IO_LINK` with `ENOSYS`. Fixed `loop_new`/`loop_new_with_backend(3)` to
+  flush the post-queue poll registration at creation so `uring_flush` reports
+  only caller submissions. Added `tests/anio_uring_link_smoke.py` and
+  `make uring-link-test` (interpreter + native parity, epoll/io_uring/fallback,
+  positive chain, failure short-circuit at op 0/1, no success CQE for skip,
+  negative/boundary validation, ASan/LSan pass when available). Updated
+  `docs/API.md`, `docs/OP_MODEL.md` and `docs/STABLE_API.md`.
+
 - Pure-AnLang Linux io_uring Phase 2 optimization slice (no C/C++ engine code,
   no new AnLangCode primitive): `loop_new_uring_opts(features, batch_size)`
   and `io_uring_opt_capabilities()` / `io_uring_opt_capability_error(feature)`

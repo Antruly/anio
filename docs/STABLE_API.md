@@ -336,6 +336,25 @@ growth.
 | `uring_multishot_accept_cqes(loop i64) -> u64` | `io alloc` | Delivered multishot accept CQEs (including terminal); `0` non-io_uring/invalid. | stable (additive) |
 | `uring_multishot_recv_cqes(loop i64) -> u64` | `io alloc` | Delivered multishot recv CQEs (including terminal); `0` non-io_uring/invalid. | stable (additive) |
 | `uring_async_cancels(loop i64) -> u64` | `io alloc` | `IORING_OP_ASYNC_CANCEL` SQEs queued for cancelled raw opt ops; `0` non-io_uring/invalid. | stable (additive) |
+| `iosqe_io_link() -> u32` | `(effects)` | `IOSQE_IO_LINK` SQE flag value (`4`). | stable (additive) |
+| `iosqe_cqe_skip_success() -> u32` | `(effects)` | `IOSQE_CQE_SKIP_SUCCESS` SQE flag value (`64`). | stable (additive) |
+| `err_chain_cancelled() -> i64` | `(effects)` | Stable linked-chain cancellation completion error (`125`). | stable (additive) |
+| `uring_chain_state_pending/completed/failed() -> u32` | `(effects)` | Chain state constants `1/2/3`. | stable (additive) |
+| `submit_write_ex(loop i64, fd i64, buf i64, len u64, offset u64, token u64, deadline_ms i64, sqe_flags u32) -> i64` | `io alloc` | Submit write with explicit SQE flags (`IOSQE_IO_LINK`/`IOSQE_CQE_SKIP_SUCCESS`); staged host copy on io_uring; synchronous on epoll (`ENOSYS` for manual `IOSQE_IO_LINK`). Returns op id or `-1`/errno (`EBADF`/`EINVAL`/`ENOSYS`/`EAGAIN`). | stable (additive) |
+| `submit_shutdown(loop i64, fd i64, how u32, token u64, deadline_ms i64, sqe_flags u32) -> i64` | `io alloc` | Submit `IORING_OP_SHUTDOWN` (`how` 0/1/2) with explicit SQE flags; synchronous on epoll (`ENOSYS` for manual link). Returns op id or `-1`/errno. | stable (additive) |
+| `submit_close_ex(loop i64, fd i64, token u64, deadline_ms i64, sqe_flags u32) -> i64` | `io alloc` | Submit close with explicit SQE flags; fd ownership transfers on successful io_uring submit or immediate epoll close. Returns op id or `-1`/errno. | stable (additive) |
+| `submit_write_shutdown_close(loop i64, fd i64, buf i64, len u64, offset u64, how u32, skip_mask u32, token u64, deadline_ms i64) -> i64` | `io alloc` | Submit linked `write -> shutdown -> close` chain (`IOSQE_IO_LINK`); `skip_mask` bits `1`/`2` add `IOSQE_CQE_SKIP_SUCCESS` to write/shutdown (bit `4`+ invalid `EINVAL`). Failure short-circuits later ops with `result -1, error err_chain_cancelled()` (`125`). Same sequential semantics on epoll fallback. Returns chain id or `-1`. | stable (additive) |
+| `uring_chain_state(loop i64, chain i64) -> u32` | `io alloc` | Chain state `0` unknown, `1` pending, `2` completed, `3` failed. | stable (additive) |
+| `uring_chain_error(loop i64, chain i64) -> i64` | `io alloc` | First failure errno of a chain or `0`. | stable (additive) |
+| `uring_chain_failed_index(loop i64, chain i64) -> i64` | `io alloc` | First failed chain member index or `-1`. | stable (additive) |
+| `uring_chain_ops/completed/cancelled(loop i64, chain i64) -> u32` | `io alloc` | Chain op count (`3`), completed count and cancelled count (`0` unknown). | stable (additive) |
+| `uring_chain_op_id(loop i64, chain i64, index u32) -> i64` | `io alloc` | Op id for chain member `0..2`, or `0` unknown/out of range. | stable (additive) |
+| `uring_link_chains(loop i64) -> u64`, `uring_link_chains_completed(loop i64) -> u64`, `uring_link_chains_failed(loop i64) -> u64`, `uring_link_cancelled_ops(loop i64) -> u64` | `io alloc` | Loop-wide chain/cancelled-op counters; `0` invalid/freed loops. | stable (additive) |
+| `uring_skip_success_submits(loop i64) -> u64`, `uring_skip_success_errors(loop i64) -> u64` | `io alloc` | Skip-success submissions and reported failure completions; `0` invalid/freed loops. | stable (additive) |
+| `uring_link_feature_link() -> u32`, `uring_link_feature_skip_success() -> u32` | `(effects)` | Link capability bits `1`/`2`. | stable (additive) |
+| `io_uring_link_probe() -> i64` | `io alloc` | Probe raw ring, shutdown opcode `34` and silent skip-success NOP; `0` or positive errno (`ENOSYS`/`EOPNOTSUPP`). | stable (additive) |
+| `io_uring_link_capabilities() -> u64` | `io alloc` | Probe link/skip support mask `3` or `0`. | stable (additive) |
+| `io_uring_link_capability_error(feature u32) -> i64` | `io alloc` | Probe feature bit `1`/`2`; `0` supported, `EINVAL` invalid, else positive probe errno. | stable (additive) |
 | `op_begin(loop i64, kind u32, token u64, deadline_ms i64) -> i64` | `io alloc` | Begin a pending operation. `deadline_ms == 0` means no deadline; `> 0` stores `now + deadline_ms * 1_000_000` ns on the monotonic clock; `< 0` or overflow is rejected. Returns positive monotonic per-loop id, or `-1` on invalid/freed/stopped loop, bad deadline, id exhaustion (`2^31 - 1` ops) or table exhaustion (16384 slots). | stable |
 | `op_finish(loop i64, op i64, result i64, err i64) -> bool` | `io alloc` | Transition pending -> completed, store `result`/`err`, and append one completion record. `false` if not pending/known or the 4096-record completion queue is full (state stays pending). | stable |
 | `op_cancel(loop i64, op i64) -> bool` | `io alloc` | Transition pending -> cancelled without appending a completion. `false` if not pending/known (including completed/cancelled/cross-loop/forged/freed-loop ids). | stable |
@@ -549,10 +568,11 @@ without a TLS `close_notify` record (peer `close_notify` is recognized on read).
 
 Public facade for provider selection, probing, io_uring operations and
 completion-queue observability, plus forwarders for the multishot/provided-
-buffer operations. Every function is `stable (additive)`; all are
-`(effects io alloc)` except `provider_*` constants `(effects)`. The full Phase
-2 opt-in io_uring surface remains exported by module `anio`; `anio.uring`
-forwards the multishot/provided-buffer subset under short names.
+buffer operations and the link-chain / `IOSQE_CQE_SKIP_SUCCESS` helpers. Every
+function is `stable (additive)`; all are `(effects io alloc)` except
+`provider_*` constants `(effects)`. The full Phase 2 opt-in io_uring surface
+remains exported by module `anio`; `anio.uring` forwards the multishot and
+link-chain subsets under short names.
 
 | Signature | Semantics and failure rules |
 | --- | --- |
@@ -578,6 +598,10 @@ forwards the multishot/provided-buffer subset under short names.
 | `setup_buf_ring(loop, bgid, entries, buf_size) -> bool`, `buf_ring_mode(loop) -> u32` | Forwarders to `uring_setup_buf_ring` / `uring_pbuf_mode`. |
 | `multishot_fallback_count(loop) -> u64`, `multishot_fallback_error(loop) -> i64` | Forwarders to the multishot fallback counters. |
 | `multishot_accept_cqes(loop) -> u64`, `multishot_recv_cqes(loop) -> u64`, `async_cancels(loop) -> u64` | Forwarders to the multishot/cancel counters. |
+| `iosqe_io_link()/iosqe_cqe_skip_success() -> u32`, `err_chain_cancelled() -> i64` | Forwarders for link/skip constants. |
+| `submit_write_ex/submit_shutdown/submit_close_ex/submit_write_shutdown_close(...) -> i64` | Forwarders to module `anio` link/skip submission helpers (same signatures/semantics). |
+| `uring_chain_state/error/failed_index/ops/completed/cancelled/op_id(...)`, `uring_link_chains*`, `uring_skip_success_*` | Forwarders to module `anio` chain status and counter helpers. |
+| `io_uring_link_probe/capabilities/capability_error(...)` | Forwarders to module `anio` link/skip capability probes. |
 
 ### Module `anio.file` (`src/anio_file.anl`)
 
@@ -1136,12 +1160,13 @@ module):
   single-threaded.
 - The Phase 2 opt-in io_uring slice implements batched submit/harvest,
   registered files/buffers, optional SQPOLL, multishot accept/recv with a
-  provided buffer ring, fixed-file/fixed-buffer operations and
-  `IORING_OP_ASYNC_CANCEL` for raw opt ops, with per-host capability probes
-  and explicit epoll fallback/reason. Not guaranteed/implemented yet:
-  `IOSQE_IO_LINK`, `IOSQE_CQE_SKIP_SUCCESS`, SQPOLL CPU affinity, provided
-  buffer incremental/bundle modes, adaptive busy polling, and kernel
-  async-cancel for legacy high-level ring requests (still dead-letter drained).
+  provided buffer ring, fixed-file/fixed-buffer operations,
+  `IORING_OP_ASYNC_CANCEL` for raw opt ops, and `IOSQE_IO_LINK` chains /
+  `IOSQE_CQE_SKIP_SUCCESS` with chain status queries and sequential epoll
+  fallback, with per-host capability probes and explicit epoll fallback/reason.
+  Not guaranteed/implemented yet: SQPOLL CPU affinity, provided buffer
+  incremental/bundle modes, adaptive busy polling, and kernel async-cancel for
+  legacy high-level ring requests (still dead-letter drained).
   Raw opt resources are bounded (64 SQ entries, 128 shared request slots, 64
   file slots, 64 registered buffers <= 1 MiB each, one provided buffer ring
   <= 64 entries x 64 KiB); legacy high-level requests share the 128-request

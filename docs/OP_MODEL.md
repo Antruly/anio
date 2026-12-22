@@ -652,6 +652,18 @@ async-cancel counters, `/proc/self/fd` leak check), and negative cases
 missing buffer ring `EINVAL`, buffer exhaustion `ENOBUFS`). It also builds and
 runs `bench/anl/anio_uring_multishot_bench.anl` for the before/after
 throughput JSON.
+
+`tests/anio_uring_link_smoke.py` (`make uring-link-test`) covers the
+`IOSQE_IO_LINK` write→shutdown→close chain and `IOSQE_CQE_SKIP_SUCCESS` slice
+in interpreter and native modes with identical output, on epoll, io_uring and
+explicit `ANIO_IO_URING_DISABLE=1` epoll fallback: positive chain success with
+skip-success write/shutdown (only the close completion is reported), chain
+failure short-circuit at op 0 (`EBADF`) and op 1 (`ENOTSOCK`) with
+`err_chain_cancelled()` (`125`) for follow-up ops and the follow-up close
+confirmed not executed, standalone skip-success success (no completion/ready
+entry) and failure reporting, chain status/counter invariants, negative/boundary
+validation and `anio.uring` facade forwarders, plus a native
+AddressSanitizer/LeakSanitizer pass when `libasan` is present.
 `tests/anio_uring_bench_smoke.py` (`make uring-bench-test`) drives the
 pure-AnLang benchmark harness (`bench/run_uring.sh`): timer and op-lifecycle
 correctness counts plus loopback TCP and p50/p99/RSS measurements on epoll and
@@ -911,7 +923,8 @@ mode `2`, unmaps host ring/data mappings and releases all loop memory. Counters:
 `uring_async_cancels`; `uring_sqpoll_active` reports whether the raw ring used
 `IORING_SETUP_SQPOLL`. Raw request kinds: `15` fixed-buffer read, `16`
 fixed-buffer write, `17` fixed-file staging read, `18` fixed-file staging
-write, `19` multishot accept, `20` multishot recv, `21` NOP. When only raw
+write, `19` multishot accept, `20` multishot recv, `21` NOP, `22` raw write
+(staged, SQE flags), `23` raw shutdown, `24` raw close. When only raw
 requests are active, `poll` waits on the raw ring (internal timeout plus
 `IORING_ENTER_GETEVENTS`) rather than idling on the high-level ring, so
 multishot completions are delivered immediately.
@@ -928,6 +941,46 @@ multishot versus per-operation submit on that host; see
 [BENCHMARKS.md](BENCHMARKS.md) for the table and caveats (two workload classes
 only, no full Phase 2 claim).
 
+Link chains and `IOSQE_CQE_SKIP_SUCCESS` (pure AnLang, additive):
+`submit_write_shutdown_close(loop, fd, buf, len, offset, how, skip_mask,
+token, deadline_ms)` returns a chain id and submits three raw SQEs in order:
+`IORING_OP_WRITE` (`23`), `IORING_OP_SHUTDOWN` (`34`, `len = how`) and
+`IORING_OP_CLOSE` (`19`). Write and shutdown carry `IOSQE_IO_LINK` (`4`);
+`skip_mask` bits `1`/`2` additionally set `IOSQE_CQE_SKIP_SUCCESS` (`64`) on
+write/shutdown (bit `4` and higher are rejected with `EINVAL` so the terminal
+close always reports). Write payload bytes are copied into a per-request
+loop-owned host staging mapping (unmapped on completion/cancel/loop_free) so
+interpreter and native modes share one address-translation path. If an op
+fails, later linked SQEs are not executed by the kernel and complete with
+`result -1, error err_chain_cancelled()` (`125`); the failing op reports its
+own positive errno (for example `EBADF` or `ENOTSOCK`). A chain table (128
+entries of 96 bytes plus a 256-byte counter header, allocated lazily in loop
+state offset 360 and freed by `loop_free`) tracks chain id, state (`1`
+pending, `2` completed, `3` failed), first error/failed index, per-member op
+ids, done mask and completed/cancelled counts; status queries are
+`uring_chain_state/error/failed_index/ops/completed/cancelled/op_id` and
+loop counters are `uring_link_chains*`, `uring_link_cancelled_ops`,
+`uring_skip_success_submits` and `uring_skip_success_errors`.
+`IOSQE_CQE_SKIP_SUCCESS` suppresses successful CQEs: standalone successful
+skip ops emit no completion/ready entry and remain armed in op state `1`
+(success is unobservable), any failure (including linked cancellation) still
+reports its error CQE, and skip-flagged chain members are silently completed
+to state `2` when the next linked CQE confirms they succeeded. Extended
+single-op submits `submit_write_ex`/`submit_shutdown`/`submit_close_ex` accept
+explicit SQE flags (`iosqe_io_link()`, `iosqe_cqe_skip_success()`); on
+standard io_uring loops the raw ring is created lazily on first use. On epoll
+loops (including explicit io_uring-to-epoll fallback) the same chain is
+executed synchronously in sequence with the same completion records,
+results/errors and chain status; follow-up ops are skipped on failure without
+syscalls, write uses the current descriptor position, and standalone
+link-flagged submits return `ENOSYS`. The epoll path does not append ready
+entries for synchronous completions (callers consume the completion queue and
+status queries). `io_uring_link_probe` validates raw ring
+setup, `IORING_REGISTER_PROBE` support for shutdown opcode `34`, and
+`IOSQE_CQE_SKIP_SUCCESS` silence via a NOP + 5 ms timeout check;
+`io_uring_link_capabilities` and `io_uring_link_capability_error` expose the
+result (`ENOSYS` unavailable, `EOPNOTSUPP` unsupported, `EINVAL` bad feature).
+
 Bounds and truthful limits: the raw ring has 64 SQ entries; raw operations
 share the 128-slot request table with the high-level ring; at most 64 fixed
 file slots and 64 registered buffers (<= 1 MiB each) exist per loop; one
@@ -935,9 +988,10 @@ provided buffer mechanism (PBUF_RING or legacy PROVIDE_BUFFERS; <= 64 entries,
 <= 64 KiB each) may be active at a time;
 `loop_free` releases all of them. The raw opt ring/host buffer pool is a
 Phase 2 reuse path, not a replacement for the legacy zero-copy `submit_read`/
-`submit_write` path on the high-level ring, and it does not implement
-`IOSQE_IO_LINK`, `IOSQE_CQE_SKIP_SUCCESS`, SQPOLL CPU affinity, provided-buffer
-incremental/bundle modes or adaptive busy polling. Kernel support is
+`submit_write` path on the high-level ring, and it does not implement SQPOLL
+CPU affinity, provided-buffer incremental/bundle modes or adaptive busy
+polling; `IOSQE_IO_LINK` and `IOSQE_CQE_SKIP_SUCCESS` are implemented by the
+link/skip slice above. Kernel support is
 host-dependent and always reported through the capability probe; the
 benchmark result in [BENCHMARKS.md](BENCHMARKS.md) reports the measured
 compute/loop comparison and does not claim the +30–50% Phase 2 target.
