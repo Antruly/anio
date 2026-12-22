@@ -93,7 +93,49 @@ REQUIRED_SLICES = (
      "1c08ff8bfdf62507dea31e37c09864731082b80f",
      "bench-matrix-test",
      ("Phase 1", "FAIL", "NOT_MET", "Geomean throughput ratio: 1.0261")),
+    ("loop idle/prepare/check hooks and run/run_once",
+     "3603c6a568749652691bc633d4deb6c3b35845b6",
+     "loop-hooks-test",
+     ("LOOP_HOOKS_OK", "LOOP_HOOKS_BACKEND provider=1",
+      "LOOP_HOOKS_PASS case=prepare_check_order")),
+    ("UDP IPv4 multicast join/leave and loopback I/O",
+     "063d9926a3b059d27d2f8afb808386a019bdb6fc",
+     "udp-multicast-test",
+     ("UDP_MULTICAST_OK", "UDP_MULTICAST_PASS case=join_leave",
+      "UDP_MULTICAST_PASS case=loopback_send_recv")),
+    ("unconnected UDP sendto/recvfrom",
+     "a8c24198f67acd72f74fc03d8058862701bba718",
+     "udp-unconnected-test",
+     ("UDP_UNCONN_OK", "UDP_UNCONN_PASS case=unconnected_sendto_recvfrom")),
+    ("io_uring registered fixed-file reuse",
+     "65c05c56f262eb7ef14420d71c8374926611fa31",
+     "uring-file-fixed-test",
+     ("anio uring file fixed smoke ok",
+      "URING_FILE_FIXED_CAP name=slots slots=64",
+      "URING_FILE_FIXED_PASS case=fixed_read_write")),
+    ("negative-case and error-code matrix",
+     "71da311d0189b5b253ed83d5e2b95bbb40276d74",
+     "negative-matrix-test",
+     ("NEG_MATRIX_OK cases=", "anio negative matrix smoke ok")),
+    ("deterministic op-model parity fuzz",
+     "7521fc7ef867d5b6ea7f50919e7beb70996431d3",
+     "parity-fuzz-test",
+     ("PARITY_FUZZ seeds=", "mismatches=0", "anio parity fuzz smoke ok")),
 )
+
+# Slices whose latest local run failed at the current baseline. Their doc
+# block must carry the failure label and raw failure marker instead of the
+# local-measured label.
+FAILED_SLICE_TARGETS = {
+    "dns-cache-test",
+}
+
+REQUIRED_FAILURE_MARKERS = (
+    "未验证（失败",
+    "E_CONTROL_FLOW [EVAL]",
+)
+
+REFRESH2_SNAPSHOT = "063d9926a3b059d27d2f8afb808386a019bdb6fc"
 
 REQUIRED_TARGETS = {
     "test",
@@ -107,6 +149,12 @@ REQUIRED_TARGETS = {
     "tls-transport-test",
     "file-test",
     "bench-matrix-test",
+    "loop-hooks-test",
+    "udp-multicast-test",
+    "udp-unconnected-test",
+    "uring-file-fixed-test",
+    "negative-matrix-test",
+    "parity-fuzz-test",
     "evidence-test",
 }
 
@@ -188,6 +236,11 @@ def main():
             fail(f"{DOC} missing required artifact marker: {marker}")
     if SNAPSHOT not in doc_text:
         fail(f"{DOC} missing snapshot commit {SNAPSHOT}")
+    if REFRESH2_SNAPSHOT not in doc_text:
+        fail(f"{DOC} missing refresh-2 baseline commit {REFRESH2_SNAPSHOT}")
+    for marker in REQUIRED_FAILURE_MARKERS:
+        if marker not in doc_text:
+            fail(f"{DOC} missing required failure marker: {marker}")
     if "2026-12-22" not in doc_text:
         fail(f"{DOC} missing 2026-12-22 date marker")
     for required in ("本地实测", "未验证", "unverified", "Phase 1", "Phase 2"):
@@ -221,10 +274,12 @@ def main():
              + ", ".join(missing_shas))
 
     # 4. Required slice entries: target, commit, markers, and labels.
+    expected_local = [s for s in REQUIRED_SLICES
+                      if s[2] not in FAILED_SLICE_TARGETS]
     local_label_count = doc_text.count(LOCAL_LABEL)
-    if local_label_count < len(REQUIRED_SLICES):
+    if local_label_count < len(expected_local):
         fail(f"{DOC} has too few `{LOCAL_LABEL}` labels: "
-             f"{local_label_count} < {len(REQUIRED_SLICES)}")
+             f"{local_label_count} < {len(expected_local)}")
     unverified_count = doc_text.count(UNVERIFIED_LABEL)
     if unverified_count < len(REQUIRED_SLICES):
         fail(f"{DOC} has too few explicit `{UNVERIFIED_LABEL}...）` labels: "
@@ -242,15 +297,26 @@ def main():
                   if commit in block and f"make {target}" in block]
         if not blocks:
             fail(f"{DOC} missing per-slice evidence block for: {label}")
+        failed = target in FAILED_SLICE_TARGETS
+        status_label = (f"证据标记: {UNVERIFIED_LABEL}" if failed
+                        else f"证据标记: {LOCAL_LABEL}")
         for block in blocks:
             for needed in (
-                f"证据标记: {LOCAL_LABEL}",
+                status_label,
                 f"make {target}",
                 "退出码:",
                 UNVERIFIED_LABEL,
             ):
                 if needed not in block:
                     fail(f"{DOC} slice block {label!r} missing {needed!r}")
+            if failed:
+                for marker in REQUIRED_FAILURE_MARKERS:
+                    if marker not in block:
+                        fail(f"{DOC} failed slice block {label!r} "
+                             f"missing raw failure marker {marker!r}")
+                if LOCAL_LABEL in block:
+                    fail(f"{DOC} failed slice block {label!r} must not "
+                         f"claim {LOCAL_LABEL!r}")
 
     # 5. Unverified checklist non-empty and explicit.
     checklist = parse_unverified_section(doc_text)
@@ -280,11 +346,13 @@ def main():
 
     print("anio evidence refresh smoke ok")
     print(f"evidence summary: slices={len(REQUIRED_SLICES)} "
+          f"failed_slices={len(FAILED_SLICE_TARGETS)} "
           f"local_measured_labels={local_label_count} "
           f"make_targets_checked={len(set(referenced))} "
           f"commits_checked={len(shas)} "
           f"unverified_items={len(checklist_lines)}")
-    print(f"  doc={DOC.relative_to(REPO)} snapshot={SNAPSHOT[:12]}")
+    print(f"  doc={DOC.relative_to(REPO)} snapshot={SNAPSHOT[:12]} "
+          f"baseline={REFRESH2_SNAPSHOT[:12]}")
     print("ANIO_EVIDENCE_REFRESH_OK")
 
 

@@ -89,6 +89,16 @@ negative cases in interpreter/native parity with ASan/LSan.
   `anio dns cache smoke ok (interpreter + native, backends=[1, 3], mock
   queries=88, dropped=12, silent queries=8)`. No blocked lane remains for
   this item.
+Evidence refresh status (2026-12-22 attempt 2, main baseline
+`063d9926a3b059d27d2f8afb808386a019bdb6fc`): `docs/evidence/ANIO_EVIDENCE.md`
+records local commands, exit codes, raw markers and commit SHAs for loop
+idle/prepare/check hooks, unconnected UDP, IPv4 multicast UDP, io_uring
+registered fixed-file reuse, the negative-case/error-code matrix and the
+deterministic op-model parity fuzz; `make dns-cache-test` regressed
+at the `063d992` snapshot with `E_CONTROL_FLOW [EVAL]` on the io_uring/
+interpreter path and is recorded as `未验证（失败）` for that snapshot; it is
+resolved on current main by `2262d84`/`2789fa4` (see the deadline-race fix
+below).
 
 ### Platform backends
 

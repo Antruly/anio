@@ -9,6 +9,26 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- Evidence refresh attempt 2 for the 2026-12-22 main baseline
+  (`063d9926a3b059d27d2f8afb808386a019bdb6fc`, docs/evidence and test scripts
+  only; no engine or public API change): `docs/evidence/ANIO_EVIDENCE.md` now
+  records local commands, exit codes, raw marker lines, slice commit SHAs and
+  date/hash provenance for loop idle/prepare/check hooks (`make
+  loop-hooks-test`), IPv4 multicast UDP (`make udp-multicast-test`), unconnected
+  UDP (`make udp-unconnected-test`), io_uring registered fixed-file reuse
+  (`make uring-file-fixed-test`), the negative-case/error-code matrix (`make
+  negative-matrix-test`) and the deterministic op-model parity fuzz (`make
+  parity-fuzz-test`). The current-baseline `make dns-cache-test` failure in the
+  io_uring/interpreter path (`E_CONTROL_FLOW [EVAL]`) is recorded as
+  `未验证（失败）` with raw output and reproduction command, without hiding it
+  or modifying engine behavior; macOS/BSD kqueue, Windows IOCP real paths,
+  Windows native codegen, old-kernel fallback and non-loopback multicast remain
+  explicitly unverified. `tests/anio_evidence_refresh_smoke.py` now also
+  validates the new slice targets/commits/markers, requires cited
+  refresh-2 baseline semantics, and asserts that the failed DNS slice carries
+  its failure label and raw failure marker instead of `本地实测`. Updated
+  `docs/ROADMAP.md` status and `CHANGELOG.md`; existing evidence assertions and
+  fixtures were preserved.
 - Pure-AnLang IPv4 UDP multicast slice in `anio.udp` (`src/anio_udp.anl`, no
   C/C++ engine code, no `std.os` signature change): `set_membership_v4(fd,
   group, iface_addr, join)`, `join_membership_v4` and `leave_membership_v4`
