@@ -9,6 +9,43 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- Pure-AnLang Linux io_uring persistent multishot accept/recv + provided-buffer
+  slice (no C/C++ engine code, no new AnLangCode primitive): `src/anio.anl`
+  extends the Phase 2 raw-opt path so one armed multishot accept/recv request
+  keeps delivering `IORING_CQE_F_MORE` completions without re-arming, provided
+  buffers are returned only after the payload copy, buffer exhaustion surfaces
+  `ENOBUFS`, and cancellation queues `IORING_OP_ASYNC_CANCEL` with dead-letter
+  and slot cleanup. Provided buffers select `IORING_REGISTER_PBUF_RING` (mode
+  `1`) when available and fall back to legacy `IORING_OP_PROVIDE_BUFFERS`
+  (mode `2`) on `ENOSYS`/`EINVAL`/`EOPNOTSUPP` (or
+  `ANIO_IO_URING_PBUF_LEGACY=1`). Duplicate arm on an active fd returns
+  `EBUSY`; invalid ring sizes/bgid return `EINVAL`; missing ring returns
+  `EINVAL`; freed/stale loops reject every API with `EBADF`/sentinel values.
+  Kernels lacking multishot (`ENOSYS`/`EINVAL`/`EOPNOTSUPP` or inactive bit)
+  degrade `submit_accept_multi`/`submit_recv_multi` to per-operation
+  `submit_accept`/`submit_recv` and record the reason in new
+  `uring_multishot_fallback_count(loop)` /
+  `uring_multishot_fallback_error(loop)` exports; new `uring_pbuf_mode(loop)`
+  reports the active provided-buffer mechanism. `src/anio_uring.anl`
+  (`anio.uring`) forwards the multishot/provided-buffer subset
+  (`submit_accept_multi`, `submit_recv_multi`, `setup_buf_ring`,
+  `buf_ring_mode`, `multishot_fallback_count/error`,
+  `multishot_accept_cqes`, `multishot_recv_cqes`, `async_cancels`). Raw-only
+  `poll` now waits on the raw opt ring so multishot completions are delivered
+  immediately. Added `tests/anio_uring_multishot_smoke.py` and
+  `make uring-multishot-test` (interpreter+native parity split into per-case
+  processes, epoll fallback consistency, cancellation/close cleanup and fd
+  leak check, duplicate arm/closed loop/invalid ring size/buffer exhaustion
+  negatives, forced legacy PROVIDE_BUFFERS flow) and
+  `bench/anl/anio_uring_multishot_bench.anl` producing schema-1 before/after
+  JSON. Archived measured sample
+  `bench/results/linux-uring-multishot-2026-12-22-zwy-unbuntu26.json` on
+  `Linux 7.3.0-15-generic` (PBUF_RING mode 1 selected, legacy mode 2 verified):
+  accept 165,915 -> 359,640 conns/s (2.168x), recv 48.03 -> 704.99 MB/s
+  (14.677x), geomean 5.640x, slice target PASS; full Phase 2 (three workload
+  classes + libuv/Asio) not claimed. Updated `docs/STABLE_API.md`,
+  `docs/API.md`, `docs/OP_MODEL.md`, `docs/BENCHMARKS.md` and
+  `docs/ROADMAP.md`.
 - Pure-AnLang Linux io_uring Phase 2 optimization slice (no C/C++ engine code,
   no new AnLangCode primitive): `loop_new_uring_opts(features, batch_size)`
   and `io_uring_opt_capabilities()` / `io_uring_opt_capability_error(feature)`

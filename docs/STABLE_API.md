@@ -4,10 +4,11 @@ Status: **stable, pre-1.0** — API version **0.1** plus the additive,
 unreleased operation-model, TCP-operation, Windows IOCP, DNS,
 network-advanced (worker/cross-thread post/shutdown), TLS-transport, Linux
 io_uring backend (including the Phase 2 opt-in batch/registered/SQPOLL/
-multishot slice), POSIX signal-wakeup and async-file surfaces — baseline
-snapshot `ecb4328` — 2026-12-21; DNS, network-advanced, TLS-transport,
-io_uring, Phase 2 opt-in io_uring, signal-wakeup and async-file surfaces added
-2026-12-22.
+multishot slice and the persistent multishot accept/recv + provided-buffer
+ring slice), POSIX signal-wakeup and async-file surfaces — baseline snapshot
+`ecb4328` — 2026-12-21; DNS, network-advanced, TLS-transport, io_uring, Phase 2
+opt-in io_uring, multishot/provided-buffer io_uring, signal-wakeup and
+async-file surfaces added 2026-12-22.
 This document is the normative statement of the public surface `std.anio` and
 other AnLang callers may depend on. "Stable" means the module ids, exported
 function names, parameter and return types, effect sets, sentinel return
@@ -119,7 +120,20 @@ Handle and value conventions:
   feature is rejected by the kernel or disabled by the
   `ANIO_IO_URING_OPT_DISABLE` bitmask (`all` = 63). `loop_opt_features(loop)`
   and `loop_batch_size(loop)` expose the active opt-in state (0 when
-  unavailable/not applicable).
+  unavailable/not applicable). Persistent multishot accept/recv reuse a single
+  armed raw request across many `IORING_CQE_F_MORE` completions; a second arm
+  on the same fd is rejected `EBUSY`, and cancellation queues
+  `IORING_OP_ASYNC_CANCEL` with dead-letter reclamation. Provided buffers are
+  selected per host: `IORING_REGISTER_PBUF_RING` (mode `1`) when accepted, or
+  legacy `IORING_OP_PROVIDE_BUFFERS` (mode `2`) when PBUF_RING returns
+  `ENOSYS`/`EINVAL`/`EOPNOTSUPP` (or `ANIO_IO_URING_PBUF_LEGACY=1` forces it);
+  `uring_pbuf_mode(loop)` reports the active mode. On kernels/loops where
+  multishot is unavailable (`ENOSYS`/`EINVAL`/`EOPNOTSUPP`), `submit_accept_multi`
+  and `submit_recv_multi` degrade to per-operation `submit_accept`/`submit_recv`
+  submissions and record the fallback in
+  `uring_multishot_fallback_count(loop)`/`uring_multishot_fallback_error(loop)`
+  instead of failing silently. On epoll/IOCP they return `-1`/`ENOSYS` and
+  retain zero fallback counters.
 - **Timer id**: positive `i64`, allocated per loop starting at 1; `0` means
   failure and is never a valid id. Ids are not reused while a timer is pending
   and remain unique until the loop is freed (the counter skips 0 on wraparound).
@@ -221,12 +235,12 @@ unreleased op model, TCP-op helpers, IOCP slice, DNS surface,
 network-advanced/worker surface, TLS-transport surface, io_uring surface,
 Phase 2 hot-path slice, Phase 2 opt-in io_uring surface, signal-wakeup surface
 and async-file surface):
-**109** functions in module `anio` (plus **148** private helpers), **10**
+**112** functions in module `anio` (plus **153** private helpers), **10**
 functions in module `anio.signal`, **10** functions in module `anio.tcp`,
 **9** functions in module `anio.op_tcp` (plus **6** private helpers), **3**
 functions in module `anio.worker`, **83** functions in module `anio.dns`
 (plus **55** private helpers), **51** functions in module `anio.tls` (plus
-**27** private helpers), **25** functions in module `anio.uring` and **28**
+**27** private helpers), **34** functions in module `anio.uring` and **28**
 functions in module `anio.file` (plus **47** private helpers). Every row below
 is `stable`.
 Effects note for `anio.dns`: pure constants (`qtype_*`, `qclass_in`,
@@ -313,9 +327,12 @@ growth.
 | `uring_registered_file_ops(loop i64) -> u64` | `io alloc` | Successful fixed-file raw submissions; `0` non-io_uring/invalid. | stable (additive) |
 | `uring_registered_buf_ops(loop i64) -> u64` | `io alloc` | Successful fixed-buffer raw submissions; `0` non-io_uring/invalid. | stable (additive) |
 | `uring_sqpoll_active(loop i64) -> bool` | `io alloc` | True when the loop's raw opt ring used `IORING_SETUP_SQPOLL`. | stable (additive) |
-| `submit_accept_multi(loop, fd i64, token u64, deadline_ms i64) -> i64` | `io alloc` | Multishot accept (`IORING_ACCEPT_MULTISHOT`): each accepted connection appends a ready entry (token, event_read, `ready_result` fd) while the op stays pending; terminal CQE/cancel completes it. | stable (additive) |
-| `uring_setup_buf_ring(loop, bgid u32, entries u32, buf_size u64) -> bool` | `io alloc` | Map/register provided buffer ring (entries power of two 1..64, buffer size 1..64 KiB) for multishot recv; false/errno on failure/unsupported/invalid/already active. | stable (additive) |
-| `submit_recv_multi(loop, fd i64, token u64, deadline_ms i64) -> i64` | `io alloc` | Multishot recv (`IOSQE_BUFFER_SELECT` + `IORING_RECV_MULTISHOT`): each chunk appends a ready entry (`ready_data`/`ready_result`) while op stays pending; provided buffers recycled. | stable (additive) |
+| `submit_accept_multi(loop, fd i64, token u64, deadline_ms i64) -> i64` | `io alloc` | Multishot accept (`IORING_ACCEPT_MULTISHOT`): one armed request appends a ready entry (token, event_read, `ready_result` fd) per accepted connection while the op stays pending across `F_MORE` completions; terminal CQE/cancel completes it. Duplicate arm on the same fd returns `-1`/`EBUSY`. When multishot is unavailable on an io_uring loop (`ENOSYS`/`EINVAL`/`EOPNOTSUPP` or missing bit 16), degrades to per-operation `submit_accept` and records the fallback count/error; `-1`/`ENOSYS` on epoll/IOCP. | stable (additive) |
+| `uring_setup_buf_ring(loop, bgid u32, entries u32, buf_size u64) -> bool` | `io alloc` | Allocate/register provided buffers (`entries` power of two 1..64, `buf_size` 1..64 KiB, `bgid <= 65535`) for multishot recv. Uses `IORING_REGISTER_PBUF_RING` when available (mode `1`) and falls back to legacy `IORING_OP_PROVIDE_BUFFERS` (mode `2`) on `ENOSYS`/`EINVAL`/`EOPNOTSUPP` or `ANIO_IO_URING_PBUF_LEGACY=1`. False with `EINVAL` for invalid size/bgid, `EBUSY` for a duplicate active ring, `ENOSYS` on epoll/IOCP or without bit 32. | stable (additive) |
+| `submit_recv_multi(loop, fd i64, token u64, deadline_ms i64) -> i64` | `io alloc` | Multishot recv (`IOSQE_BUFFER_SELECT` + `IORING_RECV_MULTISHOT`): one armed request appends a ready entry (`ready_data`/`ready_result`) per chunk while the op stays pending; provided buffers are recycled after the payload copy and exhaustion reports `ENOBUFS`. Duplicate arm on the same fd returns `-1`/`EBUSY`; missing ring with active bit 32 returns `-1`/`EINVAL`. Degrades to per-operation `submit_recv` with recorded fallback count/error when multishot is unavailable; `-1`/`ENOSYS` on epoll/IOCP. | stable (additive) |
+| `uring_pbuf_mode(loop i64) -> u32` | `io alloc` | Active provided-buffer mode: `0` none, `1` `IORING_REGISTER_PBUF_RING`, `2` legacy `IORING_OP_PROVIDE_BUFFERS`; `0` for non-io_uring/invalid/freed loops. | stable (additive) |
+| `uring_multishot_fallback_count(loop i64) -> u64` | `io alloc` | Number of multishot accept/recv submissions degraded to per-operation submit because multishot was unavailable; `0` non-io_uring/invalid/freed. | stable (additive) |
+| `uring_multishot_fallback_error(loop i64) -> i64` | `io alloc` | Positive OS errno recorded for the last multishot-to-per-op fallback (`ENOSYS`/`EINVAL`/`EOPNOTSUPP`); `0` when none or non-io_uring/invalid/freed. | stable (additive) |
 | `uring_multishot_accept_cqes(loop i64) -> u64` | `io alloc` | Delivered multishot accept CQEs (including terminal); `0` non-io_uring/invalid. | stable (additive) |
 | `uring_multishot_recv_cqes(loop i64) -> u64` | `io alloc` | Delivered multishot recv CQEs (including terminal); `0` non-io_uring/invalid. | stable (additive) |
 | `uring_async_cancels(loop i64) -> u64` | `io alloc` | `IORING_OP_ASYNC_CANCEL` SQEs queued for cancelled raw opt ops; `0` non-io_uring/invalid. | stable (additive) |
@@ -531,10 +548,11 @@ without a TLS `close_notify` record (peer `close_notify` is recognized on read).
 ### Module `anio.uring` (`src/anio_uring.anl`)
 
 Public facade for provider selection, probing, io_uring operations and
-completion-queue observability. Every function is `stable (additive)`; all are
-`(effects io alloc)` except `provider_*` constants `(effects)`. The Phase 2
-opt-in io_uring functions listed in the module `anio` table above are exported
-by module `anio` only.
+completion-queue observability, plus forwarders for the multishot/provided-
+buffer operations. Every function is `stable (additive)`; all are
+`(effects io alloc)` except `provider_*` constants `(effects)`. The full Phase
+2 opt-in io_uring surface remains exported by module `anio`; `anio.uring`
+forwards the multishot/provided-buffer subset under short names.
 
 | Signature | Semantics and failure rules |
 | --- | --- |
@@ -556,6 +574,10 @@ by module `anio` only.
 | `submit_recv(loop, fd, max_len, token, deadline_ms) -> i64` | Forwarder to module `anio` legacy ring-owned recv. |
 | `submit_send(loop, fd, data, token, deadline_ms) -> i64` | Forwarder to module `anio` legacy ring-owned send. |
 | `dead_letters(loop) -> u64`, `cq_harvested(loop) -> u64`, `pending_requests(loop) -> u64`, `cancels(loop) -> u64`, `loop_timeouts(loop) -> u64` | Forwarders to module `anio` counters. |
+| `submit_accept_multi(loop, fd, token, deadline_ms) -> i64`, `submit_recv_multi(loop, fd, token, deadline_ms) -> i64` | Forwarders to module `anio` multishot submissions (including per-operation fallback recording). |
+| `setup_buf_ring(loop, bgid, entries, buf_size) -> bool`, `buf_ring_mode(loop) -> u32` | Forwarders to `uring_setup_buf_ring` / `uring_pbuf_mode`. |
+| `multishot_fallback_count(loop) -> u64`, `multishot_fallback_error(loop) -> i64` | Forwarders to the multishot fallback counters. |
+| `multishot_accept_cqes(loop) -> u64`, `multishot_recv_cqes(loop) -> u64`, `async_cancels(loop) -> u64` | Forwarders to the multishot/cancel counters. |
 
 ### Module `anio.file` (`src/anio_file.anl`)
 
@@ -868,6 +890,42 @@ the loop thread; worker threads never touch loop state. See [OP_MODEL.md](OP_MOD
   request table and 64 fd-registration slots; exhaustion reports `EAGAIN`. Setup/probe failure
   records a positive OS errno in `loop_fallback_error` when `io_uring`/`auto`
   falls back to epoll; `ANIO_IO_URING_DISABLE=1` forces `ENOSYS`.
+- **io_uring multishot accept/recv and provided buffers.** On opt-in loops
+  with bit `16`/`32`, `submit_accept_multi` arms one
+  `IORING_OP_ACCEPT`+`IORING_ACCEPT_MULTISHOT` SQE and `submit_recv_multi`
+  arms one `IORING_OP_RECV`+`IORING_RECV_MULTISHOT`+`IOSQE_BUFFER_SELECT`
+  SQE; each CQE carrying `F_MORE` (bit 1) keeps the same op pending and emits
+  a ready entry (accepted fd for accept; copied payload `ready_data`, result
+  bytes and recycled buffer id for recv), so callers do not re-arm per
+  completion. Terminal CQEs complete the op exactly once; cancellation marks
+  the slot dead, queues `IORING_OP_ASYNC_CANCEL`, recycles any provided
+  buffer, and discards late CQEs as dead letters until the request slot is
+  reclaimed (`io_uring_pending_requests` back to 0, dead-letter counter
+  incremented). A second multishot arm on an already-armed fd returns `-1`
+  with `EBUSY`; a duplicate buffer-ring setup returns `false` with `EBUSY`;
+  invalid ring sizes/bgid return `false` with `EINVAL`; calling recv_multi
+  with an active bit but no ring returns `-1` with `EINVAL`; buffer
+  exhaustion produces a terminal `ENOBUFS` (`105`) completion/ready error.
+  Provided buffers use `IORING_REGISTER_PBUF_RING` (mode `1`) when the kernel
+  accepts it, with automatic fallback to legacy
+  `IORING_OP_PROVIDE_BUFFERS` (mode `2`) on `ENOSYS`/`EINVAL`/`EOPNOTSUPP`
+  (or forced by `ANIO_IO_URING_PBUF_LEGACY=1`); buffers are returned only
+  after the payload copy completes. On this host (`Linux 7.3.0-15-generic`,
+  x86_64) both mechanisms were probed: PBUF_RING register succeeded and mode
+  `1` was selected by default, while the legacy mode `2` path was exercised
+  and verified with the env switch and in
+  `tests/anio_uring_multishot_smoke.py` (`make uring-multishot-test`).
+  When multishot is unavailable on an io_uring loop (`bit` absent or kernel
+  rejects the multishot SQE with `ENOSYS`/`EINVAL`/`EOPNOTSUPP`), the
+  submission degrades to per-operation `submit_accept`/`submit_recv` (one
+  completion per call), increments `uring_multishot_fallback_count`, and
+  records the positive errno in `uring_multishot_fallback_error`—explicit,
+  never silent. On epoll/IOCP the multishot helpers return `-1`/`ENOSYS`
+  (or `false`/`ENOSYS`) and fallback counters remain `0`; explicit epoll
+  fallback from `loop_new_uring_opts` still records
+  `loop_fallback_error`/`loop_fallback_reason` and runs the shared loop
+  scenario. Freed loops reject every new getter/submission (`0`/`-1`/`false`
+  with `EBADF` for submissions/setup) without touching memory.
 - **Freed/stale loops.** `loop_free` closes loop-owned resources and frees the
   loop arena (state block plus ready/op/completion/registration tables), the
   timer heap, the receive-data buffer, any loop-owned post/control pipe and

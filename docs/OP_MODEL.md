@@ -388,7 +388,9 @@ see §8.
   `0..127`; Phase 2 opt-in feature mask, batch size and counters, raw ring
   state handle, registered-file/buffer/provided-buffer-ring metadata,
   `/dev/zero` host-fd/scratch-mapping addresses and raw CQE output buffer at
-  `512..871`), a 64 x 64-byte fd registration table in the arena (shared by
+  `512..871`, provided-buffer mode `0/1/2` at `872`, multishot per-operation
+  fallback count at `880` and last fallback errno at `888`), a 64 x 64-byte fd
+  registration table in the arena (shared by
   user `add_fd` registrations plus the loop-owned post-queue pipe read end and
   lazily created signal self-pipe read end, all polled with token `0`), and a
   separate fixed 128 x 192-byte request table `bytes` buffer (kept outside the
@@ -403,7 +405,9 @@ see §8.
   ready data offsets, result/error, deferred order, owned buffer flag and the
   Phase 2 raw fields (host staging address/length, file index, buffer index,
   raw flags). `loop_free` destroys the high-level io_uring ring, stops the raw
-  opt ring (unregistering provided-buffer/files/buffers tables), frees any
+  opt ring (unregistering `IORING_REGISTER_PBUF_RING` buffers when mode `1`,
+  or simply destroying the raw ring for legacy `IORING_OP_PROVIDE_BUFFERS`
+  mode `2`; files/buffers tables likewise), frees any
   remaining owned/staging request buffers, closes/unmaps any signal self-pipe
   fds and drain buffer, unmaps the raw ring/scratch/pool host mappings, closes
   the wake eventfd and host fd, frees the request table, rbuf, raw CQE buffer
@@ -633,6 +637,21 @@ ring and `IORING_OP_ASYNC_CANCEL` cancellation, plus the pure-AnLang
 `bench/anl/anio_uring_opt_bench.anl` comparison JSON and PASS/FAIL/SKIP gate
 output (lenient smoke gate, strict negative gate and `ANIO_IO_URING_DISABLE=1`
 skip/fallback run).
+`tests/anio_uring_multishot_smoke.py` (`make uring-multishot-test`) covers
+the persistent multishot accept/recv and provided-buffer slice in interpreter
+and native modes (cases run as separate processes to stay under the
+interpreter evaluation-step budget and compared byte-for-byte): a single armed
+accept/recv request delivering repeated `F_MORE` completions without re-arm,
+PBUF_RING mode `1` selection and forced legacy `IORING_OP_PROVIDE_BUFFERS`
+mode `2` recycling, epoll fallback parity (`ANIO_IO_URING_DISABLE=1`,
+`ANIO_IO_URING_OPT_DISABLE=32`), per-operation fallback with recorded
+`uring_multishot_fallback_count`/`error`, cancellation and closed-loop
+resource reclamation (`pending_requests` returning to zero, dead-letter and
+async-cancel counters, `/proc/self/fd` leak check), and negative cases
+(duplicate arm `EBUSY`, freed loop `EBADF`, invalid ring size/bgid `EINVAL`,
+missing buffer ring `EINVAL`, buffer exhaustion `ENOBUFS`). It also builds and
+runs `bench/anl/anio_uring_multishot_bench.anl` for the before/after
+throughput JSON.
 `tests/anio_uring_bench_smoke.py` (`make uring-bench-test`) drives the
 pure-AnLang benchmark harness (`bench/run_uring.sh`): timer and op-lifecycle
 correctness counts plus loopback TCP and p50/p99/RSS measurements on epoll and
@@ -844,35 +863,76 @@ buffer is released on completion/cancel drain. Counters
 `uring_registered_file_ops` / `uring_registered_buf_ops` count successful raw
 submissions.
 
-Multishot accept/recv (bits `16`/`32`, optional):
-`submit_accept_multi(loop, fd, token, deadline_ms)` submits `IORING_OP_ACCEPT`
-with `IORING_ACCEPT_MULTISHOT`; each accepted fd produces a ready entry with
-the same token/op, `ready_result == fd`, `ready_events == 1` while the op stays
-pending (`IORING_CQE_F_MORE` set). `uring_setup_buf_ring(loop, bgid, entries,
-buf_size)` maps and registers a provided buffer ring (`entries` power of two
-1..64, `buf_size` 1..64 KiB) with `IORING_REGISTER_PBUF_RING`;
-`submit_recv_multi(loop, fd, token, deadline_ms)` submits `IORING_OP_RECV` with
+Multishot accept/recv and provided buffers (bits `16`/`32`, optional):
+`submit_accept_multi(loop, fd, token, deadline_ms)` submits one
+`IORING_OP_ACCEPT` with `IORING_ACCEPT_MULTISHOT`; each accepted fd produces a
+ready entry with the same token/op, `ready_result == fd`, `ready_events == 1`
+while the op stays pending across `IORING_CQE_F_MORE` completions, so callers
+do not re-arm per connection. A second arm of the same kind on an already
+active fd is rejected with `-1`/`EBUSY`. `uring_setup_buf_ring(loop, bgid,
+entries, buf_size)` validates `entries` power of two `1..64`, `buf_size`
+`1..64 KiB` and `bgid <= 65535` (`EINVAL` otherwise; duplicate active ring
+`EBUSY`), then selects a provided-buffer mechanism: mode `1` uses
+`IORING_REGISTER_PBUF_RING` (the default when the kernel accepts it), and mode
+`2` falls back to legacy `IORING_OP_PROVIDE_BUFFERS` when PBUF_RING returns
+`ENOSYS`/`EINVAL`/`EOPNOTSUPP` (or when `ANIO_IO_URING_PBUF_LEGACY=1` forces
+the legacy test path; one `PROVIDE_BUFFERS` SQE provides `entries` contiguous
+buffers starting at bid 0 and each recycle re-provides the consumed bid).
+`uring_pbuf_mode(loop)` reports `0` none / `1` PBUF_RING / `2` legacy.
+`submit_recv_multi(loop, fd, token, deadline_ms)` requires an active ring
+(`EINVAL` if bit 32 is active but no ring was set up), rejects a duplicate arm
+on the same fd (`EBUSY`), and submits `IORING_OP_RECV` with
 `IOSQE_BUFFER_SELECT`, `IORING_RECV_MULTISHOT` and `buf_group = bgid`. Each
 recv CQE carrying `IORING_CQE_F_BUFFER` copies `res` bytes from buffer id
-`(flags >> 16)` into the loop receive buffer, recycles the buffer back into the
-provided-buffer ring and appends a ready entry with `ready_data`, `ready_result
-== res` and token/op; the op stays pending while `IORING_CQE_F_MORE` is set. A
-terminal CQE (no `MORE`, EOF `res == 0` or error) completes the op through
-`op_finish`/ready metadata/deferred delivery exactly once. Cancelling a raw
-multishot or single-shot op marks the request dead and queues
-`IORING_OP_ASYNC_CANCEL`; more late CQEs are discarded as dead letters (with
-provided-buffer recycling for recv) and the slot is cleared only on the
-terminal CQE. Counters: `uring_multishot_accept_cqes`,
-`uring_multishot_recv_cqes`, `uring_async_cancels`; `uring_sqpoll_active`
-reports whether the raw ring used `IORING_SETUP_SQPOLL`. Raw request kinds:
-`15` fixed-buffer read, `16` fixed-buffer write, `17` fixed-file staging read,
-`18` fixed-file staging write, `19` multishot accept, `20` multishot recv, `21`
-NOP.
+`(flags >> 16)` into the loop receive buffer and only then recycles the buffer
+(PBUF ring entry update or a legacy `PROVIDE_BUFFERS` SQE queued with the
+reserved `0xfffffffffffffffb` user_data), appending a ready entry with
+`ready_data`, `ready_result == res` and token/op; the op stays pending while
+`IORING_CQE_F_MORE` is set. A terminal CQE (no `MORE`, EOF `res == 0`,
+`-ENOBUFS` on buffer exhaustion, or error) completes the op through
+`op_finish`/ready metadata/deferred delivery exactly once. `-ENOBUFS` (`105`)
+is surfaced as a ready/completion error when all provided buffers are
+consumed. When multishot is unavailable on an io_uring loop (missing active
+bit or kernel rejects the multishot SQE with `ENOSYS`/`EINVAL`/`EOPNOTSUPP`),
+`submit_accept_multi`/`submit_recv_multi` degrade to per-operation
+`submit_accept`/`submit_recv` (one completion per call), increment
+`uring_multishot_fallback_count(loop)` and record the positive errno in
+`uring_multishot_fallback_error(loop)`; if the kernel rejects a multishot SQE
+at CQE time, the same request slot is converted to a single-shot raw SQE with
+a raw-flag marker and the fallback is counted. On epoll/IOCP the helpers
+return `-1`/`ENOSYS` (or `false`/`ENOSYS`) with zero fallback counters.
+Cancelling a raw multishot or single-shot op marks the request dead and queues
+`IORING_OP_ASYNC_CANCEL`; late CQEs are discarded as dead letters (provided
+buffers still recycled for recv) and the slot is cleared only on the terminal
+CQE, so `io_uring_pending_requests` returns to zero; `loop_free`/cleanup
+unregisters PBUF_RING buffers in mode `1` or destroys the raw ring for legacy
+mode `2`, unmaps host ring/data mappings and releases all loop memory. Counters:
+`uring_multishot_accept_cqes`, `uring_multishot_recv_cqes`,
+`uring_async_cancels`; `uring_sqpoll_active` reports whether the raw ring used
+`IORING_SETUP_SQPOLL`. Raw request kinds: `15` fixed-buffer read, `16`
+fixed-buffer write, `17` fixed-file staging read, `18` fixed-file staging
+write, `19` multishot accept, `20` multishot recv, `21` NOP. When only raw
+requests are active, `poll` waits on the raw ring (internal timeout plus
+`IORING_ENTER_GETEVENTS`) rather than idling on the high-level ring, so
+multishot completions are delivered immediately.
+
+Measured host selection (Linux `7.3.0-15-generic`, x86_64): capability probe
+reports multishot accept/recv supported (`errno 0`), PBUF_RING registration
+succeeds and default `uring_pbuf_mode` is `1`
+(`IORING_REGISTER_PBUF_RING`); the legacy `IORING_OP_PROVIDE_BUFFERS` path was
+exercised with `ANIO_IO_URING_PBUF_LEGACY=1` (`mode=2`) and passes the same
+accept/recv/recycle flows. The archived before/after benchmark in
+`bench/results/linux-uring-multishot-2026-12-22-zwy-unbuntu26.json` reports
+accept +116.8% and recv +1367.7% throughput (geomean 5.64x) for persistent
+multishot versus per-operation submit on that host; see
+[BENCHMARKS.md](BENCHMARKS.md) for the table and caveats (two workload classes
+only, no full Phase 2 claim).
 
 Bounds and truthful limits: the raw ring has 64 SQ entries; raw operations
 share the 128-slot request table with the high-level ring; at most 64 fixed
 file slots and 64 registered buffers (<= 1 MiB each) exist per loop; one
-provided buffer ring (<= 64 entries, <= 64 KiB each) may be active at a time;
+provided buffer mechanism (PBUF_RING or legacy PROVIDE_BUFFERS; <= 64 entries,
+<= 64 KiB each) may be active at a time;
 `loop_free` releases all of them. The raw opt ring/host buffer pool is a
 Phase 2 reuse path, not a replacement for the legacy zero-copy `submit_read`/
 `submit_write` path on the high-level ring, and it does not implement

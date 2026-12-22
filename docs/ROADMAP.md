@@ -102,6 +102,14 @@ keeps the functional/security gates green.
 ### Linux / io_uring
 
 - Multishot accept, multishot recv, provided-buffer rings; avoid per-op syscalls.
+  Implemented in the pure-AnLang opt-in io_uring slice (`loop_new_uring_opts`
+  bits `16`/`32`): one armed request reuses `F_MORE` completions, provided
+  buffers select PBUF_RING or legacy PROVIDE_BUFFERS per kernel support with
+  recorded mode/counters, kernel rejection degrades to per-operation submit
+  with recorded errno/count, and cancellation/close cleanup is covered by
+  `make uring-multishot-test` (see `docs/BENCHMARKS.md` for the two-class
+  before/after slice result; full Phase 2 still requires the remaining bullets
+  and three workload classes).
 - `SQPOLL` where permitted (with explicit fallback), `SINGLE_ISSUER`, deferred
   taskrun; registered files and registered buffers for filesystem and sockets.
 - Batch submission and completion harvesting; coalesce `io_uring_enter` calls.

@@ -20,7 +20,16 @@
           (io_uring_dead_letters anio_io_uring_dead_letters)
           (io_uring_pending_requests anio_io_uring_pending_requests)
           (io_uring_cancels anio_io_uring_cancels)
-          (io_uring_loop_timeouts anio_io_uring_loop_timeouts)))
+          (io_uring_loop_timeouts anio_io_uring_loop_timeouts)
+          (submit_accept_multi anio_submit_accept_multi)
+          (submit_recv_multi anio_submit_recv_multi)
+          (uring_setup_buf_ring anio_uring_setup_buf_ring)
+          (uring_pbuf_mode anio_uring_pbuf_mode)
+          (uring_multishot_fallback_count anio_uring_multishot_fallback_count)
+          (uring_multishot_fallback_error anio_uring_multishot_fallback_error)
+          (uring_multishot_accept_cqes anio_uring_multishot_accept_cqes)
+          (uring_multishot_recv_cqes anio_uring_multishot_recv_cqes)
+          (uring_async_cancels anio_uring_async_cancels)))
 
   ; Public io_uring provider facade. Loop/timer/fd/op compatibility lives in
   ; module anio (backend id 3); this module exposes provider probing/selection,
@@ -153,4 +162,49 @@
   (fn loop_timeouts
     (doc "count of internal loop wait timeout SQEs submitted")
     (params (loop i64)) (ret u64) (effects io alloc)
-    (return (call anio_io_uring_loop_timeouts loop))))
+    (return (call anio_io_uring_loop_timeouts loop)))
+
+  (fn submit_accept_multi
+    (doc "submit a multishot accept session (IORING_ACCEPT_MULTISHOT) on a listening fd; degrades to per-operation submit_accept with recorded fallback error/count when unavailable")
+    (params (loop i64) (fd i64) (token u64) (deadline_ms i64)) (ret i64) (effects io alloc)
+    (return (call anio_submit_accept_multi loop fd token deadline_ms)))
+
+  (fn submit_recv_multi
+    (doc "submit a multishot recv session (IORING_RECV_MULTISHOT + provided buffer ring); degrades to per-operation submit_recv with recorded fallback error/count when unavailable")
+    (params (loop i64) (fd i64) (token u64) (deadline_ms i64)) (ret i64) (effects io alloc)
+    (return (call anio_submit_recv_multi loop fd token deadline_ms)))
+
+  (fn setup_buf_ring
+    (doc "allocate/register the provided buffer ring for multishot recv (PBUF_RING, or legacy IORING_OP_PROVIDE_BUFFERS when PBUF_RING is rejected)")
+    (params (loop i64) (bgid u32) (entries u32) (buf_size u64)) (ret bool) (effects io alloc)
+    (return (call anio_uring_setup_buf_ring loop bgid entries buf_size)))
+
+  (fn buf_ring_mode
+    (doc "active provided buffer mode: 0 none, 1 IORING_REGISTER_PBUF_RING, 2 legacy IORING_OP_PROVIDE_BUFFERS")
+    (params (loop i64)) (ret u32) (effects io alloc)
+    (return (call anio_uring_pbuf_mode loop)))
+
+  (fn multishot_fallback_count
+    (doc "count of multishot submissions degraded to per-operation submit")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_uring_multishot_fallback_count loop)))
+
+  (fn multishot_fallback_error
+    (doc "positive OS errno recorded for the last multishot-to-per-op fallback; 0 if none")
+    (params (loop i64)) (ret i64) (effects io alloc)
+    (return (call anio_uring_multishot_fallback_error loop)))
+
+  (fn multishot_accept_cqes
+    (doc "delivered multishot accept CQEs including terminal CQEs")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_uring_multishot_accept_cqes loop)))
+
+  (fn multishot_recv_cqes
+    (doc "delivered multishot recv CQEs including terminal CQEs")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_uring_multishot_recv_cqes loop)))
+
+  (fn async_cancels
+    (doc "IORING_OP_ASYNC_CANCEL SQEs queued for cancelled raw opt operations")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_uring_async_cancels loop))))

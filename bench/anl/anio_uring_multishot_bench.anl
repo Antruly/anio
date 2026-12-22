@@ -1,0 +1,621 @@
+(anl 1
+  (module anio_uring_multishot_bench)
+
+  (import "../../src/anio.anl"
+    (only loop_new_uring_opts loop_free loop_backend loop_fallback_error
+          loop_fallback_reason loop_opt_features
+          poll ready_count ready_token ready_result ready_error
+          op_state op_cancel completion_count completion_result clear_completions
+          submit_accept submit_accept_multi submit_recv submit_recv_multi
+          uring_setup_buf_ring uring_pbuf_mode uring_flush
+          uring_multishot_accept_cqes uring_multishot_recv_cqes))
+  (import "../../src/anio_tcp.anl"
+    (only listen_v4 socket_v4 local_port send close connect_start))
+  (import "std/env.anl" (only (get env_get)))
+  (import "std/string.anl" (only println_string (parse_u64_or bench_parse_u64_or)))
+  (import "std/time.anl" (only monotonic_ns sleep_ms))
+
+  ; Reproducible Phase 2 multishot benchmark driver (pure AnLang).
+  ; Measures per-operation submit (before) vs persistent multishot arm (after):
+  ;   accept: N loopback connects accepted per rep
+  ;   recv:   4096 bytes drained per rep with 64-byte recv chunks
+  ; Emits machine-readable lines:
+  ;   MS_BENCH variant=<io_uring_before|io_uring_after> workload=<accept|recv>
+  ;            status=<ok|skip> count=<ops> elapsed_ns=<ns> p50_ns=<ns>
+  ;            p99_ns=<ns> max_ns=<ns> latencies_ns=<rep_latencies_csv>
+  ;   MS_BENCH_PBUF mode=<1|2> (provided buffer mechanism active on this host)
+  ; Environment:
+  ;   ANIO_MS_BENCH_REPS           repetitions per variant (default 11)
+  ;   ANIO_MS_BENCH_ACCEPT_CONNS   connections per rep (default 64)
+  ;   ANIO_MS_BENCH_RECV_BYTES     payload bytes per rep (default 4096)
+  ;   ANIO_MS_BENCH_RECV_BUF       recv chunk / provided buffer size (default 64)
+
+  (fn udiv
+    (private)
+    (params (a u64) (b u64)) (ret u64) (effects)
+    (return (match (div a b) (ok v) v (err) (const u64 0))))
+
+  (fn sort_u64
+    (private)
+    (params (h i64) (n u64)) (ret unit) (effects alloc)
+    (let i (const u64 0))
+    (while (lt i n) (do
+      (let mi i)
+      (let mv (bytes.load_u64_le h (mul i (const u64 8)) (const u64 0)))
+      (let j (add i (const u64 1)))
+      (while (lt j n) (do
+        (let v (bytes.load_u64_le h (mul j (const u64 8)) (const u64 0)))
+        (if (lt v mv)
+          (do (set mi j) (set mv v))
+          (do))
+        (set j (add j (const u64 1)))))
+      (if (ne mi i)
+        (do
+          (let a (bytes.load_u64_le h (mul i (const u64 8)) (const u64 0)))
+          (let sa (bytes.store_u64_le h (mul i (const u64 8)) mv))
+          (let sb (bytes.store_u64_le h (mul mi (const u64 8)) a)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const unit)))
+
+  (fn append_kv_u64
+    (private)
+    (params (line string) (key string) (v u64)) (ret string) (effects alloc)
+    (let out (str.concat line " "))
+    (set out (str.concat out key))
+    (set out (str.concat out "="))
+    (set out (str.concat out (str.from_u64 v)))
+    (return out))
+
+  (fn append_kv_i64
+    (private)
+    (params (line string) (key string) (v i64)) (ret string) (effects alloc)
+    (let out (str.concat line " "))
+    (set out (str.concat out key))
+    (set out (str.concat out "="))
+    (set out (str.concat out (str.from_i64 v)))
+    (return out))
+
+  (fn emit_skip
+    (private)
+    (params (variant string) (workload string) (reason string) (fr u64)
+            (fe i64)) (ret unit) (effects io alloc)
+    (let line (str.concat "MS_BENCH variant=" variant))
+    (set line (str.concat line " workload="))
+    (set line (str.concat line workload))
+    (set line (str.concat line " status=skip reason="))
+    (set line (str.concat line reason))
+    (set line (call append_kv_u64 line "fallback_reason" fr))
+    (set line (call append_kv_i64 line "fallback_errno" fe))
+    (call println_string line)
+    (return (const unit)))
+
+  (fn emit_ok
+    (private)
+    (params (variant string) (workload string) (count u64) (elapsed u64)
+            (h i64) (n u64) (ch i64)) (ret unit) (effects io alloc)
+    (call sort_u64 h n)
+    (let half (match (div n (const u64 2)) (ok hv) hv (err) (const u64 0)))
+    (let p50 (bytes.load_u64_le h (mul half (const u64 8)) (const u64 0)))
+    (let i99 (match (div (mul n (const u64 99)) (const u64 100))
+                      (ok iv) iv (err) (const u64 0)))
+    (if (ge i99 n) (do (set i99 (sub n (const u64 1)))) (do))
+    (let p99 (bytes.load_u64_le h (mul i99 (const u64 8)) (const u64 0)))
+    (let mx (bytes.load_u64_le h (mul (sub n (const u64 1)) (const u64 8))
+                         (const u64 0)))
+    (let line (str.concat "MS_BENCH variant=" variant))
+    (set line (str.concat line " workload="))
+    (set line (str.concat line workload))
+    (set line (str.concat line " status=ok"))
+    (set line (call append_kv_u64 line "count" count))
+    (set line (call append_kv_u64 line "elapsed_ns" elapsed))
+    (set line (call append_kv_u64 line "p50_ns" p50))
+    (set line (call append_kv_u64 line "p99_ns" p99))
+    (set line (call append_kv_u64 line "max_ns" mx))
+    (set line (str.concat line " latencies_ns="))
+    (let i (const u64 0))
+    (while (lt i n) (do
+      (if (gt i (const u64 0))
+        (do (set line (str.concat line ",")))
+        (do))
+      (let v (bytes.load_u64_le h (mul i (const u64 8)) (const u64 0)))
+      (set line (str.concat line (str.from_u64 v)))
+      (set i (add i (const u64 1)))))
+    (set line (str.concat line " rep_counts="))
+    (set i (const u64 0))
+    (while (lt i n) (do
+      (if (gt i (const u64 0))
+        (do (set line (str.concat line ",")))
+        (do))
+      (let cv (bytes.load_u64_le ch (mul i (const u64 8)) (const u64 0)))
+      (set line (str.concat line (str.from_u64 cv)))
+      (set i (add i (const u64 1)))))
+    (call println_string line)
+    (return (const unit)))
+
+  (fn accept_one_before
+    (private)
+    (params (l i64) (lfd i64) (tok u64)) (ret i64) (effects io alloc)
+    (let op (call submit_accept l lfd tok (const i64 5000)))
+    (if (le op (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (let tries (const u64 0))
+    (while (and (eq (call op_state l op) (const u32 1))
+                (lt tries (const u64 200))) (do
+      (let pr (call poll l (const i64 5)))
+      (set tries (add tries (const u64 1)))))
+    (let cnt (call completion_count l))
+    (let r (const i64 -1))
+    (if (gt cnt (const u64 0))
+      (do (set r (call completion_result l (sub cnt (const u64 1)))))
+      (do))
+    (let cc (call clear_completions l))
+    (return r))
+
+  (fn run_accept_before
+    (private)
+    (params (reps u64) (conns u64)) (ret unit) (effects io alloc)
+    (let l (call loop_new_uring_opts (const u32 1) (const u32 16)))
+    (if (le l (const i64 0))
+      (do
+        (call emit_skip "io_uring_before" "accept" "SKIP:loop_create_failed"
+              (const u64 0) (const i64 -1))
+        (return (const unit)))
+      (do))
+    (if (ne (call loop_backend l) (const u32 3))
+      (do
+        (call emit_skip "io_uring_before" "accept" "SKIP:io_uring_fallback=epoll"
+              (cast wrap u64 (call loop_fallback_reason l))
+              (call loop_fallback_error l))
+        (call loop_free l)
+        (return (const unit)))
+      (do))
+    (let lfd (call listen_v4 "127.0.0.1" (const u32 0) (const u32 256)))
+    (if (le lfd (const i64 0))
+      (do
+        (call emit_skip "io_uring_before" "accept" "SKIP:listen_failed"
+              (const u64 0) (const i64 -1))
+        (call loop_free l)
+        (return (const unit)))
+      (do))
+    (let port (call local_port lfd))
+    (let h (bytes.new (mul reps (const u64 8))))
+    (let hl (bytes.set_len h (mul reps (const u64 8))))
+    (let fds (bytes.new (mul conns (const u64 8))))
+    (let fl (bytes.set_len fds (mul conns (const u64 8))))
+    (let ch (bytes.new (mul reps (const u64 8))))
+    (let chl (bytes.set_len ch (mul reps (const u64 8))))
+    (let elapsed (const u64 0))
+    (let total (const u64 0))
+    (let r (const u64 0))
+    (while (lt r reps) (do
+      (let created (const u64 0))
+      (let rep_ok (const u64 0))
+      (let i (const u64 0))
+      (while (lt i conns) (do
+        (let fd (call socket_v4))
+        (if (gt fd (const i64 0))
+          (do
+            (let cs (call connect_start fd "127.0.0.1" (cast wrap u32 port)))
+            (if cs
+              (do
+                (let st (bytes.store_u64_le fds (mul created (const u64 8))
+                            (cast wrap u64 fd)))
+                (set created (add created (const u64 1))))
+              (do (call close fd))))
+          (do))
+        (set i (add i (const u64 1)))))
+      (call sleep_ms (const u64 1))
+      (let t0 (call monotonic_ns))
+      (set i (const u64 0))
+      (while (lt i created) (do
+        (let afd (call accept_one_before l lfd
+                     (add (const u64 100000) (add (mul r conns) i))))
+        (if (gt afd (const i64 0))
+          (do
+            (call close afd)
+            (set rep_ok (add rep_ok (const u64 1))))
+          (do))
+        (set i (add i (const u64 1)))))
+      (let t1 (call monotonic_ns))
+      (let dt (sub t1 t0))
+      (set elapsed (add elapsed dt))
+      (set total (add total rep_ok))
+      (let wch (bytes.store_u64_le ch (mul r (const u64 8)) rep_ok))
+      (let wst (bytes.store_u64_le h (mul r (const u64 8)) dt))
+      (set i (const u64 0))
+      (while (lt i created) (do
+        (let fdu (bytes.load_u64_le fds (mul i (const u64 8)) (const u64 0)))
+        (let cfd0 (cast wrap i64 fdu))
+        (if (gt cfd0 (const i64 0))
+          (do (call close cfd0))
+          (do))
+        (set i (add i (const u64 1)))))
+      (set r (add r (const u64 1)))))
+    (call emit_ok "io_uring_before" "accept" total elapsed h reps ch)
+    (bytes.free h)
+    (bytes.free ch)
+    (bytes.free fds)
+    (call close lfd)
+    (call loop_free l)
+    (return (const unit)))
+
+  (fn run_accept_after
+    (private)
+    (params (reps u64) (conns u64)) (ret unit) (effects io alloc)
+    (let l (call loop_new_uring_opts (const u32 17) (const u32 16)))
+    (if (le l (const i64 0))
+      (do
+        (call emit_skip "io_uring_after" "accept" "SKIP:loop_create_failed"
+              (const u64 0) (const i64 -1))
+        (return (const unit)))
+      (do))
+    (if (ne (call loop_backend l) (const u32 3))
+      (do
+        (call emit_skip "io_uring_after" "accept" "SKIP:io_uring_fallback=epoll"
+              (cast wrap u64 (call loop_fallback_reason l))
+              (call loop_fallback_error l))
+        (call loop_free l)
+        (return (const unit)))
+      (do))
+    (let lfd (call listen_v4 "127.0.0.1" (const u32 0) (const u32 256)))
+    (if (le lfd (const i64 0))
+      (do
+        (call emit_skip "io_uring_after" "accept" "SKIP:listen_failed"
+              (const u64 0) (const i64 -1))
+        (call loop_free l)
+        (return (const unit)))
+      (do))
+    (let port (call local_port lfd))
+    (let tok (const u64 777))
+    (let oa (call submit_accept_multi l lfd tok (const i64 5000)))
+    (if (le oa (const i64 0))
+      (do
+        (call emit_skip "io_uring_after" "accept" "SKIP:multishot_arm_failed"
+              (const u64 0) (const i64 -1))
+        (call close lfd)
+        (call loop_free l)
+        (return (const unit)))
+      (do))
+    (let h (bytes.new (mul reps (const u64 8))))
+    (let hl (bytes.set_len h (mul reps (const u64 8))))
+    (let fds (bytes.new (mul conns (const u64 8))))
+    (let fl (bytes.set_len fds (mul conns (const u64 8))))
+    (let ch (bytes.new (mul reps (const u64 8))))
+    (let chl (bytes.set_len ch (mul reps (const u64 8))))
+    (let elapsed (const u64 0))
+    (let total (const u64 0))
+    (let r (const u64 0))
+    (while (lt r reps) (do
+      (let created (const u64 0))
+      (let i (const u64 0))
+      (while (lt i conns) (do
+        (let fd (call socket_v4))
+        (if (gt fd (const i64 0))
+          (do
+            (let cs (call connect_start fd "127.0.0.1" (cast wrap u32 port)))
+            (if cs
+              (do
+                (let st (bytes.store_u64_le fds (mul created (const u64 8))
+                            (cast wrap u64 fd)))
+                (set created (add created (const u64 1))))
+              (do (call close fd))))
+          (do))
+        (set i (add i (const u64 1)))))
+      (call sleep_ms (const u64 1))
+      (let t0 (call monotonic_ns))
+      (let got (const u64 0))
+      (let tries (const u64 0))
+      (while (and (lt got created) (lt tries (const u64 200))) (do
+        (let pr (call poll l (const i64 5)))
+        (let rc (cast wrap u64 (call ready_count l)))
+        (let idx (const u64 0))
+        (while (lt idx rc) (do
+          (if (and (eq (call ready_token l idx) tok)
+                   (gt (call ready_result l idx) (const i64 0)))
+            (do
+              (let afd (call ready_result l idx))
+              (call close afd)
+              (set got (add got (const u64 1))))
+            (do))
+          (set idx (add idx (const u64 1)))))
+        (set tries (add tries (const u64 1)))))
+      (let t1 (call monotonic_ns))
+      (let dt (sub t1 t0))
+      (set elapsed (add elapsed dt))
+      (let rep_ok (select (gt got created) created got))
+      (set total (add total rep_ok))
+      (let wch (bytes.store_u64_le ch (mul r (const u64 8)) rep_ok))
+      (let wst (bytes.store_u64_le h (mul r (const u64 8)) dt))
+      (set i (const u64 0))
+      (while (lt i created) (do
+        (let fdu (bytes.load_u64_le fds (mul i (const u64 8)) (const u64 0)))
+        (let cfd0 (cast wrap i64 fdu))
+        (if (gt cfd0 (const i64 0))
+          (do (call close cfd0))
+          (do))
+        (set i (add i (const u64 1)))))
+      (set r (add r (const u64 1)))))
+    (call emit_ok "io_uring_after" "accept" total elapsed h reps ch)
+    (bytes.free h)
+    (bytes.free ch)
+    (bytes.free fds)
+    (let oac (call op_cancel l oa))
+    (let tries2 (const u64 0))
+    (while (and (eq (call op_state l oa) (const u32 1))
+                (lt tries2 (const u64 30))) (do
+      (let pr2 (call poll l (const i64 5)))
+      (set tries2 (add tries2 (const u64 1)))))
+    (call close lfd)
+    (call loop_free l)
+    (return (const unit)))
+
+  (fn send_all
+    (private)
+    (params (fd i64) (data string)) (ret u64) (effects io alloc)
+    (let n (str.len data))
+    (let sent (const u64 0))
+    (let tries (const u64 0))
+    (while (and (lt sent n) (lt tries (const u64 100))) (do
+      (let rem (sub n sent))
+      (let part (str.slice data sent rem))
+      (let r (call send fd part))
+      (if (gt r (const i64 0))
+        (do (set sent (add sent (cast wrap u64 r))))
+        (do))
+      (set tries (add tries (const u64 1)))))
+    (return sent))
+
+  (fn run_recv_before
+    (private)
+    (params (reps u64) (total_bytes u64) (buf_size u64) (payload string))
+    (ret unit) (effects io alloc)
+    (let l (call loop_new_uring_opts (const u32 1) (const u32 16)))
+    (if (le l (const i64 0))
+      (do
+        (call emit_skip "io_uring_before" "recv" "SKIP:loop_create_failed"
+              (const u64 0) (const i64 -1))
+        (return (const unit)))
+      (do))
+    (if (ne (call loop_backend l) (const u32 3))
+      (do
+        (call emit_skip "io_uring_before" "recv" "SKIP:io_uring_fallback=epoll"
+              (cast wrap u64 (call loop_fallback_reason l))
+              (call loop_fallback_error l))
+        (call loop_free l)
+        (return (const unit)))
+      (do))
+    (let lfd (call listen_v4 "127.0.0.1" (const u32 0) (const u32 16)))
+    (let port (call local_port lfd))
+    (let cfd (call socket_v4))
+    (let cs (call connect_start cfd "127.0.0.1" (cast wrap u32 port)))
+    (call sleep_ms (const u64 1))
+    (let op (call submit_accept l lfd (const u64 31) (const i64 5000)))
+    (let tries0 (const u64 0))
+    (while (and (eq (call op_state l op) (const u32 1))
+                (lt tries0 (const u64 200))) (do
+      (let pr (call poll l (const i64 5)))
+      (set tries0 (add tries0 (const u64 1)))))
+    (let cnt0 (call completion_count l))
+    (let afd (const i64 -1))
+    (if (gt cnt0 (const u64 0))
+      (do (set afd (call completion_result l (sub cnt0 (const u64 1)))))
+      (do))
+    (let cc0 (call clear_completions l))
+    (if (or (le afd (const i64 0)) (le cfd (const i64 0)))
+      (do
+        (call emit_skip "io_uring_before" "recv" "SKIP:connection_failed"
+              (const u64 0) (const i64 -1))
+        (call close cfd)
+        (call close lfd)
+        (call loop_free l)
+        (return (const unit)))
+      (do))
+    (let h (bytes.new (mul reps (const u64 8))))
+    (let hl (bytes.set_len h (mul reps (const u64 8))))
+    (let ch (bytes.new (mul reps (const u64 8))))
+    (let chl (bytes.set_len ch (mul reps (const u64 8))))
+    (let elapsed (const u64 0))
+    (let count_bytes (const u64 0))
+    (let r (const u64 0))
+    (while (lt r reps) (do
+      (let snt (call send_all cfd payload))
+      (let t0 (call monotonic_ns))
+      (let got (const u64 0))
+      (let ops (const u64 0))
+      (let tries (const u64 0))
+      (while (and (lt got total_bytes) (lt tries (const u64 200))) (do
+        (let rop (call submit_recv l afd buf_size
+                      (add (const u64 200000) (add (mul r (const u64 10000)) ops))
+                      (const i64 5000)))
+        (if (gt rop (const i64 0))
+          (do
+            (let wt (const u64 0))
+            (while (and (eq (call op_state l rop) (const u32 1))
+                        (lt wt (const u64 50))) (do
+              (let pr_recv (call poll l (const i64 5)))
+              (set wt (add wt (const u64 1)))))
+            (let ccnt (call completion_count l))
+            (if (gt ccnt (const u64 0))
+              (do
+                (let res (call completion_result l (sub ccnt (const u64 1))))
+                (if (gt res (const i64 0))
+                  (do (set got (add got (cast wrap u64 res))))
+                  (do)))
+              (do))
+            (let ccl (call clear_completions l)))
+          (do))
+        (set ops (add ops (const u64 1)))
+        (set tries (add tries (const u64 1)))))
+      (let t1 (call monotonic_ns))
+      (let dt (sub t1 t0))
+      (set elapsed (add elapsed dt))
+      (set count_bytes (add count_bytes got))
+      (let wch (bytes.store_u64_le ch (mul r (const u64 8)) got))
+      (let wst (bytes.store_u64_le h (mul r (const u64 8)) dt))
+      (set r (add r (const u64 1)))))
+    (call emit_ok "io_uring_before" "recv" count_bytes elapsed h reps ch)
+    (bytes.free h)
+    (bytes.free ch)
+    (call close afd)
+    (call close cfd)
+    (call close lfd)
+    (call loop_free l)
+    (return (const unit)))
+
+  (fn run_recv_after
+    (private)
+    (params (reps u64) (total_bytes u64) (buf_size u64) (payload string)
+            (entries u32)) (ret unit) (effects io alloc)
+    (let l (call loop_new_uring_opts (const u32 33) (const u32 16)))
+    (if (le l (const i64 0))
+      (do
+        (call emit_skip "io_uring_after" "recv" "SKIP:loop_create_failed"
+              (const u64 0) (const i64 -1))
+        (return (const unit)))
+      (do))
+    (if (ne (call loop_backend l) (const u32 3))
+      (do
+        (call emit_skip "io_uring_after" "recv" "SKIP:io_uring_fallback=epoll"
+              (cast wrap u64 (call loop_fallback_reason l))
+              (call loop_fallback_error l))
+        (call loop_free l)
+        (return (const unit)))
+      (do))
+    (if (not (call uring_setup_buf_ring l (const u32 0) entries buf_size))
+      (do
+        (call emit_skip "io_uring_after" "recv"
+              "SKIP:provided_buffer_ring_failed" (const u64 0) (const i64 -1))
+        (call loop_free l)
+        (return (const unit)))
+      (do))
+    (let lfd (call listen_v4 "127.0.0.1" (const u32 0) (const u32 16)))
+    (let port (call local_port lfd))
+    (let cfd (call socket_v4))
+    (let cs (call connect_start cfd "127.0.0.1" (cast wrap u32 port)))
+    (call sleep_ms (const u64 1))
+    (let op (call submit_accept l lfd (const u64 31) (const i64 5000)))
+    (let tries0 (const u64 0))
+    (while (and (eq (call op_state l op) (const u32 1))
+                (lt tries0 (const u64 200))) (do
+      (let pr (call poll l (const i64 5)))
+      (set tries0 (add tries0 (const u64 1)))))
+    (let cnt0 (call completion_count l))
+    (let afd (const i64 -1))
+    (if (gt cnt0 (const u64 0))
+      (do (set afd (call completion_result l (sub cnt0 (const u64 1)))))
+      (do))
+    (let cc0 (call clear_completions l))
+    (if (or (le afd (const i64 0)) (le cfd (const i64 0)))
+      (do
+        (call emit_skip "io_uring_after" "recv" "SKIP:connection_failed"
+              (const u64 0) (const i64 -1))
+        (call close cfd)
+        (call close lfd)
+        (call loop_free l)
+        (return (const unit)))
+      (do))
+    (let tok (const u64 555))
+    (let orm (call submit_recv_multi l afd tok (const i64 5000)))
+    (if (le orm (const i64 0))
+      (do
+        (call emit_skip "io_uring_after" "recv" "SKIP:multishot_arm_failed"
+              (const u64 0) (const i64 -1))
+        (call close afd)
+        (call close cfd)
+        (call close lfd)
+        (call loop_free l)
+        (return (const unit)))
+      (do))
+    (call println_string (str.concat "MS_BENCH_PBUF mode="
+          (str.from_u64 (cast wrap u64 (call uring_pbuf_mode l)))))
+    (let h (bytes.new (mul reps (const u64 8))))
+    (let hl (bytes.set_len h (mul reps (const u64 8))))
+    (let ch (bytes.new (mul reps (const u64 8))))
+    (let chl (bytes.set_len ch (mul reps (const u64 8))))
+    (let elapsed (const u64 0))
+    (let count_bytes (const u64 0))
+    (let r (const u64 0))
+    (while (lt r reps) (do
+      (let snt (call send_all cfd payload))
+      (let t0 (call monotonic_ns))
+      (let got (const u64 0))
+      (let tries (const u64 0))
+      (while (and (lt got total_bytes) (lt tries (const u64 200))) (do
+        (let pr_recv (call poll l (const i64 5)))
+        (let rc (cast wrap u64 (call ready_count l)))
+        (let idx (const u64 0))
+        (while (lt idx rc) (do
+          (if (and (eq (call ready_token l idx) tok)
+                   (and (eq (call ready_error l idx) (const i64 0))
+                        (gt (call ready_result l idx) (const i64 0))))
+            (do
+              (set got (add got (cast wrap u64 (call ready_result l idx)))))
+            (do))
+          (set idx (add idx (const u64 1)))))
+        (set tries (add tries (const u64 1)))))
+      (let t1 (call monotonic_ns))
+      (let dt (sub t1 t0))
+      (set elapsed (add elapsed dt))
+      (set count_bytes (add count_bytes got))
+      (let wch (bytes.store_u64_le ch (mul r (const u64 8)) got))
+      (let wst (bytes.store_u64_le h (mul r (const u64 8)) dt))
+      (set r (add r (const u64 1)))))
+    (call emit_ok "io_uring_after" "recv" count_bytes elapsed h reps ch)
+    (bytes.free h)
+    (bytes.free ch)
+    (let oac (call op_cancel l orm))
+    (let tries2 (const u64 0))
+    (while (and (eq (call op_state l orm) (const u32 1))
+                (lt tries2 (const u64 30))) (do
+      (let pr2 (call poll l (const i64 5)))
+      (set tries2 (add tries2 (const u64 1)))))
+    (call close afd)
+    (call close cfd)
+    (call close lfd)
+    (call loop_free l)
+    (return (const unit)))
+
+  (fn main
+    (params) (ret u32) (effects io alloc)
+    (let reps (call bench_parse_u64_or (call env_get "ANIO_MS_BENCH_REPS")
+                    (const u64 11)))
+    (if (lt reps (const u64 1)) (do (set reps (const u64 1))) (do))
+    (if (gt reps (const u64 101)) (do (set reps (const u64 101))) (do))
+    (let conns (call bench_parse_u64_or (call env_get "ANIO_MS_BENCH_ACCEPT_CONNS")
+                     (const u64 64)))
+    (if (lt conns (const u64 1)) (do (set conns (const u64 1))) (do))
+    (if (gt conns (const u64 64)) (do (set conns (const u64 64))) (do))
+    (let recv_bytes (call bench_parse_u64_or
+                         (call env_get "ANIO_MS_BENCH_RECV_BYTES")
+                         (const u64 4096)))
+    (let rbuf (call bench_parse_u64_or
+                   (call env_get "ANIO_MS_BENCH_RECV_BUF") (const u64 64)))
+    (if (eq rbuf (const u64 0)) (do (set rbuf (const u64 64))) (do))
+    (if (gt rbuf (const u64 65536)) (do (set rbuf (const u64 65536))) (do))
+    ;; Payload and buffer configuration must yield <= 64 supported chunks.
+    (if (lt recv_bytes rbuf) (do (set recv_bytes rbuf)) (do))
+    (if (gt recv_bytes (mul rbuf (const u64 64)))
+      (do (set recv_bytes (mul rbuf (const u64 64)))) (do))
+    (let chunks (call udiv (add recv_bytes (sub rbuf (const u64 1))) rbuf))
+    (if (eq chunks (const u64 0)) (do (set chunks (const u64 1))) (do))
+    (let payload (str.slice
+                   (str.repeat "0123456789abcdef"
+                     (add (call udiv recv_bytes (const u64 16)) (const u64 1)))
+                   (const u64 0) recv_bytes))
+    (let entries (cast wrap u32 chunks))
+    (if (gt chunks (const u64 64)) (do (set entries (const u32 64))) (do))
+    (call println_string (str.concat "MS_BENCH_CONFIG reps="
+          (str.concat (str.from_u64 reps)
+            (str.concat " conns="
+              (str.concat (str.from_u64 conns)
+                (str.concat " recv_bytes="
+                  (str.concat (str.from_u64 recv_bytes)
+                    (str.concat " recv_buf=" (str.from_u64 rbuf)))))))))
+    (call run_accept_before reps conns)
+    (call run_accept_after reps conns)
+    (call run_recv_before reps recv_bytes rbuf payload)
+    (call run_recv_after reps recv_bytes rbuf payload entries)
+    (call println_string "MS_BENCH_DONE")
+    (return (const u32 0))))

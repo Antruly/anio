@@ -23,6 +23,10 @@ rejected (`make mem-test`). Linux io_uring is implemented in pure AnLang with
 provider selection, setup/enter/register probe,
 read/write/accept/connect/poll/close/timeout, completion mapping,
 cancellation/dead-letter cleanup and explicit epoll fallback (`make uring-test`);
+the opt-in Phase 2 slice adds persistent multishot accept/recv, provided-buffer
+rings (PBUF_RING with legacy PROVIDE_BUFFERS fallback), per-operation fallback
+recording and explicit epoll parity (`make uring-opt-test`,
+`make uring-multishot-test`);
 coroutine integration, callback layers, kqueue and Windows native codegen
 remain follow-up work.
 

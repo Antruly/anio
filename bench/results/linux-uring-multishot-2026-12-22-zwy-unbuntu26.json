@@ -1,0 +1,310 @@
+{
+  "schema": 1,
+  "date": "2026-12-22",
+  "exec_mode": "native",
+  "host": "zwy-unbuntu26",
+  "kernel": "7.3.0-15-generic",
+  "arch": "x86_64",
+  "anlang_root": "/home/zwy/AnLangCode",
+  "command": "python3 tests/anio_uring_multishot_smoke.py",
+  "config": {
+    "reps": 11,
+    "conns": 64,
+    "recv_bytes": 4096,
+    "recv_buf": 64
+  },
+  "probes": {
+    "capabilities": {
+      "multishot_accept": {
+        "supported": true,
+        "errno": 0
+      },
+      "multishot_recv": {
+        "supported": true,
+        "errno": 0
+      }
+    },
+    "pbuf_mode_default": 1,
+    "pbuf_mode_bench": 1,
+    "pbuf_mode_legacy_forced": 2,
+    "pbuf_mode_names": {
+      "0": "none",
+      "1": "IORING_REGISTER_PBUF_RING",
+      "2": "IORING_OP_PROVIDE_BUFFERS (legacy)"
+    }
+  },
+  "target": {
+    "description": "Phase 2 multishot slice: per-workload throughput uplift >= +30% (ratio >= 1.30), geometric mean >= 1.30, and at least one workload >= +50% (ratio >= 1.50)",
+    "min_workload_throughput_ratio": 1.3,
+    "min_geomean_throughput_ratio": 1.3,
+    "min_best_workload_ratio": 1.5,
+    "workload_classes": 2,
+    "roadmap_full_phase2_requires_three_classes": true,
+    "phase2_full_claim": false,
+    "geomean_throughput_ratio": 5.6403443092089445,
+    "best_workload_throughput_ratio": 14.676764199655766,
+    "status": "pass",
+    "note": "Measured on this host only. The full Phase 2 acceptance also requires at least three independent workload classes; this slice covers two (accept, recv)."
+  },
+  "results": [
+    {
+      "variant": "io_uring_before",
+      "workload": "accept",
+      "exec_mode": "native",
+      "status": "ok",
+      "metrics": {
+        "count": 704,
+        "elapsed_ns": 4819887,
+        "throughput_per_s": 165915.2950570204,
+        "throughput_basis": "median of per-repetition throughput samples",
+        "total_throughput_per_s": 146061.51555005336,
+        "p50_ns": 385739,
+        "p99_ns": 691691,
+        "max_ns": 691691,
+        "latency_basis": "per-repetition elapsed (ns)",
+        "rep_latencies_ns": [
+          295320,
+          341094,
+          345341,
+          347638,
+          382162,
+          385739,
+          409732,
+          412270,
+          522082,
+          686818,
+          691691
+        ],
+        "rep_counts": [
+          64,
+          64,
+          64,
+          64,
+          64,
+          64,
+          64,
+          64,
+          64,
+          64,
+          64
+        ],
+        "rep_throughputs_per_s": [
+          216714.072870107,
+          187631.56197411858,
+          185324.07099070193,
+          184099.5518326535,
+          167468.2464504582,
+          165915.2950570204,
+          156199.66221823046,
+          155238.07213719166,
+          122586.10716324256,
+          93183.34697110443,
+          92526.86531991887
+        ],
+        "reps": 11
+      }
+    },
+    {
+      "variant": "io_uring_before",
+      "workload": "recv",
+      "exec_mode": "native",
+      "status": "ok",
+      "metrics": {
+        "count": 45056,
+        "elapsed_ns": 1105313,
+        "throughput_per_s": 48034524.81471057,
+        "throughput_basis": "median of per-repetition throughput samples",
+        "total_throughput_per_s": 40763114.1586139,
+        "p50_ns": 85272,
+        "p99_ns": 244098,
+        "max_ns": 244098,
+        "latency_basis": "per-repetition elapsed (ns)",
+        "rep_latencies_ns": [
+          84049,
+          84243,
+          84515,
+          85178,
+          85267,
+          85272,
+          85629,
+          86399,
+          86839,
+          93824,
+          244098
+        ],
+        "rep_counts": [
+          4096,
+          4096,
+          4096,
+          4096,
+          4096,
+          4096,
+          4096,
+          4096,
+          4096,
+          4096,
+          4096
+        ],
+        "rep_throughputs_per_s": [
+          48733476.90037954,
+          48621250.43030281,
+          48464769.56753239,
+          48087534.33985301,
+          48037341.527202785,
+          48034524.81471057,
+          47834261.757115,
+          47407956.11060313,
+          47167747.2103548,
+          43656207.36698499,
+          16780145.67919442
+        ],
+        "reps": 11
+      }
+    },
+    {
+      "variant": "io_uring_after",
+      "workload": "accept",
+      "exec_mode": "native",
+      "status": "ok",
+      "metrics": {
+        "count": 704,
+        "elapsed_ns": 2025000,
+        "throughput_per_s": 359639.4614399065,
+        "throughput_basis": "median of per-repetition throughput samples",
+        "total_throughput_per_s": 347654.3209876543,
+        "p50_ns": 177956,
+        "p99_ns": 250572,
+        "max_ns": 250572,
+        "latency_basis": "per-repetition elapsed (ns)",
+        "rep_latencies_ns": [
+          160074,
+          160693,
+          163487,
+          168119,
+          171651,
+          177956,
+          188915,
+          189742,
+          191181,
+          202610,
+          250572
+        ],
+        "rep_counts": [
+          64,
+          64,
+          64,
+          64,
+          64,
+          64,
+          64,
+          64,
+          64,
+          64,
+          64
+        ],
+        "rep_throughputs_per_s": [
+          399815.0855229456,
+          398274.9715295626,
+          391468.4347990972,
+          380682.73068481253,
+          372849.5610278996,
+          359639.4614399065,
+          338776.69851520524,
+          337300.12332535756,
+          334761.2995015195,
+          315877.7947781452,
+          255415.6090864103
+        ],
+        "reps": 11
+      }
+    },
+    {
+      "variant": "io_uring_after",
+      "workload": "recv",
+      "exec_mode": "native",
+      "status": "ok",
+      "metrics": {
+        "count": 45056,
+        "elapsed_ns": 83300,
+        "throughput_per_s": 704991394.1480206,
+        "throughput_basis": "median of per-repetition throughput samples",
+        "total_throughput_per_s": 540888355.3421369,
+        "p50_ns": 5810,
+        "p99_ns": 24026,
+        "max_ns": 24026,
+        "latency_basis": "per-repetition elapsed (ns)",
+        "rep_latencies_ns": [
+          5660,
+          5663,
+          5667,
+          5754,
+          5772,
+          5810,
+          5845,
+          5848,
+          5960,
+          7295,
+          24026
+        ],
+        "rep_counts": [
+          4096,
+          4096,
+          4096,
+          4096,
+          4096,
+          4096,
+          4096,
+          4096,
+          4096,
+          4096,
+          4096
+        ],
+        "rep_throughputs_per_s": [
+          723674911.6607773,
+          723291541.585732,
+          722781012.8815953,
+          711852624.2613834,
+          709632709.6327096,
+          704991394.1480206,
+          700769888.7938409,
+          700410396.7168263,
+          687248322.147651,
+          561480466.0726525,
+          170481977.85732123
+        ],
+        "reps": 11
+      }
+    }
+  ],
+  "comparisons": [
+    {
+      "name": "accept_multishot_vs_per_op",
+      "workload": "accept",
+      "baseline": "io_uring_before",
+      "candidate": "io_uring_after",
+      "throughput_ratio": 2.1676088471307517,
+      "p50_ratio": 0.4613378476119863,
+      "p99_ratio": 0.3622600265147298,
+      "baseline_throughput_per_s": 165915.2950570204,
+      "candidate_throughput_per_s": 359639.4614399065,
+      "baseline_p50_ns": 385739,
+      "candidate_p50_ns": 177956,
+      "target_status": "pass"
+    },
+    {
+      "name": "recv_multishot_vs_per_op",
+      "workload": "recv",
+      "baseline": "io_uring_before",
+      "candidate": "io_uring_after",
+      "throughput_ratio": 14.676764199655766,
+      "p50_ratio": 0.06813490946617881,
+      "p99_ratio": 0.09842768068562627,
+      "baseline_throughput_per_s": 48034524.81471057,
+      "candidate_throughput_per_s": 704991394.1480206,
+      "baseline_p50_ns": 85272,
+      "candidate_p50_ns": 5810,
+      "target_status": "pass"
+    }
+  ],
+  "raw_output": "MS_BENCH_CONFIG reps=11 conns=64 recv_bytes=4096 recv_buf=64\nMS_BENCH variant=io_uring_before workload=accept status=ok count=704 elapsed_ns=4819887 p50_ns=385739 p99_ns=691691 max_ns=691691 latencies_ns=295320,341094,345341,347638,382162,385739,409732,412270,522082,686818,691691 rep_counts=64,64,64,64,64,64,64,64,64,64,64\nMS_BENCH variant=io_uring_after workload=accept status=ok count=704 elapsed_ns=2025000 p50_ns=177956 p99_ns=250572 max_ns=250572 latencies_ns=160074,160693,163487,168119,171651,177956,188915,189742,191181,202610,250572 rep_counts=64,64,64,64,64,64,64,64,64,64,64\nMS_BENCH variant=io_uring_before workload=recv status=ok count=45056 elapsed_ns=1105313 p50_ns=85272 p99_ns=244098 max_ns=244098 latencies_ns=84049,84243,84515,85178,85267,85272,85629,86399,86839,93824,244098 rep_counts=4096,4096,4096,4096,4096,4096,4096,4096,4096,4096,4096\nMS_BENCH_PBUF mode=1\nMS_BENCH variant=io_uring_after workload=recv status=ok count=45056 elapsed_ns=83300 p50_ns=5810 p99_ns=24026 max_ns=24026 latencies_ns=5660,5663,5667,5754,5772,5810,5845,5848,5960,7295,24026 rep_counts=4096,4096,4096,4096,4096,4096,4096,4096,4096,4096,4096\nMS_BENCH_DONE\n"
+}

@@ -909,3 +909,59 @@ requested feature is rejected, the
 driver emits `status=skip` rows with `SKIP:io_uring_fallback=epoll` and
 fallback reason/errno (never fabricated metrics); the test asserts this under
 `ANIO_IO_URING_DISABLE=1`.
+
+### Phase 2 multishot accept/recv + provided-buffer slice — 2026-12-22, zwy-unbuntu26 (native)
+
+Status: **slice target PASS under the stated criteria; no full Phase 2 claim**
+(varies by host; two workload classes only). Artifact:
+`bench/results/linux-uring-multishot-2026-12-22-zwy-unbuntu26.json` (schema 1,
+per-repetition raw latencies/counts, capability and provided-buffer mode
+probes, comparison cells, `target` block). Driver:
+`bench/anl/anio_uring_multishot_bench.anl`; test/harness:
+`tests/anio_uring_multishot_smoke.py` (`make uring-multishot-test`).
+
+Command run from the repository root (same machine/kernel as the other
+2026-12-22 slices; native `anlangc build -O2`):
+
+```sh
+ANLANG_ROOT=/home/zwy/AnLangCode python3 tests/anio_uring_multishot_smoke.py \
+  --results-dir bench/results --tag zwy-unbuntu26
+```
+
+Environment: `zwy-unbuntu26`, `Linux 7.3.0-15-generic` x86_64, `anlangc
+0.1.0`. Probe: io_uring available, multishot accept/recv supported (errno `0`),
+provided buffer selection default mode `1` (`IORING_REGISTER_PBUF_RING`);
+legacy `IORING_OP_PROVIDE_BUFFERS` mode `2` verified via
+`ANIO_IO_URING_PBUF_LEGACY=1`. Configuration: 11 repetitions, 64 loopback
+connections per accept repetition, 4096 bytes per recv repetition with 64-byte
+recv chunks / 64 provided buffers (entries). Throughput metrics are medians of
+the per-repetition throughput samples (`count * 1e9 / rep_elapsed_ns`);
+latencies are per-repetition elapsed times, not per-syscall latencies.
+
+| Variant | Workload | Count | Median throughput | Total elapsed | p50 rep | p99 rep |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `io_uring_before` (per-op submit/re-arm) | accept | 704 | 165,915.3 conns/s | 4.820 ms | 385.74 us | 691.69 us |
+| `io_uring_after` (one armed multishot accept) | accept | 704 | 359,639.5 conns/s | 2.025 ms | 177.96 us | 250.57 us |
+| `io_uring_before` (per-op submit_recv) | recv | 45,056 B | 48,034,524.8 B/s | 1.105 ms | 85.27 us | 244.10 us |
+| `io_uring_after` (one armed multishot recv, PBUF_RING) | recv | 45,056 B | 704,991,394.1 B/s | 0.083 ms | 5.81 us | 24.03 us |
+
+Comparison cells and target criteria (per-workload ratio >= 1.30, geometric
+mean >= 1.30, at least one workload >= 1.50):
+
+| Cell | Throughput ratio | Baseline -> candidate | Result |
+| --- | ---: | --- | --- |
+| `accept_multishot_vs_per_op` | 2.1676x (+116.8%) | 165,915.3 -> 359,639.5 conns/s | PASS |
+| `recv_multishot_vs_per_op` | 14.6768x (+1367.7%) | 48.03 -> 704.99 MB/s | PASS |
+| overall | geomean 5.6403x, best 14.6768x | two workload classes | PASS (slice) |
+
+Honest notes: `tests/anio_uring_multishot_smoke.py` also verified functional
+parity (interpreter == native), epoll fallback consistency, per-operation
+fallback with recorded errno/count, cancellation/close cleanup and negative
+cases before the benchmark ran. The recv cell is a small 4 KiB/tiny-chunk
+microbenchmark where eliminating per-chunk submit+wait syscalls dominates; the
+accept cell is loopback connection setup over 64 connections/rep and varies
+with noise (repeated runs observed roughly 1.5-2.2x). The full Phase 2
+acceptance in `docs/ROADMAP.md` still requires at least three independent
+workload classes and end-to-end TCP echo/pipelined/file comparisons against
+libuv/Asio, so `phase2_full_claim` is `false`; no broader claim is made from
+this slice.

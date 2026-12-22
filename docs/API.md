@@ -11,8 +11,10 @@ transport over `std.tls` stepwise handles lives in module `anio.tls`
 (`src/anio_tls.anl`, see the section below). The Linux io_uring provider facade
 lives in module `anio.uring` (`src/anio_uring.anl`, see the section below); the
 additive Phase 2 opt-in io_uring surface (capability probing, batched
-submit/harvest, registered files/buffers, optional SQPOLL and multishot
-accept/recv with explicit epoll fallback) is exported by module `anio`.
+submit/harvest, registered files/buffers, optional SQPOLL and persistent
+multishot accept/recv with provided buffer ring, truthful per-operation
+fallback and explicit epoll fallback) is exported by module `anio`; the
+multishot/provided-buffer subset is also forwarded by module `anio.uring`.
 POSIX signal-to-loop integration lives in module `anio.signal`
 (`src/anio_signal.anl`, see the section below); it uses the thin AnLangCode
 `std.process.signal_watch`/`signal_unwatch` self-pipe primitive.
@@ -74,7 +76,22 @@ io_uring.
   explicitly to epoll with the positive errno and reason recorded.
   `loop_opt_features(loop)` returns the active mask (0 for epoll/IOCP or
   standard io_uring loops) and `loop_batch_size(loop)` the configured batch
-  size (0 when not applicable).
+  size (0 when not applicable). Multishot accept/recv reuse one armed request
+  across `F_MORE` completions; a duplicate arm on the same fd is rejected
+  `EBUSY`, and cancellation queues `IORING_OP_ASYNC_CANCEL` with dead-letter
+  reclamation. Provided buffers use `IORING_REGISTER_PBUF_RING` (mode `1`) when
+  the kernel accepts it, falling back to legacy `IORING_OP_PROVIDE_BUFFERS`
+  (mode `2`) on `ENOSYS`/`EINVAL`/`EOPNOTSUPP` (or when
+  `ANIO_IO_URING_PBUF_LEGACY=1` is set); `uring_pbuf_mode(loop)` reports the
+  active mechanism. On this host (`Linux 7.3.0-15-generic`, x86_64) the probe
+  reports multishot accept/recv supported, PBUF_RING accepted (default mode
+  `1`), and legacy PROVIDE_BUFFERS mode `2` verified via the env switch. If
+  multishot is unavailable on an io_uring loop (`ENOSYS`/`EINVAL`/missing
+  active feature bit), `submit_accept_multi`/`submit_recv_multi` degrade to
+  per-operation `submit_accept`/`submit_recv` submissions and record
+  `uring_multishot_fallback_count`/`uring_multishot_fallback_error` instead of
+  failing silently. On epoll/IOCP they return `-1`/`ENOSYS` (boolean
+  registration helpers `false`/`ENOSYS`) with zero fallback counters.
 - Timer id: positive `i64`.
 - Operation id (`op_id`): positive `i64` from `op_begin`, monotonic per loop
   and never reused for the loop lifetime. Operation states: 0 free/unknown,
@@ -241,9 +258,12 @@ probing; no caller should assume a host supports them.
 | `submit_write_fixed(loop, file_index u32, buf_index u32, data string, offset u64, token u64, deadline_ms i64) -> i64` | Submit `IORING_OP_WRITE_FIXED`; `data` is copied into the registered pool buffer first; result bytes written. |
 | `uring_registered_file_ops(loop) -> u64`, `uring_registered_buf_ops(loop) -> u64` | Successful fixed-file/fixed-buffer raw submissions. |
 | `uring_sqpoll_active(loop) -> bool` | True when the loop's raw opt ring used `IORING_SETUP_SQPOLL`. |
-| `submit_accept_multi(loop, fd i64, token u64, deadline_ms i64) -> i64` | Submit multishot accept (`IORING_ACCEPT_MULTISHOT`); each accepted connection is a ready entry (token, event_read, `ready_result` = accepted fd) while the op stays pending; terminal CQE/cancel completes it. Returns op id or `-1`. |
-| `uring_setup_buf_ring(loop, bgid u32, entries u32, buf_size u64) -> bool` | Map/register a provided buffer ring for multishot recv (entries power of two 1..64, buffer size 1..64 KiB); false/errno on unsupported/invalid/already-registered/failure. |
-| `submit_recv_multi(loop, fd i64, token u64, deadline_ms i64) -> i64` | Submit multishot recv (`IOSQE_BUFFER_SELECT` + `IORING_RECV_MULTISHOT`) using the provided buffer ring; each chunk is a ready entry with `ready_data`/`ready_result` while the op stays pending; buffers are recycled. |
+| `submit_accept_multi(loop, fd i64, token u64, deadline_ms i64) -> i64` | Submit persistent multishot accept (`IORING_ACCEPT_MULTISHOT`); each accepted connection is a ready entry (token, event_read, `ready_result` = accepted fd) while the op stays pending across `F_MORE` completions; terminal CQE/cancel completes it. Duplicate arm on the same fd returns `-1`/`EBUSY`. Unavailable multishot (`ENOSYS`/`EINVAL`/no bit 16) degrades to per-operation `submit_accept` with recorded fallback count/error; `-1`/`ENOSYS` on epoll/IOCP. |
+| `uring_setup_buf_ring(loop, bgid u32, entries u32, buf_size u64) -> bool` | Allocate/register provided buffers for multishot recv (`entries` power of two 1..64, buffer size 1..64 KiB, `bgid <= 65535`): `IORING_REGISTER_PBUF_RING` (mode `1`) or legacy `IORING_OP_PROVIDE_BUFFERS` (mode `2`) on `ENOSYS`/`EINVAL`/`EOPNOTSUPP` or `ANIO_IO_URING_PBUF_LEGACY=1`. False/errno on unsupported/invalid (`EINVAL`)/already-registered (`EBUSY`)/failure; `ENOSYS` on epoll/IOCP or without bit 32. |
+| `submit_recv_multi(loop, fd i64, token u64, deadline_ms i64) -> i64` | Submit persistent multishot recv (`IOSQE_BUFFER_SELECT` + `IORING_RECV_MULTISHOT`) using the provided buffer ring; each chunk is a ready entry with `ready_data`/`ready_result` while the op stays pending; buffers are returned after payload copy and exhaustion reports `ENOBUFS` (`105`). Duplicate arm on the same fd returns `-1`/`EBUSY`; missing ring with active bit returns `-1`/`EINVAL`. Unavailable multishot degrades to per-operation `submit_recv` with recorded fallback count/error; `-1`/`ENOSYS` on epoll/IOCP. |
+| `uring_pbuf_mode(loop) -> u32` | Active provided-buffer mechanism: `0` none, `1` `IORING_REGISTER_PBUF_RING`, `2` legacy `IORING_OP_PROVIDE_BUFFERS`; `0` for non-io_uring/invalid/freed loops. |
+| `uring_multishot_fallback_count(loop) -> u64` | Number of multishot accept/recv submissions degraded to per-operation submit; `0` non-io_uring/invalid/freed. |
+| `uring_multishot_fallback_error(loop) -> i64` | Positive OS errno recorded for the last multishot-to-per-op fallback (`ENOSYS`/`EINVAL`/`EOPNOTSUPP`); `0` when none/invalid/freed. |
 | `uring_multishot_accept_cqes(loop) -> u64`, `uring_multishot_recv_cqes(loop) -> u64` | Delivered multishot CQEs (including terminal CQEs). |
 | `uring_async_cancels(loop) -> u64` | `IORING_OP_ASYNC_CANCEL` SQEs queued for cancelled raw opt operations. |
 
@@ -694,8 +714,9 @@ internal `src/anio_uring_core.anl` module probes raw setup/enter/register and
 provides raw ring/mmap helpers to `anio`). The additive Phase 2 opt-in surface
 (`loop_new_uring_opts`, capabilities, batching, registered files/buffers,
 SQPOLL, multishot accept/recv and fallback reason introspection) is exported by
-module `anio` (see the Phase 2 subsection above) and is not duplicated here.
-All functions except `provider_*` constants have effects `io alloc`.
+module `anio` (see the Phase 2 subsection above); this facade forwards the
+multishot/provided-buffer subset. All functions except `provider_*` constants
+have effects `io alloc`.
 
 | Function | Description |
 | --- | --- |
@@ -709,6 +730,10 @@ All functions except `provider_*` constants have effects `io alloc`.
 | `submit_read/write/accept/connect/poll/close/timeout(...) -> i64` | Forwarders to module `anio` io_uring submission helpers with identical signatures/semantics. |
 | `submit_recv/send(...) -> i64` | Forwarders to legacy ring-owned recv/send helpers. |
 | `dead_letters(loop) -> u64`, `cq_harvested(loop) -> u64`, `pending_requests(loop) -> u64`, `cancels(loop) -> u64`, `loop_timeouts(loop) -> u64` | Forwarders to module `anio` counters. |
+| `submit_accept_multi(loop, fd, token, deadline_ms) -> i64`, `submit_recv_multi(loop, fd, token, deadline_ms) -> i64` | Forwarders to module `anio` multishot submissions (including per-operation fallback recording). |
+| `setup_buf_ring(loop, bgid, entries, buf_size) -> bool`, `buf_ring_mode(loop) -> u32` | Forwarders to `uring_setup_buf_ring` / `uring_pbuf_mode`. |
+| `multishot_fallback_count(loop) -> u64`, `multishot_fallback_error(loop) -> i64` | Forwarders to the multishot fallback counters. |
+| `multishot_accept_cqes(loop) -> u64`, `multishot_recv_cqes(loop) -> u64`, `async_cancels(loop) -> u64` | Forwarders to the multishot/cancel counters. |
 
 io_uring backend notes: `loop_new`/`loop_new_with_backend` verify availability
 with raw `io_uring_setup`/`io_uring_enter`/`io_uring_register` (personality)
@@ -749,6 +774,19 @@ io_uring rows as `skip` with explicit `SKIP`/`fallback=epoll` markers when the
 probe fails (including `ANIO_IO_URING_DISABLE=1`). See
 [BENCHMARKS.md](BENCHMARKS.md) for measured results (currently Phase 2 target
 NOT MET and TCP regression gate FAIL, published as measured).
+
+Multishot/provided-buffer verification: `make uring-multishot-test`
+(`tests/anio_uring_multishot_smoke.py`) covers interpreter and native parity,
+persistent accept/recv F_MORE reuse, PBUF_RING mode 1 and forced legacy
+PROVIDE_BUFFERS mode 2, epoll fallback consistency, per-op fallback recording,
+cancellation/close cleanup with fd leak checks, and negative cases (duplicate
+arm `EBUSY`, freed loop `EBADF`, invalid ring sizes/bgid `EINVAL`, missing ring
+`EINVAL`, buffer exhaustion `ENOBUFS`). Its benchmark driver
+`bench/anl/anio_uring_multishot_bench.anl` writes
+`bench/results/linux-uring-multishot-<date>-<tag>.json` with per-repetition
+medians comparing per-operation submit (before) with persistent multishot
+(after); the measured 2026-12-22 sample is recorded in
+[BENCHMARKS.md](BENCHMARKS.md).
 
 Stress/robustness verification: `make uring-stress-test`
 (`tests/anio_uring_stress_smoke.py`) exercises both epoll and io_uring loops
