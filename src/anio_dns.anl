@@ -7,17 +7,30 @@
           add_fd remove_fd poll event_read))
   (import "anio_udp.anl"
     (only socket_v4 connect_peer send close (last_errno udp_last_errno)))
-  (import "std/errno.anl" (only einval))
+  (import "anio_dns_tcp.anl"
+    (only (query_tcp tcp_query_raw)
+          (max_response dns_tcp_max_response)
+          (err_timeout dns_tcp_err_timeout)
+          (err_protocol dns_tcp_err_protocol)
+          (err_closed dns_tcp_err_closed)
+          (err_too_large dns_tcp_err_too_large)
+          (error_name dns_tcp_error_name)))
+  (import "std/errno.anl" (only einval eio))
   (import "std/os.anl"
     (only (file_open_read os_file_open_read)
           (read os_read)
+          (set_errno os_set_errno)
           fd_close))
 
   ; Asynchronous DNS resolver: DNS wire query builder/parser (A, AAAA, CNAME,
-  ; compressed names, TTL, truncation and error rcodes), resolver
-  ; configuration (explicit address or resolv.conf text/file), a bounded TTL
-  ; cache and a connected-UDP async query API driven by the anio loop op model
-  ; (op deadlines, completion queue, deterministic cancellation).
+  ; compressed names, TTL, truncation/error rcodes, EDNS(0) OPT request and
+  ; response parsing with extended rcode), resolver configuration (explicit
+  ; address or resolv.conf text/file, EDNS payload and TCP-fallback toggles),
+  ; a bounded TTL cache, connected-UDP async query API driven by the anio loop
+  ; op model (op deadlines, completion queue, deterministic cancellation) and
+  ; DNS-over-TCP retry on TC=1 responses via anio_dns_tcp.anl (2-byte length
+  ; prefix, connect/read/write deadlines, 65535 cap, connection close, mapped
+  ; error codes through last_errno()).
   ;
   ; Wire result handles are bytes buffers with a fixed header (12-byte DNS
   ; header fields, first question, parsed counts, min TTL) and an index table
@@ -105,6 +118,60 @@
     (doc "maximum DNS UDP payload size accepted by submit_query (65535)")
     (params) (ret u64) (effects)
     (return (const u64 65535)))
+
+  (fn edns_default_payload
+    (doc "default EDNS(0) UDP payload size advertised in queries (1232)")
+    (params) (ret u16) (effects)
+    (return (const u16 1232)))
+
+  (fn edns_min_payload
+    (doc "minimum accepted EDNS(0) UDP payload size (512)")
+    (params) (ret u16) (effects)
+    (return (const u16 512)))
+
+  (fn edns_max_payload
+    (doc "maximum accepted EDNS(0) UDP payload size (65535)")
+    (params) (ret u16) (effects)
+    (return (const u16 65535)))
+
+  ; --- DNS-over-TCP forwarding surface (implemented in anio_dns_tcp.anl) ---
+
+  (fn tcp_max_response
+    (doc "maximum DNS-over-TCP message size accepted from the 2-byte length prefix (65535)")
+    (params) (ret u64) (effects)
+    (return (call dns_tcp_max_response)))
+
+  (fn tcp_err_timeout
+    (doc "DNS-over-TCP timeout error code (110)")
+    (params) (ret i64) (effects)
+    (return (call dns_tcp_err_timeout)))
+
+  (fn tcp_err_protocol
+    (doc "DNS-over-TCP framing error code (100101: short/zero length prefix or short body)")
+    (params) (ret i64) (effects)
+    (return (call dns_tcp_err_protocol)))
+
+  (fn tcp_err_closed
+    (doc "DNS-over-TCP peer-closed-before-response error code (100102)")
+    (params) (ret i64) (effects)
+    (return (call dns_tcp_err_closed)))
+
+  (fn tcp_err_too_large
+    (doc "DNS-over-TCP query/response size limit error code (100103)")
+    (params) (ret i64) (effects)
+    (return (call dns_tcp_err_too_large)))
+
+  (fn tcp_error_name
+    (doc "stable name for a DNS-over-TCP failure code")
+    (params (code i64)) (ret string) (effects)
+    (return (call dns_tcp_error_name code)))
+
+  (fn query_tcp
+    (doc "send a DNS query packet to an IPv4 nameserver over TCP with the 2-byte length prefix and return the raw response; empty string on failure with stable last_errno mapping")
+    (params (loop i64) (ip string) (port u32) (query_packet string)
+            (timeout_ms i64))
+    (ret string) (effects io alloc)
+    (return (call tcp_query_raw loop ip port query_packet timeout_ms)))
 
   ; --- small byte helpers ---
 
@@ -229,14 +296,22 @@
     (bytes.free h)
     (return out))
 
-  (fn build_query
-    (doc "build a recursive DNS query packet for A/AAAA/CNAME; empty string on invalid host or qtype")
-    (params (id u16) (host string) (qtype u16)) (ret string) (effects alloc)
+  (fn build_query_impl
+    (private)
+    (params (id u16) (host string) (qtype u16) (edns bool) (payload u32))
+    (ret string) (effects alloc)
     (let qt (cast wrap u32 qtype))
     (if (and (ne qt (cast wrap u32 (call qtype_a)))
              (and (ne qt (cast wrap u32 (call qtype_aaaa)))
                   (ne qt (cast wrap u32 (call qtype_cname)))))
       (do (return ""))
+      (do))
+    (if edns
+      (do
+        (if (or (lt payload (cast wrap u32 (call edns_min_payload)))
+                (gt payload (cast wrap u32 (call edns_max_payload))))
+          (do (return ""))
+          (do)))
       (do))
     (let qname (call encode_name host))
     (if (eq (str.len qname) (const u64 0))
@@ -246,17 +321,30 @@
     (if (le h (const i64 0))
       (do (return ""))
       (do))
+    (let arc (select edns (const u32 1) (const u32 0)))
     (let ok1 (call append_u16_be h (cast wrap u32 id)))
     (let ok2 (call append_u16_be h (const u32 256)))
     (let ok3 (call append_u16_be h (const u32 1)))
     (let ok4 (call append_u16_be h (const u32 0)))
     (let ok5 (call append_u16_be h (const u32 0)))
-    (let ok6 (call append_u16_be h (const u32 0)))
+    (let ok6 (call append_u16_be h arc))
     (let ok7 (bytes.append_str h qname))
     (let ok8 (call append_u16_be h qt))
     (let ok9 (call append_u16_be h (cast wrap u32 (call qclass_in))))
+    (let ok10 (const bool true))
+    (if edns
+      (do
+        ; EDNS(0) OPT pseudo-RR: root name, type 41, class = UDP payload size,
+        ; TTL = extended-rcode/version/flags (all 0), rdlength 0.
+        (set ok10 (and ok10 (bytes.append_u8 h (const u32 0))))
+        (set ok10 (and ok10 (call append_u16_be h (const u32 41))))
+        (set ok10 (and ok10 (call append_u16_be h payload)))
+        (set ok10 (and ok10 (call append_u16_be h (const u32 0))))
+        (set ok10 (and ok10 (call append_u16_be h (const u32 0))))
+        (set ok10 (and ok10 (call append_u16_be h (const u32 0)))))
+      (do))
     (let ok (and (and (and ok1 ok2) (and ok3 ok4))
-                 (and (and (and ok5 ok6) (and ok7 ok8)) ok9)))
+                 (and (and (and ok5 ok6) (and ok7 ok8)) (and ok9 ok10))))
     (if (not ok)
       (do
         (bytes.free h)
@@ -265,6 +353,18 @@
     (let out (bytes.to_string h))
     (bytes.free h)
     (return out))
+
+  (fn build_query
+    (doc "build a recursive DNS query packet for A/AAAA/CNAME without EDNS(0); empty string on invalid host or qtype")
+    (params (id u16) (host string) (qtype u16)) (ret string) (effects alloc)
+    (return (call build_query_impl id host qtype (const bool false) (const u32 0))))
+
+  (fn build_query_edns
+    (doc "build a recursive DNS query packet with an EDNS(0) OPT record advertising payload_size (512..65535); empty string on invalid host/qtype/payload")
+    (params (id u16) (host string) (qtype u16) (payload_size u16))
+    (ret string) (effects alloc)
+    (return (call build_query_impl id host qtype (const bool true)
+              (cast wrap u32 payload_size))))
 
   (fn decode_label_append
     (private)
@@ -542,6 +642,11 @@
     (let parsed (const u64 0))
     (let min_ttl (const u64 0))
     (let scored (const bool false))
+    (let opt_present (const bool false))
+    (let opt_payload (const u64 0))
+    (let opt_version (const u64 0))
+    (let opt_ext (const u64 0))
+    (let opt_flags (const u64 0))
     (let ai (const u64 0))
     (while (and ok (lt ai an)) (do
       (call scratch_reset scratch)
@@ -614,10 +719,35 @@
       (set si (add si (const u64 1)))))
     (let tri (const u64 0))
     (while (and ok (lt tri ar)) (do
-      (let trn (call skip_rr packet pos scratch))
-      (if (lt trn (const i64 0))
+      (call scratch_reset scratch)
+      (let anext (call decode_name packet pos scratch))
+      (if (lt anext (const i64 0))
         (do (set ok (const bool false)))
-        (do (set pos (cast wrap u64 trn))))
+        (do
+          (let anp (cast wrap u64 anext))
+          (if (gt (add anp (const u64 10)) n)
+            (do (set ok (const bool false)))
+            (do
+              (let atype (call read_u16_be packet anp))
+              (let aclass (call read_u16_be packet (add anp (const u64 2))))
+              (let attl (call read_u32_be packet (add anp (const u64 4))))
+              (let ardlen (call read_u16_be packet (add anp (const u64 8))))
+              (let ar_end (add (add anp (const u64 10)) ardlen))
+              (if (gt ar_end n)
+                (do (set ok (const bool false)))
+                (do
+                  (if (eq atype (const u64 41))
+                    (do
+                      (if (not opt_present)
+                        (do
+                          (set opt_present (const bool true))
+                          (set opt_payload aclass)
+                          (set opt_version (band (shr attl (const u64 16)) (const u64 255)))
+                          (set opt_ext (band (shr attl (const u64 24)) (const u64 255)))
+                          (set opt_flags (band attl (const u64 65535))))
+                        (do)))
+                    (do))
+                  (set pos ar_end)))))))
       (set tri (add tri (const u64 1)))))
     (if (not ok)
       (do
@@ -625,10 +755,15 @@
         (bytes.free h)
         (return (const i64 0)))
       (do))
+    (let full_rcode (bor (shl opt_ext (const u64 4)) rcode))
+    (let opt_packed (bor (band opt_payload (const u64 65535))
+                      (bor (shl (band opt_version (const u64 255)) (const u64 16))
+                        (bor (shl (band opt_ext (const u64 255)) (const u64 24))
+                             (shl (band opt_flags (const u64 65535)) (const u64 32))))))
     (let s1 (call store_u64 h (const u64 0) (call result_magic)))
     (let s2 (call store_u64 h (const u64 8) id))
     (let s3 (call store_u64 h (const u64 16) flags))
-    (let s4 (call store_u64 h (const u64 24) rcode))
+    (let s4 (call store_u64 h (const u64 24) full_rcode))
     (let s5 (call store_u64 h (const u64 32) qd))
     (let s6 (call store_u64 h (const u64 40) an))
     (let s7 (call store_u64 h (const u64 48) ns))
@@ -639,11 +774,14 @@
     (let s12 (call store_u64 h (const u64 88) qclass_v))
     (let s13 (call store_u64 h (const u64 96) parsed))
     (let s14 (call store_u64 h (const u64 104) min_ttl))
+    (let s15 (call store_u64 h (const u64 112)
+                (select opt_present (const u64 1) (const u64 0))))
+    (let s16 (call store_u64 h (const u64 120) opt_packed))
     (bytes.free scratch)
     (if (not (and (and (and s1 s2) (and s3 s4))
                   (and (and (and s5 s6) (and s7 s8))
                        (and (and (and s9 s10) (and s11 s12))
-                            (and s13 s14)))))
+                            (and (and s13 s14) (and s15 s16))))))
       (do
         (bytes.free h)
         (return (const i64 0)))
@@ -678,12 +816,69 @@
     (return (bytes.load_u64_le h (const u64 16) (const u64 0))))
 
   (fn result_rcode
-    (doc "response rcode (0 NoError, 2 ServFail, 3 NXDomain, ...); 0 for invalid handle")
+    (doc "response rcode; combined 12-bit RCODE when an EDNS(0) OPT extended-rcode high byte is present (0 NoError, 2 ServFail, 3 NXDomain, 16 BADVERS, ...); 0 for invalid handle")
     (params (h i64)) (ret u64) (effects alloc)
     (if (not (call valid_result h))
       (do (return (const u64 0)))
       (do))
     (return (bytes.load_u64_le h (const u64 24) (const u64 0))))
+
+  (fn result_extended_rcode
+    (doc "combined 12-bit response RCODE (header low 4 bits plus EDNS(0) OPT extended-rcode high byte when present); same as result_rcode")
+    (params (h i64)) (ret u64) (effects alloc)
+    (if (not (call valid_result h))
+      (do (return (const u64 0)))
+      (do))
+    (return (bytes.load_u64_le h (const u64 24) (const u64 0))))
+
+  (fn result_edns_present
+    (doc "true when the response carried an EDNS(0) OPT record in the additional section")
+    (params (h i64)) (ret bool) (effects alloc)
+    (if (not (call valid_result h))
+      (do (return (const bool false)))
+      (do))
+    (return (ne (bytes.load_u64_le h (const u64 112) (const u64 0)) (const u64 0))))
+
+  (fn result_edns_payload
+    (doc "EDNS(0) OPT CLASS field (UDP payload size advertised by the responder); 0 when absent/invalid")
+    (params (h i64)) (ret u64) (effects alloc)
+    (if (not (call valid_result h))
+      (do (return (const u64 0)))
+      (do))
+    (let packed (bytes.load_u64_le h (const u64 120) (const u64 0)))
+    (return (band packed (const u64 65535))))
+
+  (fn result_edns_version
+    (doc "EDNS version from the OPT TTL middle byte; 0 when absent/invalid or version 0")
+    (params (h i64)) (ret u64) (effects alloc)
+    (if (not (call valid_result h))
+      (do (return (const u64 0)))
+      (do))
+    (let packed (bytes.load_u64_le h (const u64 120) (const u64 0)))
+    (return (band (shr packed (const u64 16)) (const u64 255))))
+
+  (fn result_edns_ext_rcode
+    (doc "EDNS extended-rcode high byte from the OPT TTL top byte; 0 when absent/invalid")
+    (params (h i64)) (ret u64) (effects alloc)
+    (if (not (call valid_result h))
+      (do (return (const u64 0)))
+      (do))
+    (let packed (bytes.load_u64_le h (const u64 120) (const u64 0)))
+    (return (band (shr packed (const u64 24)) (const u64 255))))
+
+  (fn result_edns_flags
+    (doc "EDNS flags from the OPT TTL low 16 bits; 0 when absent/invalid")
+    (params (h i64)) (ret u64) (effects alloc)
+    (if (not (call valid_result h))
+      (do (return (const u64 0)))
+      (do))
+    (let packed (bytes.load_u64_le h (const u64 120) (const u64 0)))
+    (return (band (shr packed (const u64 32)) (const u64 65535))))
+
+  (fn result_edns_do
+    (doc "true when the response EDNS(0) DNSSEC OK (DO) flag bit is set; false absent/invalid")
+    (params (h i64)) (ret bool) (effects alloc)
+    (return (ne (band (call result_edns_flags h) (const u64 32768)) (const u64 0))))
 
   (fn result_truncated
     (doc "true when the TC (truncated) response flag is set")
@@ -951,7 +1146,9 @@
   ;   [0..64) header:
   ;     0 magic, 8 nameserver count (1..8), 16 attempts (1..8, default 2),
   ;     24 per-attempt timeout ms (0 = use caller timeout, max 600000),
-  ;     32 flags (bit0 rotate), 40 rotation counter, 48/56 reserved.
+  ;     32 flags (bit0 rotate), 40 rotation counter,
+  ;     48 EDNS packed (bit0 enabled, bits16..31 UDP payload, default 1232),
+  ;     56 TCP fallback (bit0 enabled, default 1).
   ;   [64..320) 8 nameserver slots of 32 bytes:
   ;     0..15 IPv4 text bytes, 16 port, 24 text length.
 
@@ -1083,7 +1280,13 @@
     (let w4 (call store_u64 h (const u64 24) (const u64 0)))
     (let w5 (call store_u64 h (const u64 32) (const u64 0)))
     (let w6 (call store_u64 h (const u64 40) (const u64 0)))
-    (if (not (and (and w1 w2) (and (and w3 w4) (and w5 w6))))
+    ; offset 48: EDNS packed (bit0 enabled=1, bits16..31 payload=1232)
+    ; offset 56: TCP fallback (bit0 enabled=1)
+    (let def_edns (bor (const u64 1)
+                    (shl (cast wrap u64 (call edns_default_payload)) (const u64 16))))
+    (let w7 (call store_u64 h (const u64 48) def_edns))
+    (let w8 (call store_u64 h (const u64 56) (const u64 1)))
+    (if (not (and (and w1 w2) (and (and w3 w4) (and (and w5 w6) (and w7 w8)))))
       (do
         (bytes.free h)
         (return (const i64 0)))
@@ -1253,6 +1456,72 @@
       (do))
     (let flags (bytes.load_u64_le h (const u64 32) (const u64 0)))
     (return (ne (band flags (const u64 1)) (const u64 0))))
+
+  (fn resolver_edns_enabled
+    (doc "true when EDNS(0) OPT records are appended to resolver queries (default true)")
+    (params (h i64)) (ret bool) (effects alloc)
+    (if (not (call resolver_valid h))
+      (do (return (const bool false)))
+      (do))
+    (let v (bytes.load_u64_le h (const u64 48) (const u64 0)))
+    (return (ne (band v (const u64 1)) (const u64 0))))
+
+  (fn resolver_set_edns
+    (doc "enable/disable EDNS(0) OPT records for resolver queries; false on invalid handle")
+    (params (h i64) (enabled bool)) (ret bool) (effects alloc)
+    (if (not (call resolver_valid h))
+      (do (return (const bool false)))
+      (do))
+    (let old (bytes.load_u64_le h (const u64 48) (const u64 0)))
+    (let nxt (select enabled (bor old (const u64 1))
+                (band old (const u64 18446744073709551614))))
+    (return (call store_u64 h (const u64 48) nxt)))
+
+  (fn resolver_edns_payload
+    (doc "configured EDNS(0) UDP payload size (default 1232); 0 for invalid handle")
+    (params (h i64)) (ret u16) (effects alloc)
+    (if (not (call resolver_valid h))
+      (do (return (const u16 0)))
+      (do))
+    (let v (bytes.load_u64_le h (const u64 48) (const u64 0)))
+    (return (cast wrap u16 (band (shr v (const u64 16)) (const u64 65535)))))
+
+  (fn resolver_set_edns_payload
+    (doc "set the EDNS(0) UDP payload size (512..65535, default 1232); false on invalid handle/out of range")
+    (params (h i64) (payload u16)) (ret bool) (effects alloc)
+    (if (not (call resolver_valid h))
+      (do (return (const bool false)))
+      (do))
+    (let pu (cast wrap u32 payload))
+    (if (or (lt pu (cast wrap u32 (call edns_min_payload)))
+            (gt pu (cast wrap u32 (call edns_max_payload))))
+      (do (return (const bool false)))
+      (do))
+    (let old (bytes.load_u64_le h (const u64 48) (const u64 0)))
+    (let kept (band old (const u64 18446744069414649855)))
+    (let nxt (bor kept
+               (shl (band (cast wrap u64 pu) (const u64 65535)) (const u64 16))))
+    (return (call store_u64 h (const u64 48) nxt)))
+
+  (fn resolver_tcp_fallback
+    (doc "true when truncated (TC=1) UDP replies trigger DNS-over-TCP retry (default true)")
+    (params (h i64)) (ret bool) (effects alloc)
+    (if (not (call resolver_valid h))
+      (do (return (const bool false)))
+      (do))
+    (let v (bytes.load_u64_le h (const u64 56) (const u64 0)))
+    (return (ne (band v (const u64 1)) (const u64 0))))
+
+  (fn resolver_set_tcp_fallback
+    (doc "enable/disable DNS-over-TCP retry for truncated replies; false on invalid handle")
+    (params (h i64) (enabled bool)) (ret bool) (effects alloc)
+    (if (not (call resolver_valid h))
+      (do (return (const bool false)))
+      (do))
+    (let old (bytes.load_u64_le h (const u64 56) (const u64 0)))
+    (let nxt (select enabled (bor old (const u64 1))
+                (band old (const u64 18446744073709551614))))
+    (return (call store_u64 h (const u64 56) nxt)))
 
   (fn resolver_ip
     (doc "IPv4 of the first nameserver; empty for invalid resolver")
@@ -2015,7 +2284,7 @@
 
   ; --- async query API ---
 
-  (fn finish_or_fail
+  (fn dns_finish_or_fail
     (private)
     (params (loop i64) (op i64) (result i64) (err i64)) (ret i64) (effects io alloc)
     (if (call op_finish loop op result err)
@@ -2024,17 +2293,20 @@
         (let cancelled (call op_cancel loop op))
         (return (const i64 -1)))))
 
-  (fn submit_query
-    (doc "submit an async DNS query over a connected UDP socket with op deadline; returns op id or -1")
+  (fn submit_query_impl
+    (private)
     (params (loop i64) (resolver_ip string) (resolver_port u32) (host string)
-            (qtype u16) (token u64) (timeout_ms i64))
+            (qtype u16) (token u64) (timeout_ms i64) (edns bool) (payload u32))
     (ret i64) (effects io alloc)
     (let op (call op_begin loop (call kind_query) token timeout_ms))
     (if (lt op (const i64 0))
       (do (return (const i64 -1)))
       (do))
     (let qid (cast wrap u16 (band (cast wrap u64 op) (const u64 65535))))
-    (let pkt (call build_query qid host qtype))
+    (let pkt "")
+    (if edns
+      (do (set pkt (call build_query_edns qid host qtype (cast wrap u16 payload))))
+      (do (set pkt (call build_query qid host qtype))))
     (if (eq (str.len pkt) (const u64 0))
       (do
         (let cancelled (call op_cancel loop op))
@@ -2044,13 +2316,13 @@
     (if (lt fd (const i64 0))
       (do
         (let e (call last_errno))
-        (return (call finish_or_fail loop op (const i64 -1) e)))
+        (return (call dns_finish_or_fail loop op (const i64 -1) e)))
       (do))
     (if (not (call connect_peer fd resolver_ip resolver_port))
       (do
         (let e2 (call last_errno))
         (call close fd)
-        (return (call finish_or_fail loop op (const i64 -1) e2)))
+        (return (call dns_finish_or_fail loop op (const i64 -1) e2)))
       (do))
     (let sent (call send fd pkt))
     (let plen (cast wrap i64 (str.len pkt)))
@@ -2059,26 +2331,26 @@
         (let es (call last_errno))
         (call close fd)
         (let err (select (lt sent (const i64 0)) es (call einval)))
-        (return (call finish_or_fail loop op (const i64 -1) err)))
+        (return (call dns_finish_or_fail loop op (const i64 -1) err)))
       (do))
     (let buf (bytes.new (call max_udp_packet)))
     (if (le buf (const i64 0))
       (do
         (call close fd)
-        (return (call finish_or_fail loop op (const i64 -1) (call einval))))
+        (return (call dns_finish_or_fail loop op (const i64 -1) (call einval))))
       (do))
     (if (not (bytes.set_len buf (call max_udp_packet)))
       (do
         (bytes.free buf)
         (call close fd)
-        (return (call finish_or_fail loop op (const i64 -1) (call einval))))
+        (return (call dns_finish_or_fail loop op (const i64 -1) (call einval))))
       (do))
     (if (not (call add_fd loop fd (call event_read) (cast wrap u64 op)))
       (do
         (let e3 (call last_errno))
         (bytes.free buf)
         (call close fd)
-        (return (call finish_or_fail loop op (const i64 -1) e3)))
+        (return (call dns_finish_or_fail loop op (const i64 -1) e3)))
       (do))
     (if (not (call op_set_aux loop op (cast wrap u64 fd) (cast wrap u64 buf)
                                (cast wrap u64 qid) (const u64 5)))
@@ -2086,12 +2358,28 @@
         (let rf (call remove_fd loop fd))
         (bytes.free buf)
         (call close fd)
-        (return (call finish_or_fail loop op (const i64 -1) (call einval))))
+        (return (call dns_finish_or_fail loop op (const i64 -1) (call einval))))
       (do))
     (return op))
 
+  (fn submit_query
+    (doc "submit an async DNS query over a connected UDP socket with op deadline (no EDNS); returns op id or -1")
+    (params (loop i64) (resolver_ip string) (resolver_port u32) (host string)
+            (qtype u16) (token u64) (timeout_ms i64))
+    (ret i64) (effects io alloc)
+    (return (call submit_query_impl loop resolver_ip resolver_port host qtype
+              token timeout_ms (const bool false) (const u32 0))))
+
+  (fn submit_query_edns
+    (doc "submit an async DNS query with an EDNS(0) OPT record (payload_size 512..65535, default 1232) over a connected UDP socket; returns op id or -1")
+    (params (loop i64) (resolver_ip string) (resolver_port u32) (host string)
+            (qtype u16) (token u64) (timeout_ms i64) (payload_size u16))
+    (ret i64) (effects io alloc)
+    (return (call submit_query_impl loop resolver_ip resolver_port host qtype
+              token timeout_ms (const bool true) (cast wrap u32 payload_size))))
+
   (fn submit_query_with
-    (doc "submit an async query using the first nameserver of a resolver config; returns op id or -1")
+    (doc "submit an async query using the first nameserver of a resolver config (applying its EDNS(0) setting); returns op id or -1")
     (params (loop i64) (resolver i64) (host string) (qtype u16) (token u64)
             (timeout_ms i64))
     (ret i64) (effects io alloc)
@@ -2102,7 +2390,7 @@
               token timeout_ms)))
 
   (fn submit_query_with_index
-    (doc "submit an async query using nameserver idx of a resolver config; returns op id or -1")
+    (doc "submit an async query using nameserver idx of a resolver config (applying its EDNS(0) setting); returns op id or -1")
     (params (loop i64) (resolver i64) (idx u64) (host string) (qtype u16)
             (token u64) (timeout_ms i64))
     (ret i64) (effects io alloc)
@@ -2114,7 +2402,10 @@
       (do))
     (let ip (call resolver_nameserver_ip resolver idx))
     (let port (call resolver_nameserver_port resolver idx))
-    (return (call submit_query loop ip port host qtype token timeout_ms)))
+    (let edns_on (call resolver_edns_enabled resolver))
+    (let payload (cast wrap u32 (call resolver_edns_payload resolver)))
+    (return (call submit_query_impl loop ip port host qtype token timeout_ms
+              edns_on payload)))
 
   (fn op_response
     (doc "raw DNS response bytes of a completed successful query op; empty otherwise")
@@ -2176,13 +2467,23 @@
       (do))
     (return r))
 
-  (fn query_raw_once
+  (fn dns_set_errno
+    (private)
+    (params (code i64)) (ret unit) (effects io alloc)
+    (let old (call os_set_errno code))
+    (return (const unit)))
+
+  (fn query_ex_raw
     (private)
     (params (loop i64) (ip string) (port u32) (host string) (qtype u16)
-            (timeout_ms i64)) (ret string) (effects io alloc)
-    (let op (call submit_query loop ip port host qtype (const u64 0) timeout_ms))
+            (timeout_ms i64) (edns bool) (payload u32) (allow_tcp bool))
+    (ret string) (effects io alloc)
+    (let op (call submit_query_impl loop ip port host qtype (const u64 0)
+              timeout_ms edns payload))
     (if (lt op (const i64 0))
-      (do (return ""))
+      (do
+        (call dns_set_errno (call einval))
+        (return ""))
       (do))
     (let tries (const u64 0))
     (let running (const bool true))
@@ -2198,47 +2499,111 @@
         (do (set running (const bool false))))
       (set tries (add tries (const u64 1)))))
     (if (ne (call op_state loop op) (const u32 2))
-      (do (return ""))
+      (do
+        (call dns_set_errno (call eio))
+        (return ""))
       (do))
-    (if (ne (call op_error loop op) (const i64 0))
-      (do (return ""))
+    (let oe (call op_error loop op))
+    (if (ne oe (const i64 0))
+      (do
+        (call dns_set_errno oe)
+        (return ""))
       (do))
     (if (le (call op_result loop op) (const i64 0))
-      (do (return ""))
+      (do
+        (call dns_set_errno (call dns_tcp_err_protocol))
+        (return ""))
       (do))
     (let raw (call op_response loop op))
     (if (eq (str.len raw) (const u64 0))
-      (do (return ""))
+      (do
+        (call dns_set_errno (call dns_tcp_err_protocol))
+        (return ""))
       (do))
     (let r (call parse_response raw))
     (if (le r (const i64 0))
-      (do (return ""))
+      (do
+        (call dns_set_errno (call dns_tcp_err_protocol))
+        (return ""))
       (do))
     (let expected (band (call op_aux loop op (const u64 2)) (const u64 65535)))
     (let id_ok (eq (call result_id r) expected))
+    (let trunc (call result_truncated r))
     (call result_free r)
-    (if id_ok
-      (do (return raw))
+    (if (not id_ok)
+      (do
+        (call dns_set_errno (call dns_tcp_err_protocol))
+        (return ""))
       (do))
-    (return ""))
+    (if (and trunc allow_tcp)
+      (do
+        (let qid (cast wrap u16 expected))
+        (let pkt "")
+        (if edns
+          (do (set pkt (call build_query_edns qid host qtype (cast wrap u16 payload))))
+          (do (set pkt (call build_query qid host qtype))))
+        (if (eq (str.len pkt) (const u64 0))
+          (do
+            (call dns_set_errno (call einval))
+            (return ""))
+          (do))
+        (let tcp_raw (call tcp_query_raw loop ip port pkt timeout_ms))
+        (if (eq (str.len tcp_raw) (const u64 0))
+          (do (return ""))
+          (do))
+        (let tr (call parse_response tcp_raw))
+        (if (le tr (const i64 0))
+          (do
+            (call dns_set_errno (call dns_tcp_err_protocol))
+            (return ""))
+          (do))
+        (let tid_ok (eq (call result_id tr) expected))
+        (call result_free tr)
+        (if (not tid_ok)
+          (do
+            (call dns_set_errno (call dns_tcp_err_protocol))
+            (return ""))
+          (do))
+        (call dns_set_errno (const i64 0))
+        (return tcp_raw))
+      (do))
+    (call dns_set_errno (const i64 0))
+    (return raw))
+
+  (fn query_raw_once
+    (private)
+    (params (loop i64) (ip string) (port u32) (host string) (qtype u16)
+            (timeout_ms i64)) (ret string) (effects io alloc)
+    (return (call query_ex_raw loop ip port host qtype timeout_ms
+              (const bool true) (cast wrap u32 (call edns_default_payload))
+              (const bool true))))
 
   (fn query_with_fallback_raw
     (private)
     (params (loop i64) (resolver i64) (host string) (qtype u16)
             (timeout_ms i64)) (ret string) (effects io alloc)
     (if (not (call resolver_valid resolver))
-      (do (return ""))
+      (do
+        (call dns_set_errno (call einval))
+        (return ""))
       (do))
     (let n (call resolver_nameserver_count resolver))
     (if (eq n (const u64 0))
-      (do (return ""))
+      (do
+        (call dns_set_errno (call einval))
+        (return ""))
       (do))
     (let attempts (call resolver_attempts resolver))
     (if (eq attempts (const u64 0))
-      (do (return ""))
+      (do
+        (call dns_set_errno (call einval))
+        (return ""))
       (do))
     (let configured (call resolver_timeout_ms resolver))
     (let per_to (select (gt configured (const i64 0)) configured timeout_ms))
+    (let edns_on (call resolver_edns_enabled resolver))
+    (let payload (cast wrap u32 (call resolver_edns_payload resolver)))
+    (let tcp_on (call resolver_tcp_fallback resolver))
     (let start (const u64 0))
     (if (call resolver_rotate resolver)
       (do
@@ -2257,7 +2622,8 @@
                    (err) (const u64 0)))
         (let ip (call resolver_nameserver_ip resolver idx))
         (let port (call resolver_nameserver_port resolver idx))
-        (let raw (call query_raw_once loop ip port host qtype per_to))
+        (let raw (call query_ex_raw loop ip port host qtype per_to
+                    edns_on payload tcp_on))
         (if (gt (str.len raw) (const u64 0))
           (do
             (let r (call parse_response raw))
@@ -2269,17 +2635,24 @@
                         (eq rc (cast wrap u64 (call rcode_nxdomain))))
                   (do (set found raw))
                   (do (set last_raw raw))))
-              (do)))
+              (do (call dns_set_errno (call dns_tcp_err_protocol)))))
           (do))
         (set j (add j (const u64 1)))))
       (set round (add round (const u64 1)))))
     (if (gt (str.len found) (const u64 0))
-      (do (return found))
+      (do
+        (call dns_set_errno (const i64 0))
+        (return found))
       (do))
-    (return last_raw))
+    (if (gt (str.len last_raw) (const u64 0))
+      (do
+        (call dns_set_errno (const i64 0))
+        (return last_raw))
+      (do))
+    (return ""))
 
   (fn resolve
-    (doc "convenience blocking-over-loop query: submit, poll until deadline/response and return parsed handle (0 on error/timeout/bad reply); completion record is left queued")
+    (doc "convenience blocking-over-loop query with default EDNS(0) payload 1232 and DNS-over-TCP retry on truncated replies: submit, poll until deadline/response and return parsed handle (0 on error/timeout/bad reply); completion record is left queued")
     (params (loop i64) (resolver_ip string) (resolver_port u32) (host string)
             (qtype u16) (timeout_ms i64))
     (ret i64) (effects io alloc)
@@ -2287,20 +2660,34 @@
     (if (eq (str.len raw) (const u64 0))
       (do (return (const i64 0)))
       (do))
-    (return (call parse_response raw)))
+    (let r (call parse_response raw))
+    (if (le r (const i64 0))
+      (do
+        (call dns_set_errno (call dns_tcp_err_protocol))
+        (return (const i64 0)))
+      (do))
+    (return r))
 
   (fn resolve_with
-    (doc "query using a resolver config: tries nameservers in order for resolver.attempts rounds (per-attempt timeout from resolver or argument), retries on timeout/transport/malformed/SERVFAIL, returns parsed result handle or 0")
+    (doc "query using a resolver config: EDNS(0) per config, DNS-over-TCP retry for truncated replies when enabled, tries nameservers in order for resolver.attempts rounds (per-attempt timeout from resolver or argument), retries on timeout/transport/malformed/SERVFAIL, returns parsed result handle or 0 with last_errno() reporting the mapped failure")
     (params (loop i64) (resolver i64) (host string) (qtype u16) (timeout_ms i64))
     (ret i64) (effects io alloc)
     (if (not (call resolver_valid resolver))
-      (do (return (const i64 0)))
+      (do
+        (call dns_set_errno (call einval))
+        (return (const i64 0)))
       (do))
     (let raw (call query_with_fallback_raw loop resolver host qtype timeout_ms))
     (if (eq (str.len raw) (const u64 0))
       (do (return (const i64 0)))
       (do))
-    (return (call parse_response raw)))
+    (let r (call parse_response raw))
+    (if (le r (const i64 0))
+      (do
+        (call dns_set_errno (call dns_tcp_err_protocol))
+        (return (const i64 0)))
+      (do))
+    (return r))
 
   (fn resolve_follow
     (doc "resolve A/AAAA following CNAME answer chains up to max_hops (0 = default 8, max 16); returns the final result handle or 0 on loop/hop limit/error")

@@ -1,0 +1,410 @@
+(anl 1
+  (module anio.dns_tcp)
+
+  (import "anio.anl"
+    (only op_state op_result op_error op_cancel poll))
+  (import "anio_tcp.anl" (only socket_v4 close))
+  (import "anio_op_tcp.anl"
+    (only submit_connect submit_send submit_recv op_data))
+  (import "std/os.anl"
+    (only (errno os_errno)
+          (set_errno os_set_errno)))
+  (import "std/errno.anl" (only einval eio))
+  (import "std/time.anl" (only monotonic_ns))
+
+  ; DNS over TCP (RFC 1035 §4.2.2 / RFC 7766) transport helper.
+  ;
+  ; A query is sent to the same IPv4 nameserver as a 2-byte big-endian length
+  ; prefix followed by the DNS message. The response is read as a 2-byte
+  ; length prefix plus exactly that many bytes (the 2-byte protocol limit is
+  ; max_response() = 65535; no message can exceed it). The connection is always
+  ; closed before returning.
+  ;
+  ; The exchange is driven on the caller's anio loop with the asynchronous
+  ; connect/send/recv action ops from anio.op_tcp, so the epoll backend,
+  ; the io_uring backend and ANIO_IO_URING_DISABLE=1 epoll-fallback loops use
+  ; the same readiness/op-model path with per-op deadlines covering connect,
+  ; write and read phases (timeout_ms == 0 means no deadline). Failure codes
+  ; are stored in last_errno() (also exported through the anio.dns surface):
+  ;   0        success
+  ;   110      deadline expiry during connect/send/recv (anio.err_timeout())
+  ;   > 0      OS errno from socket/connect/send/recv (for example
+  ;            ECONNREFUSED 111, ECONNRESET 104, EPIPE 32, EINVAL 22)
+  ;   100101   err_protocol(): malformed/truncated length prefix (short prefix
+  ;            or short response body) or zero-length response frame
+  ;   100102   err_closed(): peer closed before sending any response byte
+  ;   100103   err_too_large(): query exceeds the 65535-byte framing limit
+  ;
+  ; Empty query_packet, port > 65535 and invalid loop arguments fail with
+  ; EINVAL; query frames larger than max_response() fail with err_too_large().
+
+  (fn max_response
+    (doc "maximum DNS-over-TCP message size accepted from the 2-byte length prefix (65535)")
+    (params) (ret u64) (effects)
+    (return (const u64 65535)))
+
+  (fn err_timeout
+    (doc "DNS-over-TCP timeout error code (110, matches anio.err_timeout)")
+    (params) (ret i64) (effects)
+    (return (const i64 110)))
+
+  (fn err_protocol
+    (doc "DNS-over-TCP framing error: malformed/truncated length prefix, zero length or short response body (100101)")
+    (params) (ret i64) (effects)
+    (return (const i64 100101)))
+
+  (fn err_closed
+    (doc "DNS-over-TCP peer closed before sending any response byte (100102)")
+    (params) (ret i64) (effects)
+    (return (const i64 100102)))
+
+  (fn err_too_large
+    (doc "DNS-over-TCP query/response exceeds the 65535-byte framing limit (100103)")
+    (params) (ret i64) (effects)
+    (return (const i64 100103)))
+
+  (fn map_error
+    (doc "normalize a DNS-over-TCP failure code: 0 ok, 110 timeout, positive OS/protocol errno, non-positive becomes EIO")
+    (params (code i64)) (ret i64) (effects)
+    (if (eq code (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (if (eq code (call err_timeout))
+      (do (return (call err_timeout)))
+      (do))
+    (if (gt code (const i64 0))
+      (do (return code))
+      (do))
+    (return (call eio)))
+
+  (fn error_name
+    (doc "stable name for a DNS-over-TCP failure code (success/timeout/connection_refused/connection_reset/broken_pipe/invalid_argument/io_failed/tcp_protocol/tcp_peer_closed/tcp_response_too_large/unknown)")
+    (params (code i64)) (ret string) (effects)
+    (if (eq code (const i64 0)) (do (return "success")) (do))
+    (if (eq code (const i64 110)) (do (return "timeout")) (do))
+    (if (eq code (const i64 111)) (do (return "connection_refused")) (do))
+    (if (eq code (const i64 104)) (do (return "connection_reset")) (do))
+    (if (eq code (const i64 32)) (do (return "broken_pipe")) (do))
+    (if (eq code (const i64 22)) (do (return "invalid_argument")) (do))
+    (if (eq code (const i64 5)) (do (return "io_failed")) (do))
+    (if (eq code (const i64 9)) (do (return "bad_fd")) (do))
+    (if (eq code (const i64 11)) (do (return "try_again")) (do))
+    (if (eq code (const i64 12)) (do (return "out_of_memory")) (do))
+    (if (eq code (const i64 101)) (do (return "network_unreachable")) (do))
+    (if (eq code (const i64 103)) (do (return "connection_aborted")) (do))
+    (if (eq code (const i64 113)) (do (return "host_unreachable")) (do))
+    (if (eq code (const i64 100101)) (do (return "tcp_protocol")) (do))
+    (if (eq code (const i64 100102)) (do (return "tcp_peer_closed")) (do))
+    (if (eq code (const i64 100103)) (do (return "tcp_response_too_large")) (do))
+    (return "unknown"))
+
+  ; --- byte/string helpers ---
+
+  (fn tcp_read_u16_be
+    (private)
+    (params (s string) (off u64)) (ret u64) (effects)
+    (let hi (cast wrap u64 (str.byte_at s off)))
+    (let lo (cast wrap u64 (str.byte_at s (add off (const u64 1)))))
+    (return (bor (shl hi (const u64 8)) lo)))
+
+  ; --- deadline helpers ---
+
+  (fn tcp_deadline_from_ms
+    (private)
+    (params (timeout_ms i64)) (ret u64) (effects io alloc)
+    (if (le timeout_ms (const i64 0))
+      (do (return (const u64 0)))
+      (do))
+    (let now (call monotonic_ns))
+    (let ms (cast wrap u64 timeout_ms))
+    (let delta (mul.sat ms (const u64 1000000)))
+    (return (add.sat now delta)))
+
+  ; Remaining milliseconds before deadline: 0 = no deadline, -1 = expired.
+  (fn tcp_remaining_ms
+    (private)
+    (params (deadline u64)) (ret i64) (effects io alloc)
+    (if (eq deadline (const u64 0))
+      (do (return (const i64 0)))
+      (do))
+    (let now (call monotonic_ns))
+    (if (ge now deadline)
+      (do (return (const i64 -1)))
+      (do))
+    (let diff (sub deadline now))
+    (let q (match (div diff (const u64 1000000)) (ok v) v (err) (const u64 0)))
+    (let r (match (rem diff (const u64 1000000)) (ok v) v (err) (const u64 0)))
+    (let inc (select (gt r (const u64 0)) (const u64 1) (const u64 0)))
+    (let ms (add.sat q inc))
+    (return (cast wrap i64 ms)))
+
+  (fn tcp_set_errnum
+    (private)
+    (params (code i64)) (ret unit) (effects io alloc)
+    (let old (call os_set_errno code))
+    (return (const unit)))
+
+  (fn tcp_fail_close
+    (private)
+    (params (fd i64) (code i64)) (ret string) (effects io alloc)
+    (let norm (call map_error code))
+    (if (ge fd (const i64 0))
+      (do (call close fd))
+      (do))
+    (call tcp_set_errnum norm)
+    (return ""))
+
+  ; --- operation wait helper ---
+
+  (fn tcp_wait_op
+    (private)
+    (params (loop i64) (op i64)) (ret bool) (effects io alloc)
+    (if (lt op (const i64 0))
+      (do (return (const bool false)))
+      (do))
+    (let running (const bool true))
+    (let tries (const u64 0))
+    ; poll(-1) blocks until the op completes, its deadline expires, or another
+    ; loop event wakes the loop; the iteration bound only guards against a
+    ; pathological stream of unrelated wakeups.
+    (while (and running (lt tries (const u64 100000))) (do
+      (if (eq (call op_state loop op) (const u32 1))
+        (do
+          (let p (call poll loop (const i64 -1)))
+          (if (lt p (const i64 0))
+            (do
+              (let cancelled (call op_cancel loop op))
+              (set running (const bool false)))
+            (do)))
+        (do (set running (const bool false))))
+      (set tries (add tries (const u64 1)))))
+    (if (eq (call op_state loop op) (const u32 2))
+      (do (return (const bool true)))
+      (do))
+    (if (eq (call op_state loop op) (const u32 1))
+      (do (let cancelled2 (call op_cancel loop op)))
+      (do))
+    (return (const bool false)))
+
+  ; Read one chunk (up to rem bytes) through an async recv op sharing deadline.
+  ; Returns non-empty bytes on success, "" on failure with last_errno() set.
+  (fn tcp_recv_chunk
+    (private)
+    (params (loop i64) (fd i64) (rem u64) (got u64) (deadline u64))
+    (ret string) (effects io alloc)
+    (let tmo (call tcp_remaining_ms deadline))
+    (if (lt tmo (const i64 0))
+      (do
+        (call tcp_set_errnum (call err_timeout))
+        (return ""))
+      (do))
+    (let op (call submit_recv loop fd rem (const u64 0) tmo))
+    (if (lt op (const i64 0))
+      (do
+        (call tcp_set_errnum (call einval))
+        (return ""))
+      (do))
+    (if (not (call tcp_wait_op loop op))
+      (do
+        (call tcp_set_errnum (call eio))
+        (return ""))
+      (do))
+    (let e (call op_error loop op))
+    (if (ne e (const i64 0))
+      (do
+        (call tcp_set_errnum e)
+        (return ""))
+      (do))
+    (let r (call op_result loop op))
+    (if (lt r (const i64 0))
+      (do
+        (call tcp_set_errnum (call eio))
+        (return ""))
+      (do))
+    (if (eq r (const i64 0))
+      (do
+        (let ce (select (eq got (const u64 0))
+                   (call err_closed) (call err_protocol)))
+        (call tcp_set_errnum ce)
+        (return ""))
+      (do))
+    (let chunk (call op_data loop op))
+    (let n (str.len chunk))
+    (if (or (eq n (const u64 0))
+            (or (gt n rem) (ne n (cast wrap u64 r))))
+      (do
+        (call tcp_set_errnum (call err_protocol))
+        (return ""))
+      (do))
+    (return chunk))
+
+  ; Read one length-prefixed DNS-over-TCP response sharing the query
+  ; deadline. The first recv may already carry the 2-byte length prefix plus
+  ; the complete response (the normal case for small DNS replies); extra recv
+  ; ops are issued only until 2 + length bytes have arrived. Returns the DNS
+  ; message body (without the length prefix) or "" on failure with
+  ; last_errno() set: timeout (110), peer-closed before any byte
+  ; (err_closed), malformed/truncated framing (err_protocol), or the
+  ; underlying positive OS errno.
+  (fn tcp_recv_frame
+    (private)
+    (params (loop i64) (fd i64) (deadline u64)) (ret string)
+    (effects io alloc)
+    (let maxf (add (call max_response) (const u64 2)))
+    (let acc (bytes.new maxf))
+    (if (le acc (const i64 0))
+      (do
+        (call tcp_set_errnum (call eio))
+        (return ""))
+      (do))
+    (let got (const u64 0))
+    (let rlen (const u64 0))
+    (let have_len (const bool false))
+    (let ok (const bool true))
+    (let done (const bool false))
+    (while (and ok (not done)) (do
+      (let need_more (const bool false))
+      (if have_len
+        (do
+          (if (lt got (add (const u64 2) rlen))
+            (do (set need_more (const bool true)))
+            (do)))
+        (do
+          (if (lt got (const u64 2))
+            (do (set need_more (const bool true)))
+            (do))))
+      (if (not need_more)
+        (do (set done (const bool true)))
+        (do
+          (let rem (sub maxf got))
+          (let chunk (call tcp_recv_chunk loop fd rem got deadline))
+          (let n (str.len chunk))
+          (if (eq n (const u64 0))
+            (do (set ok (const bool false)))
+            (do
+              (if (bytes.append_str acc chunk)
+                (do
+                  (set got (add got n))
+                  (if (and (not have_len) (ge got (const u64 2)))
+                    (do
+                      (let pfx (bytes.slice_to_string acc (const u64 0) (const u64 2)))
+                      (let l (call tcp_read_u16_be pfx (const u64 0)))
+                      (if (eq l (const u64 0))
+                        (do
+                          (set ok (const bool false))
+                          (call tcp_set_errnum (call err_protocol)))
+                        (do
+                          (if (gt l (call max_response))
+                            (do
+                              (set ok (const bool false))
+                              (call tcp_set_errnum (call err_too_large)))
+                            (do
+                              (set rlen l)
+                              (set have_len (const bool true)))))))
+                    (do)))
+                (do
+                  (set ok (const bool false))
+                  (call tcp_set_errnum (call eio))))))))))
+    (if (not ok)
+      (do
+        (bytes.free acc)
+        (return ""))
+      (do))
+    (let body (bytes.slice_to_string acc (const u64 2) rlen))
+    (bytes.free acc)
+    (return body))
+
+  ; --- public query helper ---
+
+  (fn query_tcp
+    (doc "send a DNS query packet to an IPv4 nameserver over TCP with the 2-byte length prefix, read one length-prefixed response (cap 65535), close the connection; returns the raw DNS response (without prefix) or empty string on failure with last_errno() set to a stable mapped code (see error_name/map_error)")
+    (params (loop i64) (ip string) (port u32) (query_packet string)
+            (timeout_ms i64))
+    (ret string) (effects io alloc)
+    (let qlen (str.len query_packet))
+    (if (eq qlen (const u64 0))
+      (do
+        (call tcp_set_errnum (call einval))
+        (return ""))
+      (do))
+    (if (gt qlen (call max_response))
+      (do
+        (call tcp_set_errnum (call err_too_large))
+        (return ""))
+      (do))
+    (if (gt port (const u32 65535))
+      (do
+        (call tcp_set_errnum (call einval))
+        (return ""))
+      (do))
+    (let deadline (call tcp_deadline_from_ms timeout_ms))
+    (let fd (call socket_v4))
+    (if (lt fd (const i64 0))
+      (do
+        (let se (call os_errno))
+        (call tcp_set_errnum (call map_error se))
+        (return ""))
+      (do))
+    (let cto (call tcp_remaining_ms deadline))
+    (if (lt cto (const i64 0))
+      (do (return (call tcp_fail_close fd (call err_timeout))))
+      (do))
+    (let cop (call submit_connect loop fd ip port (const u64 0) cto))
+    (if (lt cop (const i64 0))
+      (do (return (call tcp_fail_close fd (call einval))))
+      (do))
+    (if (not (call tcp_wait_op loop cop))
+      (do (return (call tcp_fail_close fd (call eio))))
+      (do))
+    (let ce (call op_error loop cop))
+    (if (ne ce (const i64 0))
+      (do (return (call tcp_fail_close fd ce)))
+      (do))
+    (let flen (add qlen (const u64 2)))
+    (let out (bytes.new flen))
+    (if (le out (const i64 0))
+      (do (return (call tcp_fail_close fd (call eio))))
+      (do))
+    (let hi (cast wrap u32 (band (shr qlen (const u64 8)) (const u64 255))))
+    (let lo (cast wrap u32 (band qlen (const u64 255))))
+    (let aok (bytes.append_u8 out hi))
+    (let bok (bytes.append_u8 out lo))
+    (let cok (bytes.append_str out query_packet))
+    (if (not (and aok (and bok cok)))
+      (do
+        (bytes.free out)
+        (return (call tcp_fail_close fd (call einval))))
+      (do))
+    (let frame (bytes.to_string out))
+    (bytes.free out)
+    (let sto (call tcp_remaining_ms deadline))
+    (if (lt sto (const i64 0))
+      (do (return (call tcp_fail_close fd (call err_timeout))))
+      (do))
+    (let sop (call submit_send loop fd frame (const u64 0) sto))
+    (if (lt sop (const i64 0))
+      (do (return (call tcp_fail_close fd (call einval))))
+      (do))
+    (if (not (call tcp_wait_op loop sop))
+      (do (return (call tcp_fail_close fd (call eio))))
+      (do))
+    (let send_err (call op_error loop sop))
+    (if (ne send_err (const i64 0))
+      (do (return (call tcp_fail_close fd send_err)))
+      (do))
+    (if (ne (call op_result loop sop) (cast wrap i64 flen))
+      (do (return (call tcp_fail_close fd (call err_protocol))))
+      (do))
+    ; read the 2-byte length-prefixed response (prefix + body in the same
+    ; recv when the peer sends the frame together)
+    (let body (call tcp_recv_frame loop fd deadline))
+    (if (eq (str.len body) (const u64 0))
+      (do
+        (let be (call os_errno))
+        (let fe (select (gt be (const i64 0)) be (call err_protocol)))
+        (return (call tcp_fail_close fd fe)))
+      (do))
+    (call close fd)
+    (call tcp_set_errnum (const i64 0))
+    (return body))
+)
