@@ -1840,6 +1840,18 @@
     (if (eq end (const u64 0))
       (do (return ""))
       (do))
+    ;; Fast path: already lowercase canonical form needs no allocation/copy.
+    (let needs_lower (const bool false))
+    (let j (const u64 0))
+    (while (lt j end) (do
+      (let bj (cast wrap u32 (str.byte_at host j)))
+      (if (and (ge bj (const u32 65)) (le bj (const u32 90)))
+        (do (set needs_lower (const bool true)))
+        (do))
+      (set j (add j (const u64 1)))))
+    (if (and (not needs_lower) (eq end n))
+      (do (return host))
+      (do))
     (let h (bytes.new (add end (const u64 1))))
     (if (le h (const i64 0))
       (do (return ""))
