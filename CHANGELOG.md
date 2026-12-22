@@ -43,6 +43,31 @@ Entries are generated from conventional commit subjects.
   overridable with `ANIO_BENCH_REBUILD=1`) so repeated harness/test runs reuse
   up-to-date binaries, and `--results-dir DIR` output redirection (used by the
   smoke test so it does not clobber committed result artifacts).
+- Pure-AnLang Linux io_uring opt-in fire-and-forget `IOSQE_CQE_SKIP_SUCCESS`
+  slice (no C/C++ engine code, no AnLangCode `std.os` change): explicit
+  loop-option/API switch `uring_set_cqe_skip(loop, 0/1)` and
+  `uring_cqe_skip_enabled` on epoll/io_uring loops; fire-and-forget
+  `submit_nop_cqe_skip`, `submit_write_cqe_skip` and `submit_close_cqe_skip`
+  submissions (SQE flag `64`, capability bit `2`) that allocate no op or
+  request slot, emit no success completion/ready entry and never leave pending
+  ops/request slots; counters `uring_cqe_skip_requested`,
+  `uring_cqe_skip_submitted`, `uring_cqe_skip_rejected` and recorded last
+  rejection errno `uring_cqe_skip_error`/`uring_cqe_skip_last_error`; lazy
+  kernel capability probe `io_uring_cqe_skip_probe` plus kernel-unsupported
+  rejection degradation to normal non-skip submissions (probe failure,
+  `ANIO_IO_URING_CQE_SKIP_FORCE_ERRNO`/`ANIO_IO_URING_CQE_SKIP_DISABLE=1`
+  diagnostics and async `EINVAL`/`ENOSYS`/`EOPNOTSUPP` CQE resubmission) with
+  silent reaping of degraded completions; epoll and
+  `ANIO_IO_URING_DISABLE=1` fallback parity with identical counters/semantics;
+  bounded retained staging/metadata tables released by `loop_free`; facade
+  forwarders in module `anio.uring`. Added
+  `tests/anio_uring_cqe_skip_smoke.py` and `make uring-cqe-skip-test`
+  (interpreter + native parity, native ASan/LSan, positive NOP/write/close,
+  forced rejection degradation, boundary/negative validation, 70-NOP metadata
+  wrap, `/proc/self/fd` leak checks, raw `URING_CQE_SKIP_PASS case=...` and
+  `URING_CQE_SKIP_OK` markers); updated `docs/API.md`, `docs/STABLE_API.md`,
+  `docs/OP_MODEL.md`, `docs/ROADMAP.md` and `CHANGELOG.md` (this file).
+
 - Pure-AnLang `anio.simd` SIMD scan/copy slice (no C/C++ engine code, no
   AnLangCode `std.os` signature change): new stateless module
   `src/anio_simd.anl` with `u8x32`-based `find_byte`/`find_any`/`count_byte`,

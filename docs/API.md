@@ -20,9 +20,10 @@ batch/enter/submitted/coalesced/rejected counters, registered files/buffers,
 optional SQPOLL with idle/fallback handling, SINGLE_ISSUER, deferred taskrun
 and persistent multishot accept/recv with provided buffer ring, truthful
 per-operation fallback and explicit epoll fallback, and the bounded user-space
-adaptive busy-poll window) is exported by module `anio`; the
-multishot/provided-buffer, busy-poll and regular-file fixed-file subsets are
-also forwarded by module `anio.uring`. Regular-file
+adaptive busy-poll window, and the opt-in fire-and-forget
+`IOSQE_CQE_SKIP_SUCCESS` slice) is exported by module `anio`; the
+multishot/provided-buffer, busy-poll, fire-and-forget CQE-skip and
+regular-file fixed-file subsets are also forwarded by module `anio.uring`. Regular-file
 async operations (`anio.file`) additionally route `open`/`read`/`write`/
 `close`/`stat` through the raw opt ring (request kinds `25..29`,
 `IORING_OP_OPENAT`/`READ`/`WRITE`/`CLOSE`/`STATX`) when the loop backend is
@@ -385,6 +386,16 @@ probing; no caller should assume a host supports them.
 | `uring_batch_coalesced(loop) -> u64` | Total SQEs submitted beyond the first in one enter (coalesced enter calls avoided; `sum(max(0, submitted_per_enter - 1))`); `0` on epoll/IOCP/invalid/freed loops. |
 | `uring_batch_rejected(loop) -> u64` | Retryable batch submission rejections encountered (bounded `EINTR`/`EBUSY` retries, partial/short submissions and fatal submit failures); a rejected partial submission still submits remaining SQEs, and a fatal rejection leaves queued SQEs for the next flush. `0` on normal paths or epoll/IOCP/invalid/freed loops. |
 | `submit_nop(loop, token u64, deadline_ms i64) -> i64` | Submit an `IORING_OP_NOP` (raw opt ring when present, otherwise high-level ring); completion result/error 0 and ready event mask 2. Returns op id or `-1`. |
+| `uring_set_cqe_skip(loop i64, enabled u32) -> bool` | Explicit loop-option/API switch for fire-and-forget `IOSQE_CQE_SKIP_SUCCESS` submissions on valid epoll (`1`) and io_uring (`3`) loops (`enabled` `0`/`1`); `false`/`EINVAL` for other values, `false`/`EBADF` for invalid/freed loops, `false`/`ENOSYS` for IOCP loops. |
+| `uring_cqe_skip_enabled(loop i64) -> bool` | True when fire-and-forget CQE-skip is enabled on an epoll/io_uring loop; false otherwise. |
+| `uring_cqe_skip_requested(loop i64) -> u64` | Fire-and-forget CQE-skip submissions requested (accepted + rejected); `0` on invalid/freed/IOCP loops. |
+| `uring_cqe_skip_submitted(loop i64) -> u64` | Fire-and-forget submissions actually submitted with `IOSQE_CQE_SKIP_SUCCESS`; `0` on invalid/freed/IOCP loops. |
+| `uring_cqe_skip_rejected(loop i64) -> u64` | Fire-and-forget submissions whose skip flag was rejected/unsupported and degraded to normal submissions; `0` on invalid/freed/IOCP loops. |
+| `uring_cqe_skip_error(loop i64) -> i64`, `uring_cqe_skip_last_error(loop i64) -> i64` | Positive OS errno recorded for the last skip-flag rejection/degradation; `0` when none or invalid/freed/IOCP. |
+| `io_uring_cqe_skip_probe() -> i64` | Probe raw ring `IOSQE_CQE_SKIP_SUCCESS` support with a silent NOP + timeout CQE check; `0` available or positive errno (`ENOSYS` unavailable, `EOPNOTSUPP` flag ignored/unsupported). |
+| `submit_nop_cqe_skip(loop i64, token u64, deadline_ms i64) -> i64` | Fire-and-forget `IORING_OP_NOP` marker with `IOSQE_CQE_SKIP_SUCCESS` (requires `uring_set_cqe_skip(loop, 1)`). Allocates no op/request slot and emits no completion/ready entry on success; degrades to a normal non-skip submission with recorded errno when unsupported. Returns a positive submission id (not an op id) or `-1`. |
+| `submit_write_cqe_skip(loop i64, fd i64, buf i64, len u64, offset u64, token u64, deadline_ms i64) -> i64` | Fire-and-forget write with `IOSQE_CQE_SKIP_SUCCESS` (requires the switch); payload staged into a loop-owned mapping retained until `loop_free`, no op/request slot or completion; epoll executes the write synchronously; degrades to normal submission with recorded errno when unsupported. Returns submission id or `-1` (`EBADF`/`EINVAL`/`ENOSYS`/`EAGAIN`). |
+| `submit_close_cqe_skip(loop i64, fd i64, token u64, deadline_ms i64) -> i64` | Fire-and-forget close with `IOSQE_CQE_SKIP_SUCCESS` (requires the switch); fd ownership transfers to the kernel/ring on io_uring submission or the fd closes immediately on epoll; no op/request slot or completion; degrades to normal submission with recorded errno when unsupported. Returns submission id or `-1` (`EBADF`/`EINVAL`/`ENOSYS`). |
 | `uring_register_file(loop, slot u32, fd i64) -> bool` | Register/update fixed-file slot 0..63 in the loop's 64-entry table (`fd < 0` clears; the table is enabled by default for io_uring loops and reused by the regular-file SQE path); false/errno on unsupported/invalid/update failure. |
 | `io_uring_file_fixed_probe() -> i64` | Probe raw `IORING_REGISTER_FILES` 64-slot fixed-file support; `0` available or positive errno (`ENOSYS` io_uring disabled, `EOPNOTSUPP` file/fixed route disabled or registration unsupported). |
 | `uring_file_fixed_slots() -> u32` | Fixed-file slot capacity constant (`64`) reused by the regular-file SQE route. |
@@ -411,6 +422,41 @@ probing; no caller should assume a host supports them.
 | `uring_multishot_fallback_error(loop) -> i64` | Positive OS errno recorded for the last multishot-to-per-op fallback (`ENOSYS`/`EINVAL`/`EOPNOTSUPP`); `0` when none/invalid/freed. |
 | `uring_multishot_accept_cqes(loop) -> u64`, `uring_multishot_recv_cqes(loop) -> u64` | Delivered multishot CQEs (including terminal CQEs). |
 | `uring_async_cancels(loop) -> u64` | `IORING_OP_ASYNC_CANCEL` SQEs queued for cancelled raw opt operations. |
+
+### io_uring fire-and-forget CQE_SKIP_SUCCESS (Linux, additive)
+
+This additive slice exposes `IOSQE_CQE_SKIP_SUCCESS` (SQE flag value `64`,
+`iosqe_cqe_skip_success()`, capability feature bit `2` via
+`uring_link_feature_skip_success()`) as an explicit opt-in loop switch for
+fire-and-forget submissions whose result is not awaited: NOP markers,
+fire-and-forget writes and close. `uring_set_cqe_skip(loop, 1)` enables it on
+epoll and io_uring loops (explicit epoll fallback loops created with
+`ANIO_IO_URING_DISABLE=1` keep identical semantics and counters); the switch
+defaults off and `submit_*_cqe_skip` returns `-1`/`ENOSYS` while off.
+`uring_cqe_skip_requested/submitted/rejected` record requested, actually
+flagged and degraded submissions (`requested == submitted + rejected` for
+successful calls), and `uring_cqe_skip_error`/`uring_cqe_skip_last_error`
+return the positive errno of the last rejection.
+
+Fire-and-forget submissions never allocate an operation or kernel request
+slot: they return a positive submission id (not an op id), emit no
+completion or ready entry on success, and leave `op_pending_count`,
+`io_uring_pending_requests`, `completion_count` and `ready_count` unchanged.
+Write payloads are copied into loop-owned host staging mappings retained in a
+bounded table (released by `loop_free`); closes transfer fd ownership on
+io_uring submit or close synchronously on epoll. Kernel-unsupported rejection
+(probe failure, `EIO`-style flag rejection CQE, diagnostic
+`ANIO_IO_URING_CQE_SKIP_FORCE_ERRNO`, or `ANIO_IO_URING_CQE_SKIP_DISABLE=1`)
+degrades the submission to a normal non-skip SQE (reaped silently via the
+reserved user_data `0xfffffffffffffffa`), increments `rejected`, and records
+the errno instead of failing or leaking request slots; a late async
+`EINVAL`/`ENOSYS`/`EOPNOTSUPP` CQE for a flagged request is resubmitted
+without the flag. `tests/anio_uring_cqe_skip_smoke.py`
+(`make uring-cqe-skip-test`) verifies positive NOP/write/close,
+rejection/degradation, switch/argument/fd/buffer/deadline boundaries,
+interpreter/native parity, epoll and `ANIO_IO_URING_DISABLE=1` fallback
+parity, `/proc/self/fd` leak checks and native ASan/LSan cleanliness with
+`URING_CQE_SKIP_PASS case=...` and `URING_CQE_SKIP_OK` markers.
 
 ### io_uring adaptive busy-poll window (Linux, additive)
 
@@ -521,7 +567,10 @@ completed to state `2` once the next linked completion proves they succeeded.
 `tests/anio_uring_link_smoke.py` (`make uring-link-test`) verifies positive
 chains, failure short-circuit at op 0/1, no success CQE for skip-success,
 boundary/negative validation, interpreter/native parity, explicit epoll
-fallback and sanitizer cleanliness.
+fallback and sanitizer cleanliness. The fire-and-forget opt-in slice above
+(`make uring-cqe-skip-test`) additionally verifies the explicit switch,
+recorded counters, kernel-unsupported degradation and zero op/request-slot
+leaks with epoll/`ANIO_IO_URING_DISABLE=1` parity.
 
 ## IOCP overlapped operations (Windows)
 
@@ -1081,7 +1130,8 @@ SQPOLL, multishot accept/recv and fallback reason introspection, plus the bounde
 user-space adaptive busy-poll window) is exported by module `anio` (see the
 Phase 2 subsection above); this facade forwards the multishot/provided-buffer
 subset, the link-chain / `IOSQE_CQE_SKIP_SUCCESS` helpers, the regular-file
-fixed-file probe/counter forwarders and the busy-poll window helpers listed
+fixed-file probe/counter forwarders, the fire-and-forget CQE-skip
+switch/submission/counter helpers and the busy-poll window helpers listed
 below. All functions except `provider_*` constants have effects `io alloc`.
 
 | Function | Description |
@@ -1108,6 +1158,10 @@ below. All functions except `provider_*` constants have effects `io alloc`.
 | `submit_write_ex/submit_shutdown/submit_close_ex/submit_write_shutdown_close(...) -> i64` | Forwarders to module `anio` link/skip submission helpers with identical signatures/semantics. |
 | `uring_chain_state/error/failed_index/ops/completed/cancelled/op_id(...)`, `uring_link_chains*`, `uring_skip_success_*` | Forwarders to module `anio` chain status/counter helpers. |
 | `io_uring_link_probe/capabilities/capability_error(...)` | Forwarders to module `anio` link/skip capability probes. |
+| `set_cqe_skip(loop, enabled u32) -> bool`, `cqe_skip_enabled(loop) -> bool` | Forwarders to `uring_set_cqe_skip` / `uring_cqe_skip_enabled` (fire-and-forget `IOSQE_CQE_SKIP_SUCCESS` loop switch). |
+| `cqe_skip_requested/submitted/rejected(loop) -> u64`, `cqe_skip_error(loop) -> i64`, `cqe_skip_last_error(loop) -> i64` | Forwarders to the fire-and-forget CQE-skip counters and last rejection errno. |
+| `io_uring_cqe_skip_probe() -> i64` | Forwarder to `io_uring_cqe_skip_probe()`. |
+| `submit_nop_cqe_skip(loop, token, deadline_ms) -> i64`, `submit_write_cqe_skip(loop, fd, buf, len, offset, token, deadline_ms) -> i64`, `submit_close_cqe_skip(loop, fd, token, deadline_ms) -> i64` | Forwarders to the fire-and-forget NOP/write/close submissions with `IOSQE_CQE_SKIP_SUCCESS`. |
 | `io_uring_file_fixed_probe() -> i64`, `uring_file_fixed_slots() -> u32` | Forwarders to the regular-file fixed-file capability probe and 64-slot capacity constant. |
 | `uring_file_fixed_active(loop) -> bool`, `uring_file_fixed_slots_used(loop) -> u32`, `uring_file_fixed_ops(loop) -> u64`, `uring_file_last_submit_reason(loop) -> u32` | Forwarders to the regular-file fixed-file table state/counters and last-submit reason hint. |
 

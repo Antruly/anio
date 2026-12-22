@@ -805,6 +805,14 @@ missing buffer ring `EINVAL`, buffer exhaustion `ENOBUFS`). It also builds and
 runs `bench/anl/anio_uring_multishot_bench.anl` for the before/after
 throughput JSON.
 
+`tests/anio_uring_cqe_skip_smoke.py` (`make uring-cqe-skip-test`) covers the
+opt-in fire-and-forget `IOSQE_CQE_SKIP_SUCCESS` slice in interpreter and
+native modes with identical output (positive NOP/write/close, the explicit
+`uring_set_cqe_skip` switch, requested/submitted/rejected counters, recorded
+rejection errno with normal-submission degradation, epoll /
+`ANIO_IO_URING_DISABLE=1` fallback parity, boundary/negative validation,
+zero pending op/request-slot leaks, `/proc/self/fd` checks, native ASan/LSan
+and `URING_CQE_SKIP_PASS case=...` / `URING_CQE_SKIP_OK` markers).
 `tests/anio_uring_link_smoke.py` (`make uring-link-test`) covers the
 `IOSQE_IO_LINK` write→shutdown→close chain and `IOSQE_CQE_SKIP_SUCCESS` slice
 in interpreter and native modes with identical output, on epoll, io_uring and
@@ -1205,6 +1213,43 @@ setup, `IORING_REGISTER_PROBE` support for shutdown opcode `34`, and
 `IOSQE_CQE_SKIP_SUCCESS` silence via a NOP + 5 ms timeout check;
 `io_uring_link_capabilities` and `io_uring_link_capability_error` expose the
 result (`ENOSYS` unavailable, `EOPNOTSUPP` unsupported, `EINVAL` bad feature).
+
+Fire-and-forget CQE_SKIP_SUCCESS slice (pure AnLang, additive): an explicit
+loop switch `uring_set_cqe_skip(loop, enabled)` (valid `enabled` `0`/`1`,
+epoll and io_uring loops; IOCP returns `false`/`ENOSYS`; invalid/freed loops
+`false`/`EBADF`) and `uring_cqe_skip_enabled` control whether
+`submit_nop_cqe_skip(loop, token, deadline_ms)`,
+`submit_write_cqe_skip(loop, fd, buf, len, offset, token, deadline_ms)` and
+`submit_close_cqe_skip(loop, fd, token, deadline_ms)` submit with
+`IOSQE_CQE_SKIP_SUCCESS` (SQE flag `64`, capability feature bit `2`). These
+fire-and-forget submissions allocate **no** op and **no** kernel request slot:
+they return a positive submission id (not an op id), emit no completion or
+ready entry on success, and leave `op_pending_count`,
+`io_uring_pending_requests`, `completion_count` and `ready_count` unchanged.
+`uring_cqe_skip_requested` counts valid calls, `uring_cqe_skip_submitted`
+counts submissions queued with the flag (`requested == submitted + rejected`
+for successful calls), `uring_cqe_skip_rejected` counts flag attempts degraded
+to normal non-skip submissions, and `uring_cqe_skip_error` /
+`uring_cqe_skip_last_error` report the last positive rejection errno (ctl
+fields `1088..1176`). Kernel support is probed lazily per loop via
+`io_uring_cqe_skip_probe()` (silent NOP + 5 ms timeout check) and cached;
+diagnostic `ANIO_IO_URING_CQE_SKIP_FORCE_ERRNO` and
+`ANIO_IO_URING_CQE_SKIP_DISABLE=1` simulate kernel rejection/degradation.
+Degraded submissions are queued without the flag using reserved user_data
+`0xfffffffffffffffa`, whose late completion is silently reaped without a
+completion, ready entry or dead-letter increment; a late async
+`EINVAL`/`ENOSYS`/`EOPNOTSUPP` CQE for a flagged request (tracked in a
+bounded 64-entry metadata table) is resubmitted unflagged and moves the
+counter from `submitted` to `rejected`. Write payloads are copied into
+loop-owned host staging mappings retained in a bounded 120-entry table and
+unmapped by `loop_free`/`uring_opt_cleanup`; closes transfer fd ownership on
+io_uring submission or close synchronously on epoll. On epoll loops
+(including `ANIO_IO_URING_DISABLE=1` fallback) the same switch, counters and
+sync execution semantics apply, so counters/results/pending invariants match
+io_uring. `tests/anio_uring_cqe_skip_smoke.py` (`make uring-cqe-skip-test`)
+covers positive NOP/write/close, metadata-table wrap (70 NOPs), rejection
+degradation, argument/fd/buffer/deadline/switch boundaries, epoll/fallback
+parity, fd leaks, interpreter/native parity and native ASan/LSan.
 
 Adaptive busy-poll window (pure AnLang, additive): `uring_set_busy_poll(loop,
 spin_us)` configures a bounded **user-space** busy-poll window in microseconds

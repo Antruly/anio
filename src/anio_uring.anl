@@ -78,7 +78,18 @@
           (uring_file_fixed_active anio_uring_file_fixed_active)
           (uring_file_fixed_slots_used anio_uring_file_fixed_slots_used)
           (uring_file_fixed_ops anio_uring_file_fixed_ops)
-          (uring_file_last_submit_reason anio_uring_file_last_submit_reason)))
+          (uring_file_last_submit_reason anio_uring_file_last_submit_reason)
+          (uring_set_cqe_skip anio_uring_set_cqe_skip)
+          (uring_cqe_skip_enabled anio_uring_cqe_skip_enabled)
+          (uring_cqe_skip_requested anio_uring_cqe_skip_requested)
+          (uring_cqe_skip_submitted anio_uring_cqe_skip_submitted)
+          (uring_cqe_skip_rejected anio_uring_cqe_skip_rejected)
+          (uring_cqe_skip_error anio_uring_cqe_skip_error)
+          (uring_cqe_skip_last_error anio_uring_cqe_skip_last_error)
+          (io_uring_cqe_skip_probe anio_io_uring_cqe_skip_probe)
+          (submit_nop_cqe_skip anio_submit_nop_cqe_skip)
+          (submit_write_cqe_skip anio_submit_write_cqe_skip)
+          (submit_close_cqe_skip anio_submit_close_cqe_skip)))
 
   ; Public io_uring provider facade. Loop/timer/fd/op compatibility lives in
   ; module anio (backend id 3); this module exposes provider probing/selection,
@@ -505,4 +516,60 @@
   (fn uring_file_last_submit_reason
     (doc "last failed regular-file SQE submission fallback reason hint")
     (params (loop i64)) (ret u32) (effects io alloc)
-    (return (call anio_uring_file_last_submit_reason loop))))
+    (return (call anio_uring_file_last_submit_reason loop)))
+
+  (fn set_cqe_skip
+    (doc "opt in/out of fire-and-forget IOSQE_CQE_SKIP_SUCCESS submissions (enabled 0/1) on epoll/io_uring loops")
+    (params (loop i64) (enabled u32)) (ret bool) (effects io alloc)
+    (return (call anio_uring_set_cqe_skip loop enabled)))
+
+  (fn cqe_skip_enabled
+    (doc "true when fire-and-forget CQE_SKIP_SUCCESS is enabled on the loop")
+    (params (loop i64)) (ret bool) (effects io alloc)
+    (return (call anio_uring_cqe_skip_enabled loop)))
+
+  (fn cqe_skip_requested
+    (doc "fire-and-forget CQE_SKIP_SUCCESS submissions requested (accepted + rejected)")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_uring_cqe_skip_requested loop)))
+
+  (fn cqe_skip_submitted
+    (doc "fire-and-forget submissions actually submitted with IOSQE_CQE_SKIP_SUCCESS")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_uring_cqe_skip_submitted loop)))
+
+  (fn cqe_skip_rejected
+    (doc "fire-and-forget submissions degraded to normal submissions after flag rejection")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (return (call anio_uring_cqe_skip_rejected loop)))
+
+  (fn cqe_skip_error
+    (doc "positive errno recorded for the last CQE_SKIP_SUCCESS rejection/degradation")
+    (params (loop i64)) (ret i64) (effects io alloc)
+    (return (call anio_uring_cqe_skip_error loop)))
+
+  (fn cqe_skip_last_error
+    (doc "alias of cqe_skip_error")
+    (params (loop i64)) (ret i64) (effects io alloc)
+    (return (call anio_uring_cqe_skip_last_error loop)))
+
+  (fn io_uring_cqe_skip_probe
+    (doc "probe kernel IOSQE_CQE_SKIP_SUCCESS support; 0 available or positive errno")
+    (params) (ret i64) (effects io alloc)
+    (return (call anio_io_uring_cqe_skip_probe)))
+
+  (fn submit_nop_cqe_skip
+    (doc "fire-and-forget NOP marker with IOSQE_CQE_SKIP_SUCCESS")
+    (params (loop i64) (token u64) (deadline_ms i64)) (ret i64) (effects io alloc)
+    (return (call anio_submit_nop_cqe_skip loop token deadline_ms)))
+
+  (fn submit_write_cqe_skip
+    (doc "fire-and-forget write with IOSQE_CQE_SKIP_SUCCESS")
+    (params (loop i64) (fd i64) (buf i64) (len u64) (offset u64) (token u64)
+            (deadline_ms i64)) (ret i64) (effects io alloc)
+    (return (call anio_submit_write_cqe_skip loop fd buf len offset token deadline_ms)))
+
+  (fn submit_close_cqe_skip
+    (doc "fire-and-forget close with IOSQE_CQE_SKIP_SUCCESS")
+    (params (loop i64) (fd i64) (token u64) (deadline_ms i64)) (ret i64) (effects io alloc)
+    (return (call anio_submit_close_cqe_skip loop fd token deadline_ms))))

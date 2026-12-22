@@ -1,5 +1,5 @@
 ANLANG_ROOT ?= $(HOME)/AnLangCode
-.PHONY: test simd-scan-test uring-eval-abort-test negative-matrix-test tcp-test mem-test op-test op-tcp-test udp-test udp-unconnected-test pipe-test dns-test dns-tcp-test bench-workloads-test dns-cache-test net-advanced-test tls-transport-test signal-wakeup-test uring-test uring-bench-test uring-opt-test uring-multishot-test uring-sqpoll-test uring-busypoll-test uring-batch-test uring-link-test uring-file-test uring-file-fixed-test uring-stress-test parity-fuzz-test loop-state-spec-test udp-multicast-test uring-bench file-test timer-test net-test loop-hooks-test bench-test perf-test bench-matrix-test iocp-test iocp-vm-test evidence-test evidence-linux evidence-vm-test evidence-bench
+.PHONY: test simd-scan-test uring-eval-abort-test negative-matrix-test tcp-test mem-test op-test op-tcp-test udp-test udp-unconnected-test pipe-test dns-test dns-tcp-test bench-workloads-test dns-cache-test net-advanced-test tls-transport-test signal-wakeup-test uring-test uring-bench-test uring-opt-test uring-multishot-test uring-sqpoll-test uring-busypoll-test uring-batch-test uring-link-test uring-file-test uring-file-fixed-test uring-stress-test parity-fuzz-test loop-state-spec-test udp-multicast-test uring-bench file-test timer-test net-test loop-hooks-test bench-test perf-test bench-matrix-test iocp-test iocp-vm-test evidence-test evidence-linux evidence-vm-test evidence-bench uring-cqe-skip-test
 test:
 	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_timer_smoke.py
 
@@ -74,6 +74,9 @@ uring-multishot-test:
 	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_uring_multishot_smoke.py
 uring-link-test:
 	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_uring_link_smoke.py
+
+uring-cqe-skip-test:
+	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_uring_cqe_skip_smoke.py
 
 uring-sqpoll-test:
 	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_uring_sqpoll_smoke.py

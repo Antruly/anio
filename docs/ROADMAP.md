@@ -212,6 +212,19 @@ keeps the functional/security gates green.
   `make uring-batch-test` (`tests/anio_uring_batch_smoke.py`, interpreter +
   native ASan/LSan, raw `URING_BATCH_PASS`/`URING_BATCH_OK` markers).
 - `IOSQE_IO_LINK` chains for write→shutdown→close; `IOSQE_CQE_SKIP_SUCCESS`.
+  Implemented in the pure-AnLang link slice (chains plus explicit SQE flags,
+  `make uring-link-test`) and the opt-in fire-and-forget CQE_SKIP_SUCCESS
+  slice: `uring_set_cqe_skip(loop, 0/1)` switch, fire-and-forget
+  `submit_nop_cqe_skip`/`submit_write_cqe_skip`/`submit_close_cqe_skip`
+  submissions (no op/request slot, no success completion/ready entry),
+  `uring_cqe_skip_requested/submitted/rejected` counters and recorded
+  rejection errno, kernel-unsupported degradation to normal submissions
+  (probe failure, diagnostic env switches or async `EINVAL`/`ENOSYS`/
+  `EOPNOTSUPP` CQE resubmitted unflagged), and exact epoll /
+  `ANIO_IO_URING_DISABLE=1` fallback parity, covered by
+  `make uring-cqe-skip-test` (`tests/anio_uring_cqe_skip_smoke.py`,
+  interpreter + native ASan/LSan, raw `URING_CQE_SKIP_PASS case=...` /
+  `URING_CQE_SKIP_OK` markers).
 - File operations directly through io_uring (no thread pool in the common path).
   Implemented in the pure-AnLang regular-file slice: `anio.file` `open`/`read`/
   `write`/`close`/`stat` submit raw opt-ring SQEs (kinds `25..29`) on io_uring

@@ -14,7 +14,7 @@ window slice), POSIX signal-wakeup and async-file surfaces — baseline snapshot
 opt-in io_uring, multishot/provided-buffer io_uring,
 SQPOLL/SINGLE_ISSUER/deferred-taskrun loop options, busy-poll io_uring,
 batch/coalesced io_uring submit/harvest with retry counters,
-regular-file io_uring operations (including registered fixed-file slot reuse), signal-wakeup, async-file, loop idle/prepare/check hook (`run`/`run_once`) and pure-AnLang SIMD scan/copy (`anio.simd`) surfaces
+regular-file io_uring operations (including registered fixed-file slot reuse), fire-and-forget `IOSQE_CQE_SKIP_SUCCESS` io_uring loop option/API, signal-wakeup, async-file, loop idle/prepare/check hook (`run`/`run_once`) and pure-AnLang SIMD scan/copy (`anio.simd`) surfaces
 added 2026-12-22; the SIMD scan/copy slice
 (`tests/anio_simd_scan_smoke.py`, `make simd-scan-test`) adds stateless
 buffer classification, newline/header boundary, UTF-8 validation,
@@ -474,6 +474,16 @@ growth.
 | `io_uring_link_probe() -> i64` | `io alloc` | Probe raw ring, shutdown opcode `34` and silent skip-success NOP; `0` or positive errno (`ENOSYS`/`EOPNOTSUPP`). | stable (additive) |
 | `io_uring_link_capabilities() -> u64` | `io alloc` | Probe link/skip support mask `3` or `0`. | stable (additive) |
 | `io_uring_link_capability_error(feature u32) -> i64` | `io alloc` | Probe feature bit `1`/`2`; `0` supported, `EINVAL` invalid, else positive probe errno. | stable (additive) |
+| `uring_set_cqe_skip(loop i64, enabled u32) -> bool` | `io alloc` | Explicit opt-in switch for fire-and-forget `IOSQE_CQE_SKIP_SUCCESS` submissions on epoll/io_uring loops (`enabled` `0`/`1`); `false`/`EINVAL` invalid value, `false`/`EBADF` invalid/freed loop, `false`/`ENOSYS` IOCP. | stable (additive) |
+| `uring_cqe_skip_enabled(loop i64) -> bool` | `io alloc` | True when fire-and-forget CQE-skip is enabled on an epoll/io_uring loop; false otherwise. | stable (additive) |
+| `uring_cqe_skip_requested(loop i64) -> u64` | `io alloc` | Fire-and-forget CQE-skip submissions requested (accepted + rejected); `0` invalid/freed/IOCP. | stable (additive) |
+| `uring_cqe_skip_submitted(loop i64) -> u64` | `io alloc` | Fire-and-forget submissions actually submitted with `IOSQE_CQE_SKIP_SUCCESS`; `0` invalid/freed/IOCP. | stable (additive) |
+| `uring_cqe_skip_rejected(loop i64) -> u64` | `io alloc` | Fire-and-forget submissions degraded to normal submissions after skip-flag rejection; `0` invalid/freed/IOCP. | stable (additive) |
+| `uring_cqe_skip_error(loop i64) -> i64`, `uring_cqe_skip_last_error(loop i64) -> i64` | `io alloc` | Positive errno recorded for the last CQE-skip rejection/degradation; `0` none or invalid/freed/IOCP. | stable (additive) |
+| `io_uring_cqe_skip_probe() -> i64` | `io alloc` | Probe raw ring `IOSQE_CQE_SKIP_SUCCESS` support (silent NOP + timeout CQE check); `0` available or positive errno (`ENOSYS`/`EOPNOTSUPP`). | stable (additive) |
+| `submit_nop_cqe_skip(loop i64, token u64, deadline_ms i64) -> i64` | `io alloc` | Fire-and-forget NOP marker with `IOSQE_CQE_SKIP_SUCCESS`; requires the loop switch (`-1`/`ENOSYS` when off); no op/request slot or completion on success; degrades to normal submission with recorded errno; positive submission id or `-1`. | stable (additive) |
+| `submit_write_cqe_skip(loop i64, fd i64, buf i64, len u64, offset u64, token u64, deadline_ms i64) -> i64` | `io alloc` | Fire-and-forget write with `IOSQE_CQE_SKIP_SUCCESS`; staged host payload retained until `loop_free`; synchronous on epoll; degrades to normal submission with recorded errno; positive submission id or `-1` (`EBADF`/`EINVAL`/`ENOSYS`/`EAGAIN`). | stable (additive) |
+| `submit_close_cqe_skip(loop i64, fd i64, token u64, deadline_ms i64) -> i64` | `io alloc` | Fire-and-forget close with `IOSQE_CQE_SKIP_SUCCESS`; fd ownership transfers on io_uring submission or closes synchronously on epoll; degrades to normal submission with recorded errno; positive submission id or `-1` (`EBADF`/`EINVAL`/`ENOSYS`). | stable (additive) |
 | `uring_busy_poll_max_us() -> u32` | `(effects)` | Maximum effective user-space io_uring busy-poll window (`1000` microseconds); larger requested values are clamped and the raw requested value recorded. | stable (additive) |
 | `uring_set_busy_poll(loop i64, spin_us i64) -> bool` | `io alloc` | Configure the bounded user-space busy-poll window in microseconds before blocking `poll` waits: `0` disables; values above `uring_busy_poll_max_us()` are clamped and the requested value recorded; negative or `> 4294967295` -> `false`/`EINVAL`; invalid/freed/stale loop -> `false`/`EBADF`; valid epoll/IOCP loop -> `false`/`ENOSYS`. User-space adaptive polling only; no kernel busy-poll privilege or `IORING_SETUP_SQPOLL` claim. | stable (additive) |
 | `uring_busy_poll_window(loop i64) -> u32` | `io alloc` | Effective clamped busy-poll window in microseconds (`0` disabled/unset, non-io_uring, invalid/freed). | stable (additive) |
@@ -798,6 +808,10 @@ link-chain subsets under short names.
 | `submit_write_ex/submit_shutdown/submit_close_ex/submit_write_shutdown_close(...) -> i64` | Forwarders to module `anio` link/skip submission helpers (same signatures/semantics). |
 | `uring_chain_state/error/failed_index/ops/completed/cancelled/op_id(...)`, `uring_link_chains*`, `uring_skip_success_*` | Forwarders to module `anio` chain status and counter helpers. |
 | `io_uring_link_probe/capabilities/capability_error(...)` | Forwarders to module `anio` link/skip capability probes. |
+| `set_cqe_skip(loop, enabled) -> bool`, `cqe_skip_enabled(loop) -> bool` | Forwarders to `uring_set_cqe_skip` / `uring_cqe_skip_enabled`. |
+| `cqe_skip_requested/submitted/rejected(loop) -> u64`, `cqe_skip_error(loop) -> i64`, `cqe_skip_last_error(loop) -> i64` | Forwarders to the fire-and-forget CQE-skip counters and recorded rejection errno. |
+| `io_uring_cqe_skip_probe() -> i64` | Forwarder to `io_uring_cqe_skip_probe()`. |
+| `submit_nop_cqe_skip/submit_write_cqe_skip/submit_close_cqe_skip(...) -> i64` | Forwarders to module `anio` fire-and-forget CQE-skip submissions (same signatures/semantics). |
 | `busy_poll_max_us() -> u32`, `set_busy_poll(loop, spin_us) -> bool` | Forwarders to `uring_busy_poll_max_us` / `uring_set_busy_poll` (bounded user-space busy-poll window; `false`/`EBADF` or `ENOSYS` on invalid/freed/non-io_uring loops). |
 | `busy_poll_window(loop) -> u32`, `busy_poll_requested(loop) -> u32`, `busy_poll_spins(loop) -> u64`, `busy_poll_hits(loop) -> u64`, `busy_poll_misses(loop) -> u64` | Forwarders to the matching module `anio` busy-poll queries/counters. |
 
@@ -1505,7 +1519,9 @@ module):
   accept/recv with a provided buffer ring, fixed-file/fixed-buffer operations,
   `IORING_OP_ASYNC_CANCEL` for raw opt ops, `IOSQE_IO_LINK` chains /
   `IOSQE_CQE_SKIP_SUCCESS` with chain status queries and sequential epoll
-  fallback, and regular-file async operations (`open`/`read`/`write`/`close`/
+  fallback plus the explicit-loop-option fire-and-forget CQE-skip slice
+  (`uring_set_cqe_skip`, `submit_*_cqe_skip`, requested/submitted/rejected
+  counters and recorded rejection errno), and regular-file async operations (`open`/`read`/`write`/`close`/
   `stat` via raw opt-ring kinds `25..29` when the backend is io_uring, with
   capability probes `io_uring_file_probe`/`io_uring_file_capabilities`/
   `io_uring_file_capability_error`, `uring_file_check` preflight and
