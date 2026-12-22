@@ -1,0 +1,3511 @@
+{
+  "schema": 1,
+  "date": "2026-12-22",
+  "mode": "full",
+  "tag": "zwy-unbuntu26",
+  "host": "zwy-unbuntu26",
+  "kernel": "7.3.0-15-generic",
+  "arch": "x86_64",
+  "platform": "Linux-7.3.0-15-generic-x86_64-with-glibc2.44",
+  "anlang_root": "/home/zwy/AnLangCode",
+  "anlang_version": "anlangc 0.1.0",
+  "compiler": "Ubuntu clang version 22.1.8 (1ubuntu1)",
+  "driver": "bench/anl/anio_simd_bench.anl",
+  "driver_sha256": "85ab12ab3a31a3367f10eb1be17ce078a6f272ad2f0900ee5e3376bbe75e6928",
+  "flags": "-O2 --cpu <profile>",
+  "build_commands": {
+    "baseline": "/home/zwy/AnLangCode/build/anlangc build /home/zwy/dev/anio-wt/anio-simd-bench/bench/anl/anio_simd_bench.anl -O2 --cpu baseline -o /tmp/anio-simd-bench-328ruxjo/anio_simd_bench_baseline",
+    "native": "/home/zwy/AnLangCode/build/anlangc build /home/zwy/dev/anio-wt/anio-simd-bench/bench/anl/anio_simd_bench.anl -O2 --cpu native -o /tmp/anio-simd-bench-328ruxjo/anio_simd_bench_native"
+  },
+  "command": "python3 bench/simd_runner.py --mode full --reps 5 --cpus baseline,native",
+  "config": {
+    "bytes": 262144,
+    "iterations": 128,
+    "reps": 5
+  },
+  "cpus": [
+    "baseline",
+    "native"
+  ],
+  "results": [
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "scalar",
+      "workload": "find_byte",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          10634975,
+          9136363,
+          13649706,
+          12759811,
+          9785788
+        ],
+        "median_elapsed_ns": 10634975,
+        "throughput_bytes_per_s": 3155102104.1422286,
+        "mb_per_s": 3155.1021041422287,
+        "ns_per_iteration": 83085.7421875,
+        "result": 18446744073709551615,
+        "sink": 18446744073709551488,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "scalar",
+      "workload": "find_any",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          23592313,
+          23655102,
+          25328872,
+          25437793,
+          22247414
+        ],
+        "median_elapsed_ns": 23655102,
+        "throughput_bytes_per_s": 1418486041.6158848,
+        "mb_per_s": 1418.4860416158847,
+        "ns_per_iteration": 184805.484375,
+        "result": 18446744073709551615,
+        "sink": 18446744073709551488,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "scalar",
+      "workload": "count_byte",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          11374871,
+          11489704,
+          10331435,
+          11661391,
+          10877473
+        ],
+        "median_elapsed_ns": 11374871,
+        "throughput_bytes_per_s": 2949873629.336104,
+        "mb_per_s": 2949.873629336104,
+        "ns_per_iteration": 88866.1796875,
+        "result": 4096,
+        "sink": 524288,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "scalar",
+      "workload": "find_newline",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          13513690,
+          13106307,
+          12190380,
+          12498354,
+          12482366
+        ],
+        "median_elapsed_ns": 12498354,
+        "throughput_bytes_per_s": 2684708082.3602853,
+        "mb_per_s": 2684.708082360285,
+        "ns_per_iteration": 97643.390625,
+        "result": 18446744073709551615,
+        "sink": 18446744073709551488,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "scalar",
+      "workload": "find_header_end",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262107,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          18311304,
+          18081643,
+          16882049,
+          17547348,
+          17149910
+        ],
+        "median_elapsed_ns": 17547348,
+        "throughput_bytes_per_s": 1911952507.0113158,
+        "mb_per_s": 1911.952507011316,
+        "ns_per_iteration": 137088.65625,
+        "result": 262107,
+        "sink": 33549696,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "scalar",
+      "workload": "classify_mask",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          177435397,
+          172261195,
+          170336624,
+          178364837,
+          171977257
+        ],
+        "median_elapsed_ns": 172261195,
+        "throughput_bytes_per_s": 194788106.5146448,
+        "mb_per_s": 194.7881065146448,
+        "ns_per_iteration": 1345790.5859375,
+        "result": 15503148835428926245,
+        "sink": 10601435047980536448,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "scalar",
+      "workload": "find_class",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          8789029,
+          8536460,
+          8775752,
+          8992591,
+          8658901
+        ],
+        "median_elapsed_ns": 8775752,
+        "throughput_bytes_per_s": 3823539224.9006124,
+        "mb_per_s": 3823.539224900612,
+        "ns_per_iteration": 68560.5625,
+        "result": 18446744073709551615,
+        "sink": 18446744073709551488,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "scalar",
+      "workload": "utf8_valid",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          33012758,
+          32377318,
+          34738344,
+          33447435,
+          33243132
+        ],
+        "median_elapsed_ns": 33243132,
+        "throughput_bytes_per_s": 1009364340.2793696,
+        "mb_per_s": 1009.3643402793696,
+        "ns_per_iteration": 259711.96875,
+        "result": 1,
+        "sink": 128,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "scalar",
+      "workload": "copy_bytes",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          13715590,
+          13497763,
+          14469873,
+          13736951,
+          13550833
+        ],
+        "median_elapsed_ns": 13715590,
+        "throughput_bytes_per_s": 2446444666.2520533,
+        "mb_per_s": 2446.444666252053,
+        "ns_per_iteration": 107153.046875,
+        "result": 9275550236439577381,
+        "sink": 33554432,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "scalar",
+      "workload": "fill_bytes",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          13667760,
+          13422251,
+          14071290,
+          14288477,
+          13936719
+        ],
+        "median_elapsed_ns": 13936719,
+        "throughput_bytes_per_s": 2407627792.4524417,
+        "mb_per_s": 2407.6277924524416,
+        "ns_per_iteration": 108880.6171875,
+        "result": 821688193017848613,
+        "sink": 33554432,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "scalar",
+      "workload": "fnv1a64",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          33304484,
+          31457769,
+          34229445,
+          32690410,
+          32342698
+        ],
+        "median_elapsed_ns": 32690410,
+        "throughput_bytes_per_s": 1026430442.4447415,
+        "mb_per_s": 1026.4304424447414,
+        "ns_per_iteration": 255393.828125,
+        "result": 9275550236439577381,
+        "sink": 0,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "scalar",
+      "workload": "adler32",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          29729252,
+          28361554,
+          30973271,
+          29321497,
+          29376968
+        ],
+        "median_elapsed_ns": 29376968,
+        "throughput_bytes_per_s": 1142202013.4957426,
+        "mb_per_s": 1142.2020134957424,
+        "ns_per_iteration": 229507.5625,
+        "result": 2970649656,
+        "sink": 0,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "simd",
+      "workload": "find_byte",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          1202029,
+          800318,
+          819573,
+          765044,
+          725596
+        ],
+        "median_elapsed_ns": 800318,
+        "throughput_bytes_per_s": 41926374266.22917,
+        "mb_per_s": 41926.37426622917,
+        "ns_per_iteration": 6252.484375,
+        "result": 18446744073709551615,
+        "sink": 18446744073709551488,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "simd",
+      "workload": "find_any",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          1397022,
+          1136210,
+          1050704,
+          1028979,
+          969769
+        ],
+        "median_elapsed_ns": 1050704,
+        "throughput_bytes_per_s": 31935190120.148014,
+        "mb_per_s": 31935.190120148014,
+        "ns_per_iteration": 8208.625,
+        "result": 18446744073709551615,
+        "sink": 18446744073709551488,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "simd",
+      "workload": "count_byte",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          2316330,
+          1960267,
+          1574536,
+          1762048,
+          1543310
+        ],
+        "median_elapsed_ns": 1762048,
+        "throughput_bytes_per_s": 19042859218.364086,
+        "mb_per_s": 19042.859218364087,
+        "ns_per_iteration": 13766.0,
+        "result": 4096,
+        "sink": 524288,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "simd",
+      "workload": "find_newline",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          851926,
+          953950,
+          856698,
+          857835,
+          889259
+        ],
+        "median_elapsed_ns": 857835,
+        "throughput_bytes_per_s": 39115251767.53105,
+        "mb_per_s": 39115.25176753105,
+        "ns_per_iteration": 6701.8359375,
+        "result": 18446744073709551615,
+        "sink": 18446744073709551488,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "simd",
+      "workload": "find_header_end",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262107,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          46790981,
+          47454277,
+          45679661,
+          45698706,
+          45734968
+        ],
+        "median_elapsed_ns": 45734968,
+        "throughput_bytes_per_s": 733567715.6262578,
+        "mb_per_s": 733.5677156262577,
+        "ns_per_iteration": 357304.4375,
+        "result": 262107,
+        "sink": 33549696,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "simd",
+      "workload": "classify_mask",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          139218584,
+          132672276,
+          134211705,
+          134063213,
+          135305381
+        ],
+        "median_elapsed_ns": 134211705,
+        "throughput_bytes_per_s": 250011219.21519437,
+        "mb_per_s": 250.0112192151944,
+        "ns_per_iteration": 1048528.9453125,
+        "result": 15503148835428926245,
+        "sink": 10601435047980536448,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "simd",
+      "workload": "find_class",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          734576,
+          687234,
+          713411,
+          715271,
+          696880
+        ],
+        "median_elapsed_ns": 713411,
+        "throughput_bytes_per_s": 47033802394.4122,
+        "mb_per_s": 47033.8023944122,
+        "ns_per_iteration": 5573.5234375,
+        "result": 18446744073709551615,
+        "sink": 18446744073709551488,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "simd",
+      "workload": "utf8_valid",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          747956,
+          699045,
+          729013,
+          747939,
+          709798
+        ],
+        "median_elapsed_ns": 729013,
+        "throughput_bytes_per_s": 46027206647.892426,
+        "mb_per_s": 46027.206647892424,
+        "ns_per_iteration": 5695.4140625,
+        "result": 1,
+        "sink": 128,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "simd",
+      "workload": "copy_bytes",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          685622,
+          648089,
+          701547,
+          694475,
+          703888
+        ],
+        "median_elapsed_ns": 694475,
+        "throughput_bytes_per_s": 48316256164.72875,
+        "mb_per_s": 48316.25616472875,
+        "ns_per_iteration": 5425.5859375,
+        "result": 9275550236439577381,
+        "sink": 33554432,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "simd",
+      "workload": "fill_bytes",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          861630,
+          720495,
+          801457,
+          767302,
+          898847
+        ],
+        "median_elapsed_ns": 801457,
+        "throughput_bytes_per_s": 41866790108.51487,
+        "mb_per_s": 41866.79010851487,
+        "ns_per_iteration": 6261.3828125,
+        "result": 821688193017848613,
+        "sink": 33554432,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "simd",
+      "workload": "fnv1a64",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          31984004,
+          32469516,
+          32532269,
+          32459614,
+          32020833
+        ],
+        "median_elapsed_ns": 32459614,
+        "throughput_bytes_per_s": 1033728620.432763,
+        "mb_per_s": 1033.728620432763,
+        "ns_per_iteration": 253590.734375,
+        "result": 9275550236439577381,
+        "sink": 0,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "baseline",
+      "path": "simd",
+      "workload": "adler32",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          30133641,
+          30201560,
+          28970161,
+          29722189,
+          28907725
+        ],
+        "median_elapsed_ns": 29722189,
+        "throughput_bytes_per_s": 1128935422.6231453,
+        "mb_per_s": 1128.9354226231453,
+        "ns_per_iteration": 232204.6015625,
+        "result": 2970649656,
+        "sink": 0,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "scalar",
+      "workload": "find_byte",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          9322063,
+          9000975,
+          10567057,
+          9063663,
+          14029437
+        ],
+        "median_elapsed_ns": 9322063,
+        "throughput_bytes_per_s": 3599464195.8545012,
+        "mb_per_s": 3599.464195854501,
+        "ns_per_iteration": 72828.6171875,
+        "result": 18446744073709551615,
+        "sink": 18446744073709551488,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "scalar",
+      "workload": "find_any",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          23863114,
+          23743676,
+          24144386,
+          23180274,
+          31568086
+        ],
+        "median_elapsed_ns": 23863114,
+        "throughput_bytes_per_s": 1406121263.1343923,
+        "mb_per_s": 1406.1212631343922,
+        "ns_per_iteration": 186430.578125,
+        "result": 18446744073709551615,
+        "sink": 18446744073709551488,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "scalar",
+      "workload": "count_byte",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          2808633,
+          2922123,
+          2781442,
+          2925366,
+          5041240
+        ],
+        "median_elapsed_ns": 2922123,
+        "throughput_bytes_per_s": 11482895141.648726,
+        "mb_per_s": 11482.895141648725,
+        "ns_per_iteration": 22829.0859375,
+        "result": 4096,
+        "sink": 524288,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "scalar",
+      "workload": "find_newline",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          12482491,
+          12904957,
+          11644599,
+          12871409,
+          11755612
+        ],
+        "median_elapsed_ns": 12482491,
+        "throughput_bytes_per_s": 2688119863.2548585,
+        "mb_per_s": 2688.1198632548585,
+        "ns_per_iteration": 97519.4609375,
+        "result": 18446744073709551615,
+        "sink": 18446744073709551488,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "scalar",
+      "workload": "find_header_end",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262107,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          17548013,
+          17580047,
+          17033286,
+          17647808,
+          18312227
+        ],
+        "median_elapsed_ns": 17580047,
+        "throughput_bytes_per_s": 1908396263.1044161,
+        "mb_per_s": 1908.3962631044162,
+        "ns_per_iteration": 137344.1171875,
+        "result": 262107,
+        "sink": 33549696,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "scalar",
+      "workload": "classify_mask",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          173831040,
+          167888168,
+          166652228,
+          166462808,
+          174827703
+        ],
+        "median_elapsed_ns": 167888168,
+        "throughput_bytes_per_s": 199861803.24512208,
+        "mb_per_s": 199.86180324512208,
+        "ns_per_iteration": 1311626.3125,
+        "result": 15503148835428926245,
+        "sink": 10601435047980536448,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "scalar",
+      "workload": "find_class",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          10037858,
+          8485914,
+          8629927,
+          8549220,
+          8808544
+        ],
+        "median_elapsed_ns": 8629927,
+        "throughput_bytes_per_s": 3888147837.1717396,
+        "mb_per_s": 3888.1478371717394,
+        "ns_per_iteration": 67421.3046875,
+        "result": 18446744073709551615,
+        "sink": 18446744073709551488,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "scalar",
+      "workload": "utf8_valid",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          33192995,
+          34013066,
+          34008557,
+          34377167,
+          34758161
+        ],
+        "median_elapsed_ns": 34013066,
+        "throughput_bytes_per_s": 986515946.5483059,
+        "mb_per_s": 986.5159465483059,
+        "ns_per_iteration": 265727.078125,
+        "result": 1,
+        "sink": 128,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "scalar",
+      "workload": "copy_bytes",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          13513071,
+          13583183,
+          13291310,
+          15085105,
+          13340077
+        ],
+        "median_elapsed_ns": 13513071,
+        "throughput_bytes_per_s": 2483109279.8964796,
+        "mb_per_s": 2483.1092798964796,
+        "ns_per_iteration": 105570.8671875,
+        "result": 9275550236439577381,
+        "sink": 33554432,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "scalar",
+      "workload": "fill_bytes",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          13750314,
+          13871669,
+          13931756,
+          14022165,
+          14678387
+        ],
+        "median_elapsed_ns": 13931756,
+        "throughput_bytes_per_s": 2408485477.351168,
+        "mb_per_s": 2408.4854773511684,
+        "ns_per_iteration": 108841.84375,
+        "result": 821688193017848613,
+        "sink": 33554432,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "scalar",
+      "workload": "fnv1a64",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          32510605,
+          33791087,
+          32802357,
+          31781464,
+          31032796
+        ],
+        "median_elapsed_ns": 32510605,
+        "throughput_bytes_per_s": 1032107276.9946914,
+        "mb_per_s": 1032.1072769946913,
+        "ns_per_iteration": 253989.1015625,
+        "result": 9275550236439577381,
+        "sink": 0,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "scalar",
+      "workload": "adler32",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          30975893,
+          30594546,
+          29871814,
+          29217957,
+          29049730
+        ],
+        "median_elapsed_ns": 29871814,
+        "throughput_bytes_per_s": 1123280695.306954,
+        "mb_per_s": 1123.280695306954,
+        "ns_per_iteration": 233373.546875,
+        "result": 2970649656,
+        "sink": 0,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "simd",
+      "workload": "find_byte",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          868344,
+          467236,
+          835372,
+          476825,
+          775161
+        ],
+        "median_elapsed_ns": 775161,
+        "throughput_bytes_per_s": 43287048755.03282,
+        "mb_per_s": 43287.048755032825,
+        "ns_per_iteration": 6055.9453125,
+        "result": 18446744073709551615,
+        "sink": 18446744073709551488,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "simd",
+      "workload": "find_any",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          1134212,
+          505176,
+          1093635,
+          609577,
+          523499
+        ],
+        "median_elapsed_ns": 609577,
+        "throughput_bytes_per_s": 55045436425.58692,
+        "mb_per_s": 55045.43642558692,
+        "ns_per_iteration": 4762.3203125,
+        "result": 18446744073709551615,
+        "sink": 18446744073709551488,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "simd",
+      "workload": "count_byte",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          892325,
+          554299,
+          874119,
+          578416,
+          566562
+        ],
+        "median_elapsed_ns": 578416,
+        "throughput_bytes_per_s": 58010898730.32558,
+        "mb_per_s": 58010.89873032558,
+        "ns_per_iteration": 4518.875,
+        "result": 4096,
+        "sink": 524288,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "simd",
+      "workload": "find_newline",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          899599,
+          474029,
+          881626,
+          504199,
+          501832
+        ],
+        "median_elapsed_ns": 504199,
+        "throughput_bytes_per_s": 66549977290.71259,
+        "mb_per_s": 66549.97729071259,
+        "ns_per_iteration": 3939.0546875,
+        "result": 18446744073709551615,
+        "sink": 18446744073709551488,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "simd",
+      "workload": "find_header_end",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262107,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          46998912,
+          44818594,
+          48365198,
+          45201540,
+          48607032
+        ],
+        "median_elapsed_ns": 46998912,
+        "throughput_bytes_per_s": 713839843.7819157,
+        "mb_per_s": 713.8398437819156,
+        "ns_per_iteration": 367179.0,
+        "result": 262107,
+        "sink": 33549696,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "simd",
+      "workload": "classify_mask",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          136416948,
+          132370874,
+          133078980,
+          138928003,
+          134425886
+        ],
+        "median_elapsed_ns": 134425886,
+        "throughput_bytes_per_s": 249612875.9010002,
+        "mb_per_s": 249.6128759010002,
+        "ns_per_iteration": 1050202.234375,
+        "result": 15503148835428926245,
+        "sink": 10601435047980536448,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "simd",
+      "workload": "find_class",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          463781,
+          468579,
+          460504,
+          482110,
+          467778
+        ],
+        "median_elapsed_ns": 467778,
+        "throughput_bytes_per_s": 71731530768.86899,
+        "mb_per_s": 71731.530768869,
+        "ns_per_iteration": 3654.515625,
+        "result": 18446744073709551615,
+        "sink": 18446744073709551488,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "simd",
+      "workload": "utf8_valid",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          449086,
+          463710,
+          441939,
+          461962,
+          438294
+        ],
+        "median_elapsed_ns": 449086,
+        "throughput_bytes_per_s": 74717163305.02399,
+        "mb_per_s": 74717.16330502399,
+        "ns_per_iteration": 3508.484375,
+        "result": 1,
+        "sink": 128,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "simd",
+      "workload": "copy_bytes",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          715429,
+          690333,
+          698049,
+          726863,
+          692718
+        ],
+        "median_elapsed_ns": 698049,
+        "throughput_bytes_per_s": 48068877686.23692,
+        "mb_per_s": 48068.87768623693,
+        "ns_per_iteration": 5453.5078125,
+        "result": 9275550236439577381,
+        "sink": 33554432,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "simd",
+      "workload": "fill_bytes",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          747145,
+          1222606,
+          753926,
+          826158,
+          830527
+        ],
+        "median_elapsed_ns": 826158,
+        "throughput_bytes_per_s": 40615030054.78371,
+        "mb_per_s": 40615.0300547837,
+        "ns_per_iteration": 6454.359375,
+        "result": 821688193017848613,
+        "sink": 33554432,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "simd",
+      "workload": "fnv1a64",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          31321646,
+          31069401,
+          31665150,
+          31544648,
+          32381350
+        ],
+        "median_elapsed_ns": 31544648,
+        "throughput_bytes_per_s": 1063712360.9684914,
+        "mb_per_s": 1063.7123609684913,
+        "ns_per_iteration": 246442.5625,
+        "result": 9275550236439577381,
+        "sink": 0,
+        "parity": "ok"
+      }
+    },
+    {
+      "exec_mode": "native",
+      "cpu": "native",
+      "path": "simd",
+      "workload": "adler32",
+      "status": "ok",
+      "metrics": {
+        "bytes": 262144,
+        "iterations": 128,
+        "raw_elapsed_ns": [
+          28426645,
+          28546091,
+          30212399,
+          29631403,
+          30132502
+        ],
+        "median_elapsed_ns": 29631403,
+        "throughput_bytes_per_s": 1132394304.7853658,
+        "mb_per_s": 1132.3943047853659,
+        "ns_per_iteration": 231495.3359375,
+        "result": 2970649656,
+        "sink": 0,
+        "parity": "ok"
+      }
+    }
+  ],
+  "comparisons": [
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "baseline",
+      "workload": "find_byte",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "baseline",
+      "workload": "find_any",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "baseline",
+      "workload": "count_byte",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "baseline",
+      "workload": "find_newline",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "baseline",
+      "workload": "find_header_end",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "baseline",
+      "workload": "classify_mask",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "baseline",
+      "workload": "find_class",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "baseline",
+      "workload": "utf8_valid",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "baseline",
+      "workload": "copy_bytes",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "baseline",
+      "workload": "fill_bytes",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "baseline",
+      "workload": "fnv1a64",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "baseline",
+      "workload": "adler32",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "native",
+      "workload": "find_byte",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "native",
+      "workload": "find_any",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "native",
+      "workload": "count_byte",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "native",
+      "workload": "find_newline",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "native",
+      "workload": "find_header_end",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "native",
+      "workload": "classify_mask",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "native",
+      "workload": "find_class",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "native",
+      "workload": "utf8_valid",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "native",
+      "workload": "copy_bytes",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "native",
+      "workload": "fill_bytes",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "native",
+      "workload": "fnv1a64",
+      "baseline": "scalar",
+      "candidate": "simd"
+    },
+    {
+      "name": "simd_vs_scalar",
+      "cpu": "native",
+      "workload": "adler32",
+      "baseline": "scalar",
+      "candidate": "simd"
+    }
+  ],
+  "parity": {
+    "status": "pass",
+    "digest": 3480736796330590685,
+    "digests": [
+      3480736796330590685
+    ],
+    "rows": 24,
+    "workloads": [
+      "find_byte",
+      "find_any",
+      "count_byte",
+      "find_newline",
+      "find_header_end",
+      "classify_mask",
+      "find_class",
+      "utf8_valid",
+      "copy_bytes",
+      "fill_bytes",
+      "fnv1a64",
+      "adler32"
+    ],
+    "errors": []
+  },
+  "raw_runs": [
+    {
+      "cpu": "baseline",
+      "path": "scalar",
+      "rep": 1,
+      "digest": 3480736796330590685,
+      "rows": {
+        "find_byte": {
+          "elapsed_ns": 10634975,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_any": {
+          "elapsed_ns": 23592313,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "count_byte": {
+          "elapsed_ns": 11374871,
+          "result": 4096,
+          "sink": 524288
+        },
+        "find_newline": {
+          "elapsed_ns": 13513690,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_header_end": {
+          "elapsed_ns": 18311304,
+          "result": 262107,
+          "sink": 33549696
+        },
+        "classify_mask": {
+          "elapsed_ns": 177435397,
+          "result": 15503148835428926245,
+          "sink": 10601435047980536448
+        },
+        "find_class": {
+          "elapsed_ns": 8789029,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "utf8_valid": {
+          "elapsed_ns": 33012758,
+          "result": 1,
+          "sink": 128
+        },
+        "copy_bytes": {
+          "elapsed_ns": 13715590,
+          "result": 9275550236439577381,
+          "sink": 33554432
+        },
+        "fill_bytes": {
+          "elapsed_ns": 13667760,
+          "result": 821688193017848613,
+          "sink": 33554432
+        },
+        "fnv1a64": {
+          "elapsed_ns": 33304484,
+          "result": 9275550236439577381,
+          "sink": 0
+        },
+        "adler32": {
+          "elapsed_ns": 29729252,
+          "result": 2970649656,
+          "sink": 0
+        }
+      }
+    },
+    {
+      "cpu": "baseline",
+      "path": "scalar",
+      "rep": 2,
+      "digest": 3480736796330590685,
+      "rows": {
+        "find_byte": {
+          "elapsed_ns": 9136363,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_any": {
+          "elapsed_ns": 23655102,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "count_byte": {
+          "elapsed_ns": 11489704,
+          "result": 4096,
+          "sink": 524288
+        },
+        "find_newline": {
+          "elapsed_ns": 13106307,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_header_end": {
+          "elapsed_ns": 18081643,
+          "result": 262107,
+          "sink": 33549696
+        },
+        "classify_mask": {
+          "elapsed_ns": 172261195,
+          "result": 15503148835428926245,
+          "sink": 10601435047980536448
+        },
+        "find_class": {
+          "elapsed_ns": 8536460,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "utf8_valid": {
+          "elapsed_ns": 32377318,
+          "result": 1,
+          "sink": 128
+        },
+        "copy_bytes": {
+          "elapsed_ns": 13497763,
+          "result": 9275550236439577381,
+          "sink": 33554432
+        },
+        "fill_bytes": {
+          "elapsed_ns": 13422251,
+          "result": 821688193017848613,
+          "sink": 33554432
+        },
+        "fnv1a64": {
+          "elapsed_ns": 31457769,
+          "result": 9275550236439577381,
+          "sink": 0
+        },
+        "adler32": {
+          "elapsed_ns": 28361554,
+          "result": 2970649656,
+          "sink": 0
+        }
+      }
+    },
+    {
+      "cpu": "baseline",
+      "path": "scalar",
+      "rep": 3,
+      "digest": 3480736796330590685,
+      "rows": {
+        "find_byte": {
+          "elapsed_ns": 13649706,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_any": {
+          "elapsed_ns": 25328872,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "count_byte": {
+          "elapsed_ns": 10331435,
+          "result": 4096,
+          "sink": 524288
+        },
+        "find_newline": {
+          "elapsed_ns": 12190380,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_header_end": {
+          "elapsed_ns": 16882049,
+          "result": 262107,
+          "sink": 33549696
+        },
+        "classify_mask": {
+          "elapsed_ns": 170336624,
+          "result": 15503148835428926245,
+          "sink": 10601435047980536448
+        },
+        "find_class": {
+          "elapsed_ns": 8775752,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "utf8_valid": {
+          "elapsed_ns": 34738344,
+          "result": 1,
+          "sink": 128
+        },
+        "copy_bytes": {
+          "elapsed_ns": 14469873,
+          "result": 9275550236439577381,
+          "sink": 33554432
+        },
+        "fill_bytes": {
+          "elapsed_ns": 14071290,
+          "result": 821688193017848613,
+          "sink": 33554432
+        },
+        "fnv1a64": {
+          "elapsed_ns": 34229445,
+          "result": 9275550236439577381,
+          "sink": 0
+        },
+        "adler32": {
+          "elapsed_ns": 30973271,
+          "result": 2970649656,
+          "sink": 0
+        }
+      }
+    },
+    {
+      "cpu": "baseline",
+      "path": "scalar",
+      "rep": 4,
+      "digest": 3480736796330590685,
+      "rows": {
+        "find_byte": {
+          "elapsed_ns": 12759811,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_any": {
+          "elapsed_ns": 25437793,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "count_byte": {
+          "elapsed_ns": 11661391,
+          "result": 4096,
+          "sink": 524288
+        },
+        "find_newline": {
+          "elapsed_ns": 12498354,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_header_end": {
+          "elapsed_ns": 17547348,
+          "result": 262107,
+          "sink": 33549696
+        },
+        "classify_mask": {
+          "elapsed_ns": 178364837,
+          "result": 15503148835428926245,
+          "sink": 10601435047980536448
+        },
+        "find_class": {
+          "elapsed_ns": 8992591,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "utf8_valid": {
+          "elapsed_ns": 33447435,
+          "result": 1,
+          "sink": 128
+        },
+        "copy_bytes": {
+          "elapsed_ns": 13736951,
+          "result": 9275550236439577381,
+          "sink": 33554432
+        },
+        "fill_bytes": {
+          "elapsed_ns": 14288477,
+          "result": 821688193017848613,
+          "sink": 33554432
+        },
+        "fnv1a64": {
+          "elapsed_ns": 32690410,
+          "result": 9275550236439577381,
+          "sink": 0
+        },
+        "adler32": {
+          "elapsed_ns": 29321497,
+          "result": 2970649656,
+          "sink": 0
+        }
+      }
+    },
+    {
+      "cpu": "baseline",
+      "path": "scalar",
+      "rep": 5,
+      "digest": 3480736796330590685,
+      "rows": {
+        "find_byte": {
+          "elapsed_ns": 9785788,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_any": {
+          "elapsed_ns": 22247414,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "count_byte": {
+          "elapsed_ns": 10877473,
+          "result": 4096,
+          "sink": 524288
+        },
+        "find_newline": {
+          "elapsed_ns": 12482366,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_header_end": {
+          "elapsed_ns": 17149910,
+          "result": 262107,
+          "sink": 33549696
+        },
+        "classify_mask": {
+          "elapsed_ns": 171977257,
+          "result": 15503148835428926245,
+          "sink": 10601435047980536448
+        },
+        "find_class": {
+          "elapsed_ns": 8658901,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "utf8_valid": {
+          "elapsed_ns": 33243132,
+          "result": 1,
+          "sink": 128
+        },
+        "copy_bytes": {
+          "elapsed_ns": 13550833,
+          "result": 9275550236439577381,
+          "sink": 33554432
+        },
+        "fill_bytes": {
+          "elapsed_ns": 13936719,
+          "result": 821688193017848613,
+          "sink": 33554432
+        },
+        "fnv1a64": {
+          "elapsed_ns": 32342698,
+          "result": 9275550236439577381,
+          "sink": 0
+        },
+        "adler32": {
+          "elapsed_ns": 29376968,
+          "result": 2970649656,
+          "sink": 0
+        }
+      }
+    },
+    {
+      "cpu": "baseline",
+      "path": "simd",
+      "rep": 1,
+      "digest": 3480736796330590685,
+      "rows": {
+        "find_byte": {
+          "elapsed_ns": 1202029,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_any": {
+          "elapsed_ns": 1397022,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "count_byte": {
+          "elapsed_ns": 2316330,
+          "result": 4096,
+          "sink": 524288
+        },
+        "find_newline": {
+          "elapsed_ns": 851926,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_header_end": {
+          "elapsed_ns": 46790981,
+          "result": 262107,
+          "sink": 33549696
+        },
+        "classify_mask": {
+          "elapsed_ns": 139218584,
+          "result": 15503148835428926245,
+          "sink": 10601435047980536448
+        },
+        "find_class": {
+          "elapsed_ns": 734576,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "utf8_valid": {
+          "elapsed_ns": 747956,
+          "result": 1,
+          "sink": 128
+        },
+        "copy_bytes": {
+          "elapsed_ns": 685622,
+          "result": 9275550236439577381,
+          "sink": 33554432
+        },
+        "fill_bytes": {
+          "elapsed_ns": 861630,
+          "result": 821688193017848613,
+          "sink": 33554432
+        },
+        "fnv1a64": {
+          "elapsed_ns": 31984004,
+          "result": 9275550236439577381,
+          "sink": 0
+        },
+        "adler32": {
+          "elapsed_ns": 30133641,
+          "result": 2970649656,
+          "sink": 0
+        }
+      }
+    },
+    {
+      "cpu": "baseline",
+      "path": "simd",
+      "rep": 2,
+      "digest": 3480736796330590685,
+      "rows": {
+        "find_byte": {
+          "elapsed_ns": 800318,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_any": {
+          "elapsed_ns": 1136210,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "count_byte": {
+          "elapsed_ns": 1960267,
+          "result": 4096,
+          "sink": 524288
+        },
+        "find_newline": {
+          "elapsed_ns": 953950,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_header_end": {
+          "elapsed_ns": 47454277,
+          "result": 262107,
+          "sink": 33549696
+        },
+        "classify_mask": {
+          "elapsed_ns": 132672276,
+          "result": 15503148835428926245,
+          "sink": 10601435047980536448
+        },
+        "find_class": {
+          "elapsed_ns": 687234,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "utf8_valid": {
+          "elapsed_ns": 699045,
+          "result": 1,
+          "sink": 128
+        },
+        "copy_bytes": {
+          "elapsed_ns": 648089,
+          "result": 9275550236439577381,
+          "sink": 33554432
+        },
+        "fill_bytes": {
+          "elapsed_ns": 720495,
+          "result": 821688193017848613,
+          "sink": 33554432
+        },
+        "fnv1a64": {
+          "elapsed_ns": 32469516,
+          "result": 9275550236439577381,
+          "sink": 0
+        },
+        "adler32": {
+          "elapsed_ns": 30201560,
+          "result": 2970649656,
+          "sink": 0
+        }
+      }
+    },
+    {
+      "cpu": "baseline",
+      "path": "simd",
+      "rep": 3,
+      "digest": 3480736796330590685,
+      "rows": {
+        "find_byte": {
+          "elapsed_ns": 819573,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_any": {
+          "elapsed_ns": 1050704,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "count_byte": {
+          "elapsed_ns": 1574536,
+          "result": 4096,
+          "sink": 524288
+        },
+        "find_newline": {
+          "elapsed_ns": 856698,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_header_end": {
+          "elapsed_ns": 45679661,
+          "result": 262107,
+          "sink": 33549696
+        },
+        "classify_mask": {
+          "elapsed_ns": 134211705,
+          "result": 15503148835428926245,
+          "sink": 10601435047980536448
+        },
+        "find_class": {
+          "elapsed_ns": 713411,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "utf8_valid": {
+          "elapsed_ns": 729013,
+          "result": 1,
+          "sink": 128
+        },
+        "copy_bytes": {
+          "elapsed_ns": 701547,
+          "result": 9275550236439577381,
+          "sink": 33554432
+        },
+        "fill_bytes": {
+          "elapsed_ns": 801457,
+          "result": 821688193017848613,
+          "sink": 33554432
+        },
+        "fnv1a64": {
+          "elapsed_ns": 32532269,
+          "result": 9275550236439577381,
+          "sink": 0
+        },
+        "adler32": {
+          "elapsed_ns": 28970161,
+          "result": 2970649656,
+          "sink": 0
+        }
+      }
+    },
+    {
+      "cpu": "baseline",
+      "path": "simd",
+      "rep": 4,
+      "digest": 3480736796330590685,
+      "rows": {
+        "find_byte": {
+          "elapsed_ns": 765044,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_any": {
+          "elapsed_ns": 1028979,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "count_byte": {
+          "elapsed_ns": 1762048,
+          "result": 4096,
+          "sink": 524288
+        },
+        "find_newline": {
+          "elapsed_ns": 857835,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_header_end": {
+          "elapsed_ns": 45698706,
+          "result": 262107,
+          "sink": 33549696
+        },
+        "classify_mask": {
+          "elapsed_ns": 134063213,
+          "result": 15503148835428926245,
+          "sink": 10601435047980536448
+        },
+        "find_class": {
+          "elapsed_ns": 715271,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "utf8_valid": {
+          "elapsed_ns": 747939,
+          "result": 1,
+          "sink": 128
+        },
+        "copy_bytes": {
+          "elapsed_ns": 694475,
+          "result": 9275550236439577381,
+          "sink": 33554432
+        },
+        "fill_bytes": {
+          "elapsed_ns": 767302,
+          "result": 821688193017848613,
+          "sink": 33554432
+        },
+        "fnv1a64": {
+          "elapsed_ns": 32459614,
+          "result": 9275550236439577381,
+          "sink": 0
+        },
+        "adler32": {
+          "elapsed_ns": 29722189,
+          "result": 2970649656,
+          "sink": 0
+        }
+      }
+    },
+    {
+      "cpu": "baseline",
+      "path": "simd",
+      "rep": 5,
+      "digest": 3480736796330590685,
+      "rows": {
+        "find_byte": {
+          "elapsed_ns": 725596,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_any": {
+          "elapsed_ns": 969769,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "count_byte": {
+          "elapsed_ns": 1543310,
+          "result": 4096,
+          "sink": 524288
+        },
+        "find_newline": {
+          "elapsed_ns": 889259,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_header_end": {
+          "elapsed_ns": 45734968,
+          "result": 262107,
+          "sink": 33549696
+        },
+        "classify_mask": {
+          "elapsed_ns": 135305381,
+          "result": 15503148835428926245,
+          "sink": 10601435047980536448
+        },
+        "find_class": {
+          "elapsed_ns": 696880,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "utf8_valid": {
+          "elapsed_ns": 709798,
+          "result": 1,
+          "sink": 128
+        },
+        "copy_bytes": {
+          "elapsed_ns": 703888,
+          "result": 9275550236439577381,
+          "sink": 33554432
+        },
+        "fill_bytes": {
+          "elapsed_ns": 898847,
+          "result": 821688193017848613,
+          "sink": 33554432
+        },
+        "fnv1a64": {
+          "elapsed_ns": 32020833,
+          "result": 9275550236439577381,
+          "sink": 0
+        },
+        "adler32": {
+          "elapsed_ns": 28907725,
+          "result": 2970649656,
+          "sink": 0
+        }
+      }
+    },
+    {
+      "cpu": "native",
+      "path": "scalar",
+      "rep": 1,
+      "digest": 3480736796330590685,
+      "rows": {
+        "find_byte": {
+          "elapsed_ns": 9322063,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_any": {
+          "elapsed_ns": 23863114,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "count_byte": {
+          "elapsed_ns": 2808633,
+          "result": 4096,
+          "sink": 524288
+        },
+        "find_newline": {
+          "elapsed_ns": 12482491,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_header_end": {
+          "elapsed_ns": 17548013,
+          "result": 262107,
+          "sink": 33549696
+        },
+        "classify_mask": {
+          "elapsed_ns": 173831040,
+          "result": 15503148835428926245,
+          "sink": 10601435047980536448
+        },
+        "find_class": {
+          "elapsed_ns": 10037858,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "utf8_valid": {
+          "elapsed_ns": 33192995,
+          "result": 1,
+          "sink": 128
+        },
+        "copy_bytes": {
+          "elapsed_ns": 13513071,
+          "result": 9275550236439577381,
+          "sink": 33554432
+        },
+        "fill_bytes": {
+          "elapsed_ns": 13750314,
+          "result": 821688193017848613,
+          "sink": 33554432
+        },
+        "fnv1a64": {
+          "elapsed_ns": 32510605,
+          "result": 9275550236439577381,
+          "sink": 0
+        },
+        "adler32": {
+          "elapsed_ns": 30975893,
+          "result": 2970649656,
+          "sink": 0
+        }
+      }
+    },
+    {
+      "cpu": "native",
+      "path": "scalar",
+      "rep": 2,
+      "digest": 3480736796330590685,
+      "rows": {
+        "find_byte": {
+          "elapsed_ns": 9000975,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_any": {
+          "elapsed_ns": 23743676,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "count_byte": {
+          "elapsed_ns": 2922123,
+          "result": 4096,
+          "sink": 524288
+        },
+        "find_newline": {
+          "elapsed_ns": 12904957,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_header_end": {
+          "elapsed_ns": 17580047,
+          "result": 262107,
+          "sink": 33549696
+        },
+        "classify_mask": {
+          "elapsed_ns": 167888168,
+          "result": 15503148835428926245,
+          "sink": 10601435047980536448
+        },
+        "find_class": {
+          "elapsed_ns": 8485914,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "utf8_valid": {
+          "elapsed_ns": 34013066,
+          "result": 1,
+          "sink": 128
+        },
+        "copy_bytes": {
+          "elapsed_ns": 13583183,
+          "result": 9275550236439577381,
+          "sink": 33554432
+        },
+        "fill_bytes": {
+          "elapsed_ns": 13871669,
+          "result": 821688193017848613,
+          "sink": 33554432
+        },
+        "fnv1a64": {
+          "elapsed_ns": 33791087,
+          "result": 9275550236439577381,
+          "sink": 0
+        },
+        "adler32": {
+          "elapsed_ns": 30594546,
+          "result": 2970649656,
+          "sink": 0
+        }
+      }
+    },
+    {
+      "cpu": "native",
+      "path": "scalar",
+      "rep": 3,
+      "digest": 3480736796330590685,
+      "rows": {
+        "find_byte": {
+          "elapsed_ns": 10567057,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_any": {
+          "elapsed_ns": 24144386,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "count_byte": {
+          "elapsed_ns": 2781442,
+          "result": 4096,
+          "sink": 524288
+        },
+        "find_newline": {
+          "elapsed_ns": 11644599,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_header_end": {
+          "elapsed_ns": 17033286,
+          "result": 262107,
+          "sink": 33549696
+        },
+        "classify_mask": {
+          "elapsed_ns": 166652228,
+          "result": 15503148835428926245,
+          "sink": 10601435047980536448
+        },
+        "find_class": {
+          "elapsed_ns": 8629927,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "utf8_valid": {
+          "elapsed_ns": 34008557,
+          "result": 1,
+          "sink": 128
+        },
+        "copy_bytes": {
+          "elapsed_ns": 13291310,
+          "result": 9275550236439577381,
+          "sink": 33554432
+        },
+        "fill_bytes": {
+          "elapsed_ns": 13931756,
+          "result": 821688193017848613,
+          "sink": 33554432
+        },
+        "fnv1a64": {
+          "elapsed_ns": 32802357,
+          "result": 9275550236439577381,
+          "sink": 0
+        },
+        "adler32": {
+          "elapsed_ns": 29871814,
+          "result": 2970649656,
+          "sink": 0
+        }
+      }
+    },
+    {
+      "cpu": "native",
+      "path": "scalar",
+      "rep": 4,
+      "digest": 3480736796330590685,
+      "rows": {
+        "find_byte": {
+          "elapsed_ns": 9063663,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_any": {
+          "elapsed_ns": 23180274,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "count_byte": {
+          "elapsed_ns": 2925366,
+          "result": 4096,
+          "sink": 524288
+        },
+        "find_newline": {
+          "elapsed_ns": 12871409,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_header_end": {
+          "elapsed_ns": 17647808,
+          "result": 262107,
+          "sink": 33549696
+        },
+        "classify_mask": {
+          "elapsed_ns": 166462808,
+          "result": 15503148835428926245,
+          "sink": 10601435047980536448
+        },
+        "find_class": {
+          "elapsed_ns": 8549220,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "utf8_valid": {
+          "elapsed_ns": 34377167,
+          "result": 1,
+          "sink": 128
+        },
+        "copy_bytes": {
+          "elapsed_ns": 15085105,
+          "result": 9275550236439577381,
+          "sink": 33554432
+        },
+        "fill_bytes": {
+          "elapsed_ns": 14022165,
+          "result": 821688193017848613,
+          "sink": 33554432
+        },
+        "fnv1a64": {
+          "elapsed_ns": 31781464,
+          "result": 9275550236439577381,
+          "sink": 0
+        },
+        "adler32": {
+          "elapsed_ns": 29217957,
+          "result": 2970649656,
+          "sink": 0
+        }
+      }
+    },
+    {
+      "cpu": "native",
+      "path": "scalar",
+      "rep": 5,
+      "digest": 3480736796330590685,
+      "rows": {
+        "find_byte": {
+          "elapsed_ns": 14029437,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_any": {
+          "elapsed_ns": 31568086,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "count_byte": {
+          "elapsed_ns": 5041240,
+          "result": 4096,
+          "sink": 524288
+        },
+        "find_newline": {
+          "elapsed_ns": 11755612,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_header_end": {
+          "elapsed_ns": 18312227,
+          "result": 262107,
+          "sink": 33549696
+        },
+        "classify_mask": {
+          "elapsed_ns": 174827703,
+          "result": 15503148835428926245,
+          "sink": 10601435047980536448
+        },
+        "find_class": {
+          "elapsed_ns": 8808544,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "utf8_valid": {
+          "elapsed_ns": 34758161,
+          "result": 1,
+          "sink": 128
+        },
+        "copy_bytes": {
+          "elapsed_ns": 13340077,
+          "result": 9275550236439577381,
+          "sink": 33554432
+        },
+        "fill_bytes": {
+          "elapsed_ns": 14678387,
+          "result": 821688193017848613,
+          "sink": 33554432
+        },
+        "fnv1a64": {
+          "elapsed_ns": 31032796,
+          "result": 9275550236439577381,
+          "sink": 0
+        },
+        "adler32": {
+          "elapsed_ns": 29049730,
+          "result": 2970649656,
+          "sink": 0
+        }
+      }
+    },
+    {
+      "cpu": "native",
+      "path": "simd",
+      "rep": 1,
+      "digest": 3480736796330590685,
+      "rows": {
+        "find_byte": {
+          "elapsed_ns": 868344,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_any": {
+          "elapsed_ns": 1134212,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "count_byte": {
+          "elapsed_ns": 892325,
+          "result": 4096,
+          "sink": 524288
+        },
+        "find_newline": {
+          "elapsed_ns": 899599,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_header_end": {
+          "elapsed_ns": 46998912,
+          "result": 262107,
+          "sink": 33549696
+        },
+        "classify_mask": {
+          "elapsed_ns": 136416948,
+          "result": 15503148835428926245,
+          "sink": 10601435047980536448
+        },
+        "find_class": {
+          "elapsed_ns": 463781,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "utf8_valid": {
+          "elapsed_ns": 449086,
+          "result": 1,
+          "sink": 128
+        },
+        "copy_bytes": {
+          "elapsed_ns": 715429,
+          "result": 9275550236439577381,
+          "sink": 33554432
+        },
+        "fill_bytes": {
+          "elapsed_ns": 747145,
+          "result": 821688193017848613,
+          "sink": 33554432
+        },
+        "fnv1a64": {
+          "elapsed_ns": 31321646,
+          "result": 9275550236439577381,
+          "sink": 0
+        },
+        "adler32": {
+          "elapsed_ns": 28426645,
+          "result": 2970649656,
+          "sink": 0
+        }
+      }
+    },
+    {
+      "cpu": "native",
+      "path": "simd",
+      "rep": 2,
+      "digest": 3480736796330590685,
+      "rows": {
+        "find_byte": {
+          "elapsed_ns": 467236,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_any": {
+          "elapsed_ns": 505176,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "count_byte": {
+          "elapsed_ns": 554299,
+          "result": 4096,
+          "sink": 524288
+        },
+        "find_newline": {
+          "elapsed_ns": 474029,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_header_end": {
+          "elapsed_ns": 44818594,
+          "result": 262107,
+          "sink": 33549696
+        },
+        "classify_mask": {
+          "elapsed_ns": 132370874,
+          "result": 15503148835428926245,
+          "sink": 10601435047980536448
+        },
+        "find_class": {
+          "elapsed_ns": 468579,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "utf8_valid": {
+          "elapsed_ns": 463710,
+          "result": 1,
+          "sink": 128
+        },
+        "copy_bytes": {
+          "elapsed_ns": 690333,
+          "result": 9275550236439577381,
+          "sink": 33554432
+        },
+        "fill_bytes": {
+          "elapsed_ns": 1222606,
+          "result": 821688193017848613,
+          "sink": 33554432
+        },
+        "fnv1a64": {
+          "elapsed_ns": 31069401,
+          "result": 9275550236439577381,
+          "sink": 0
+        },
+        "adler32": {
+          "elapsed_ns": 28546091,
+          "result": 2970649656,
+          "sink": 0
+        }
+      }
+    },
+    {
+      "cpu": "native",
+      "path": "simd",
+      "rep": 3,
+      "digest": 3480736796330590685,
+      "rows": {
+        "find_byte": {
+          "elapsed_ns": 835372,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_any": {
+          "elapsed_ns": 1093635,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "count_byte": {
+          "elapsed_ns": 874119,
+          "result": 4096,
+          "sink": 524288
+        },
+        "find_newline": {
+          "elapsed_ns": 881626,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_header_end": {
+          "elapsed_ns": 48365198,
+          "result": 262107,
+          "sink": 33549696
+        },
+        "classify_mask": {
+          "elapsed_ns": 133078980,
+          "result": 15503148835428926245,
+          "sink": 10601435047980536448
+        },
+        "find_class": {
+          "elapsed_ns": 460504,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "utf8_valid": {
+          "elapsed_ns": 441939,
+          "result": 1,
+          "sink": 128
+        },
+        "copy_bytes": {
+          "elapsed_ns": 698049,
+          "result": 9275550236439577381,
+          "sink": 33554432
+        },
+        "fill_bytes": {
+          "elapsed_ns": 753926,
+          "result": 821688193017848613,
+          "sink": 33554432
+        },
+        "fnv1a64": {
+          "elapsed_ns": 31665150,
+          "result": 9275550236439577381,
+          "sink": 0
+        },
+        "adler32": {
+          "elapsed_ns": 30212399,
+          "result": 2970649656,
+          "sink": 0
+        }
+      }
+    },
+    {
+      "cpu": "native",
+      "path": "simd",
+      "rep": 4,
+      "digest": 3480736796330590685,
+      "rows": {
+        "find_byte": {
+          "elapsed_ns": 476825,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_any": {
+          "elapsed_ns": 609577,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "count_byte": {
+          "elapsed_ns": 578416,
+          "result": 4096,
+          "sink": 524288
+        },
+        "find_newline": {
+          "elapsed_ns": 504199,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_header_end": {
+          "elapsed_ns": 45201540,
+          "result": 262107,
+          "sink": 33549696
+        },
+        "classify_mask": {
+          "elapsed_ns": 138928003,
+          "result": 15503148835428926245,
+          "sink": 10601435047980536448
+        },
+        "find_class": {
+          "elapsed_ns": 482110,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "utf8_valid": {
+          "elapsed_ns": 461962,
+          "result": 1,
+          "sink": 128
+        },
+        "copy_bytes": {
+          "elapsed_ns": 726863,
+          "result": 9275550236439577381,
+          "sink": 33554432
+        },
+        "fill_bytes": {
+          "elapsed_ns": 826158,
+          "result": 821688193017848613,
+          "sink": 33554432
+        },
+        "fnv1a64": {
+          "elapsed_ns": 31544648,
+          "result": 9275550236439577381,
+          "sink": 0
+        },
+        "adler32": {
+          "elapsed_ns": 29631403,
+          "result": 2970649656,
+          "sink": 0
+        }
+      }
+    },
+    {
+      "cpu": "native",
+      "path": "simd",
+      "rep": 5,
+      "digest": 3480736796330590685,
+      "rows": {
+        "find_byte": {
+          "elapsed_ns": 775161,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_any": {
+          "elapsed_ns": 523499,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "count_byte": {
+          "elapsed_ns": 566562,
+          "result": 4096,
+          "sink": 524288
+        },
+        "find_newline": {
+          "elapsed_ns": 501832,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "find_header_end": {
+          "elapsed_ns": 48607032,
+          "result": 262107,
+          "sink": 33549696
+        },
+        "classify_mask": {
+          "elapsed_ns": 134425886,
+          "result": 15503148835428926245,
+          "sink": 10601435047980536448
+        },
+        "find_class": {
+          "elapsed_ns": 467778,
+          "result": 18446744073709551615,
+          "sink": 18446744073709551488
+        },
+        "utf8_valid": {
+          "elapsed_ns": 438294,
+          "result": 1,
+          "sink": 128
+        },
+        "copy_bytes": {
+          "elapsed_ns": 692718,
+          "result": 9275550236439577381,
+          "sink": 33554432
+        },
+        "fill_bytes": {
+          "elapsed_ns": 830527,
+          "result": 821688193017848613,
+          "sink": 33554432
+        },
+        "fnv1a64": {
+          "elapsed_ns": 32381350,
+          "result": 9275550236439577381,
+          "sink": 0
+        },
+        "adler32": {
+          "elapsed_ns": 30132502,
+          "result": 2970649656,
+          "sink": 0
+        }
+      }
+    }
+  ],
+  "raw_outputs": [
+    {
+      "label": "baseline/scalar/rep1",
+      "output": "SIMD_BENCH_CAPS path=0 features=1 width=0 available=0 scalar_forced=1 bytes=262144 iterations=128\nSIMD_BENCH workload=find_byte path=0 bytes=262144 iterations=128 elapsed_ns=10634975 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_any path=0 bytes=262144 iterations=128 elapsed_ns=23592313 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=count_byte path=0 bytes=262144 iterations=128 elapsed_ns=11374871 result=4096 sink=524288 parity=ok\nSIMD_BENCH workload=find_newline path=0 bytes=262144 iterations=128 elapsed_ns=13513690 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_header_end path=0 bytes=262107 iterations=128 elapsed_ns=18311304 result=262107 sink=33549696 parity=ok\nSIMD_BENCH workload=classify_mask path=0 bytes=262144 iterations=128 elapsed_ns=177435397 result=15503148835428926245 sink=10601435047980536448 parity=ok\nSIMD_BENCH workload=find_class path=0 bytes=262144 iterations=128 elapsed_ns=8789029 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=utf8_valid path=0 bytes=262144 iterations=128 elapsed_ns=33012758 result=1 sink=128 parity=ok\nSIMD_BENCH workload=copy_bytes path=0 bytes=262144 iterations=128 elapsed_ns=13715590 result=9275550236439577381 sink=33554432 parity=ok\nSIMD_BENCH workload=fill_bytes path=0 bytes=262144 iterations=128 elapsed_ns=13667760 result=821688193017848613 sink=33554432 parity=ok\nSIMD_BENCH workload=fnv1a64 path=0 bytes=262144 iterations=128 elapsed_ns=33304484 result=9275550236439577381 sink=0 parity=ok\nSIMD_BENCH workload=adler32 path=0 bytes=262144 iterations=128 elapsed_ns=29729252 result=2970649656 sink=0 parity=ok\nSIMD_BENCH_DIGEST digest=3480736796330590685 path=0 rows=12 parity=ok\nSIMD_BENCH_OK\n"
+    },
+    {
+      "label": "baseline/scalar/rep2",
+      "output": "SIMD_BENCH_CAPS path=0 features=1 width=0 available=0 scalar_forced=1 bytes=262144 iterations=128\nSIMD_BENCH workload=find_byte path=0 bytes=262144 iterations=128 elapsed_ns=9136363 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_any path=0 bytes=262144 iterations=128 elapsed_ns=23655102 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=count_byte path=0 bytes=262144 iterations=128 elapsed_ns=11489704 result=4096 sink=524288 parity=ok\nSIMD_BENCH workload=find_newline path=0 bytes=262144 iterations=128 elapsed_ns=13106307 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_header_end path=0 bytes=262107 iterations=128 elapsed_ns=18081643 result=262107 sink=33549696 parity=ok\nSIMD_BENCH workload=classify_mask path=0 bytes=262144 iterations=128 elapsed_ns=172261195 result=15503148835428926245 sink=10601435047980536448 parity=ok\nSIMD_BENCH workload=find_class path=0 bytes=262144 iterations=128 elapsed_ns=8536460 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=utf8_valid path=0 bytes=262144 iterations=128 elapsed_ns=32377318 result=1 sink=128 parity=ok\nSIMD_BENCH workload=copy_bytes path=0 bytes=262144 iterations=128 elapsed_ns=13497763 result=9275550236439577381 sink=33554432 parity=ok\nSIMD_BENCH workload=fill_bytes path=0 bytes=262144 iterations=128 elapsed_ns=13422251 result=821688193017848613 sink=33554432 parity=ok\nSIMD_BENCH workload=fnv1a64 path=0 bytes=262144 iterations=128 elapsed_ns=31457769 result=9275550236439577381 sink=0 parity=ok\nSIMD_BENCH workload=adler32 path=0 bytes=262144 iterations=128 elapsed_ns=28361554 result=2970649656 sink=0 parity=ok\nSIMD_BENCH_DIGEST digest=3480736796330590685 path=0 rows=12 parity=ok\nSIMD_BENCH_OK\n"
+    },
+    {
+      "label": "baseline/scalar/rep3",
+      "output": "SIMD_BENCH_CAPS path=0 features=1 width=0 available=0 scalar_forced=1 bytes=262144 iterations=128\nSIMD_BENCH workload=find_byte path=0 bytes=262144 iterations=128 elapsed_ns=13649706 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_any path=0 bytes=262144 iterations=128 elapsed_ns=25328872 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=count_byte path=0 bytes=262144 iterations=128 elapsed_ns=10331435 result=4096 sink=524288 parity=ok\nSIMD_BENCH workload=find_newline path=0 bytes=262144 iterations=128 elapsed_ns=12190380 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_header_end path=0 bytes=262107 iterations=128 elapsed_ns=16882049 result=262107 sink=33549696 parity=ok\nSIMD_BENCH workload=classify_mask path=0 bytes=262144 iterations=128 elapsed_ns=170336624 result=15503148835428926245 sink=10601435047980536448 parity=ok\nSIMD_BENCH workload=find_class path=0 bytes=262144 iterations=128 elapsed_ns=8775752 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=utf8_valid path=0 bytes=262144 iterations=128 elapsed_ns=34738344 result=1 sink=128 parity=ok\nSIMD_BENCH workload=copy_bytes path=0 bytes=262144 iterations=128 elapsed_ns=14469873 result=9275550236439577381 sink=33554432 parity=ok\nSIMD_BENCH workload=fill_bytes path=0 bytes=262144 iterations=128 elapsed_ns=14071290 result=821688193017848613 sink=33554432 parity=ok\nSIMD_BENCH workload=fnv1a64 path=0 bytes=262144 iterations=128 elapsed_ns=34229445 result=9275550236439577381 sink=0 parity=ok\nSIMD_BENCH workload=adler32 path=0 bytes=262144 iterations=128 elapsed_ns=30973271 result=2970649656 sink=0 parity=ok\nSIMD_BENCH_DIGEST digest=3480736796330590685 path=0 rows=12 parity=ok\nSIMD_BENCH_OK\n"
+    },
+    {
+      "label": "baseline/scalar/rep4",
+      "output": "SIMD_BENCH_CAPS path=0 features=1 width=0 available=0 scalar_forced=1 bytes=262144 iterations=128\nSIMD_BENCH workload=find_byte path=0 bytes=262144 iterations=128 elapsed_ns=12759811 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_any path=0 bytes=262144 iterations=128 elapsed_ns=25437793 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=count_byte path=0 bytes=262144 iterations=128 elapsed_ns=11661391 result=4096 sink=524288 parity=ok\nSIMD_BENCH workload=find_newline path=0 bytes=262144 iterations=128 elapsed_ns=12498354 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_header_end path=0 bytes=262107 iterations=128 elapsed_ns=17547348 result=262107 sink=33549696 parity=ok\nSIMD_BENCH workload=classify_mask path=0 bytes=262144 iterations=128 elapsed_ns=178364837 result=15503148835428926245 sink=10601435047980536448 parity=ok\nSIMD_BENCH workload=find_class path=0 bytes=262144 iterations=128 elapsed_ns=8992591 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=utf8_valid path=0 bytes=262144 iterations=128 elapsed_ns=33447435 result=1 sink=128 parity=ok\nSIMD_BENCH workload=copy_bytes path=0 bytes=262144 iterations=128 elapsed_ns=13736951 result=9275550236439577381 sink=33554432 parity=ok\nSIMD_BENCH workload=fill_bytes path=0 bytes=262144 iterations=128 elapsed_ns=14288477 result=821688193017848613 sink=33554432 parity=ok\nSIMD_BENCH workload=fnv1a64 path=0 bytes=262144 iterations=128 elapsed_ns=32690410 result=9275550236439577381 sink=0 parity=ok\nSIMD_BENCH workload=adler32 path=0 bytes=262144 iterations=128 elapsed_ns=29321497 result=2970649656 sink=0 parity=ok\nSIMD_BENCH_DIGEST digest=3480736796330590685 path=0 rows=12 parity=ok\nSIMD_BENCH_OK\n"
+    },
+    {
+      "label": "baseline/scalar/rep5",
+      "output": "SIMD_BENCH_CAPS path=0 features=1 width=0 available=0 scalar_forced=1 bytes=262144 iterations=128\nSIMD_BENCH workload=find_byte path=0 bytes=262144 iterations=128 elapsed_ns=9785788 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_any path=0 bytes=262144 iterations=128 elapsed_ns=22247414 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=count_byte path=0 bytes=262144 iterations=128 elapsed_ns=10877473 result=4096 sink=524288 parity=ok\nSIMD_BENCH workload=find_newline path=0 bytes=262144 iterations=128 elapsed_ns=12482366 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_header_end path=0 bytes=262107 iterations=128 elapsed_ns=17149910 result=262107 sink=33549696 parity=ok\nSIMD_BENCH workload=classify_mask path=0 bytes=262144 iterations=128 elapsed_ns=171977257 result=15503148835428926245 sink=10601435047980536448 parity=ok\nSIMD_BENCH workload=find_class path=0 bytes=262144 iterations=128 elapsed_ns=8658901 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=utf8_valid path=0 bytes=262144 iterations=128 elapsed_ns=33243132 result=1 sink=128 parity=ok\nSIMD_BENCH workload=copy_bytes path=0 bytes=262144 iterations=128 elapsed_ns=13550833 result=9275550236439577381 sink=33554432 parity=ok\nSIMD_BENCH workload=fill_bytes path=0 bytes=262144 iterations=128 elapsed_ns=13936719 result=821688193017848613 sink=33554432 parity=ok\nSIMD_BENCH workload=fnv1a64 path=0 bytes=262144 iterations=128 elapsed_ns=32342698 result=9275550236439577381 sink=0 parity=ok\nSIMD_BENCH workload=adler32 path=0 bytes=262144 iterations=128 elapsed_ns=29376968 result=2970649656 sink=0 parity=ok\nSIMD_BENCH_DIGEST digest=3480736796330590685 path=0 rows=12 parity=ok\nSIMD_BENCH_OK\n"
+    },
+    {
+      "label": "baseline/simd/rep1",
+      "output": "SIMD_BENCH_CAPS path=1 features=7 width=32 available=1 scalar_forced=0 bytes=262144 iterations=128\nSIMD_BENCH workload=find_byte path=1 bytes=262144 iterations=128 elapsed_ns=1202029 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_any path=1 bytes=262144 iterations=128 elapsed_ns=1397022 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=count_byte path=1 bytes=262144 iterations=128 elapsed_ns=2316330 result=4096 sink=524288 parity=ok\nSIMD_BENCH workload=find_newline path=1 bytes=262144 iterations=128 elapsed_ns=851926 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_header_end path=1 bytes=262107 iterations=128 elapsed_ns=46790981 result=262107 sink=33549696 parity=ok\nSIMD_BENCH workload=classify_mask path=1 bytes=262144 iterations=128 elapsed_ns=139218584 result=15503148835428926245 sink=10601435047980536448 parity=ok\nSIMD_BENCH workload=find_class path=1 bytes=262144 iterations=128 elapsed_ns=734576 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=utf8_valid path=1 bytes=262144 iterations=128 elapsed_ns=747956 result=1 sink=128 parity=ok\nSIMD_BENCH workload=copy_bytes path=1 bytes=262144 iterations=128 elapsed_ns=685622 result=9275550236439577381 sink=33554432 parity=ok\nSIMD_BENCH workload=fill_bytes path=1 bytes=262144 iterations=128 elapsed_ns=861630 result=821688193017848613 sink=33554432 parity=ok\nSIMD_BENCH workload=fnv1a64 path=1 bytes=262144 iterations=128 elapsed_ns=31984004 result=9275550236439577381 sink=0 parity=ok\nSIMD_BENCH workload=adler32 path=1 bytes=262144 iterations=128 elapsed_ns=30133641 result=2970649656 sink=0 parity=ok\nSIMD_BENCH_DIGEST digest=3480736796330590685 path=1 rows=12 parity=ok\nSIMD_BENCH_OK\n"
+    },
+    {
+      "label": "baseline/simd/rep2",
+      "output": "SIMD_BENCH_CAPS path=1 features=7 width=32 available=1 scalar_forced=0 bytes=262144 iterations=128\nSIMD_BENCH workload=find_byte path=1 bytes=262144 iterations=128 elapsed_ns=800318 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_any path=1 bytes=262144 iterations=128 elapsed_ns=1136210 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=count_byte path=1 bytes=262144 iterations=128 elapsed_ns=1960267 result=4096 sink=524288 parity=ok\nSIMD_BENCH workload=find_newline path=1 bytes=262144 iterations=128 elapsed_ns=953950 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_header_end path=1 bytes=262107 iterations=128 elapsed_ns=47454277 result=262107 sink=33549696 parity=ok\nSIMD_BENCH workload=classify_mask path=1 bytes=262144 iterations=128 elapsed_ns=132672276 result=15503148835428926245 sink=10601435047980536448 parity=ok\nSIMD_BENCH workload=find_class path=1 bytes=262144 iterations=128 elapsed_ns=687234 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=utf8_valid path=1 bytes=262144 iterations=128 elapsed_ns=699045 result=1 sink=128 parity=ok\nSIMD_BENCH workload=copy_bytes path=1 bytes=262144 iterations=128 elapsed_ns=648089 result=9275550236439577381 sink=33554432 parity=ok\nSIMD_BENCH workload=fill_bytes path=1 bytes=262144 iterations=128 elapsed_ns=720495 result=821688193017848613 sink=33554432 parity=ok\nSIMD_BENCH workload=fnv1a64 path=1 bytes=262144 iterations=128 elapsed_ns=32469516 result=9275550236439577381 sink=0 parity=ok\nSIMD_BENCH workload=adler32 path=1 bytes=262144 iterations=128 elapsed_ns=30201560 result=2970649656 sink=0 parity=ok\nSIMD_BENCH_DIGEST digest=3480736796330590685 path=1 rows=12 parity=ok\nSIMD_BENCH_OK\n"
+    },
+    {
+      "label": "baseline/simd/rep3",
+      "output": "SIMD_BENCH_CAPS path=1 features=7 width=32 available=1 scalar_forced=0 bytes=262144 iterations=128\nSIMD_BENCH workload=find_byte path=1 bytes=262144 iterations=128 elapsed_ns=819573 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_any path=1 bytes=262144 iterations=128 elapsed_ns=1050704 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=count_byte path=1 bytes=262144 iterations=128 elapsed_ns=1574536 result=4096 sink=524288 parity=ok\nSIMD_BENCH workload=find_newline path=1 bytes=262144 iterations=128 elapsed_ns=856698 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_header_end path=1 bytes=262107 iterations=128 elapsed_ns=45679661 result=262107 sink=33549696 parity=ok\nSIMD_BENCH workload=classify_mask path=1 bytes=262144 iterations=128 elapsed_ns=134211705 result=15503148835428926245 sink=10601435047980536448 parity=ok\nSIMD_BENCH workload=find_class path=1 bytes=262144 iterations=128 elapsed_ns=713411 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=utf8_valid path=1 bytes=262144 iterations=128 elapsed_ns=729013 result=1 sink=128 parity=ok\nSIMD_BENCH workload=copy_bytes path=1 bytes=262144 iterations=128 elapsed_ns=701547 result=9275550236439577381 sink=33554432 parity=ok\nSIMD_BENCH workload=fill_bytes path=1 bytes=262144 iterations=128 elapsed_ns=801457 result=821688193017848613 sink=33554432 parity=ok\nSIMD_BENCH workload=fnv1a64 path=1 bytes=262144 iterations=128 elapsed_ns=32532269 result=9275550236439577381 sink=0 parity=ok\nSIMD_BENCH workload=adler32 path=1 bytes=262144 iterations=128 elapsed_ns=28970161 result=2970649656 sink=0 parity=ok\nSIMD_BENCH_DIGEST digest=3480736796330590685 path=1 rows=12 parity=ok\nSIMD_BENCH_OK\n"
+    },
+    {
+      "label": "baseline/simd/rep4",
+      "output": "SIMD_BENCH_CAPS path=1 features=7 width=32 available=1 scalar_forced=0 bytes=262144 iterations=128\nSIMD_BENCH workload=find_byte path=1 bytes=262144 iterations=128 elapsed_ns=765044 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_any path=1 bytes=262144 iterations=128 elapsed_ns=1028979 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=count_byte path=1 bytes=262144 iterations=128 elapsed_ns=1762048 result=4096 sink=524288 parity=ok\nSIMD_BENCH workload=find_newline path=1 bytes=262144 iterations=128 elapsed_ns=857835 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_header_end path=1 bytes=262107 iterations=128 elapsed_ns=45698706 result=262107 sink=33549696 parity=ok\nSIMD_BENCH workload=classify_mask path=1 bytes=262144 iterations=128 elapsed_ns=134063213 result=15503148835428926245 sink=10601435047980536448 parity=ok\nSIMD_BENCH workload=find_class path=1 bytes=262144 iterations=128 elapsed_ns=715271 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=utf8_valid path=1 bytes=262144 iterations=128 elapsed_ns=747939 result=1 sink=128 parity=ok\nSIMD_BENCH workload=copy_bytes path=1 bytes=262144 iterations=128 elapsed_ns=694475 result=9275550236439577381 sink=33554432 parity=ok\nSIMD_BENCH workload=fill_bytes path=1 bytes=262144 iterations=128 elapsed_ns=767302 result=821688193017848613 sink=33554432 parity=ok\nSIMD_BENCH workload=fnv1a64 path=1 bytes=262144 iterations=128 elapsed_ns=32459614 result=9275550236439577381 sink=0 parity=ok\nSIMD_BENCH workload=adler32 path=1 bytes=262144 iterations=128 elapsed_ns=29722189 result=2970649656 sink=0 parity=ok\nSIMD_BENCH_DIGEST digest=3480736796330590685 path=1 rows=12 parity=ok\nSIMD_BENCH_OK\n"
+    },
+    {
+      "label": "baseline/simd/rep5",
+      "output": "SIMD_BENCH_CAPS path=1 features=7 width=32 available=1 scalar_forced=0 bytes=262144 iterations=128\nSIMD_BENCH workload=find_byte path=1 bytes=262144 iterations=128 elapsed_ns=725596 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_any path=1 bytes=262144 iterations=128 elapsed_ns=969769 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=count_byte path=1 bytes=262144 iterations=128 elapsed_ns=1543310 result=4096 sink=524288 parity=ok\nSIMD_BENCH workload=find_newline path=1 bytes=262144 iterations=128 elapsed_ns=889259 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_header_end path=1 bytes=262107 iterations=128 elapsed_ns=45734968 result=262107 sink=33549696 parity=ok\nSIMD_BENCH workload=classify_mask path=1 bytes=262144 iterations=128 elapsed_ns=135305381 result=15503148835428926245 sink=10601435047980536448 parity=ok\nSIMD_BENCH workload=find_class path=1 bytes=262144 iterations=128 elapsed_ns=696880 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=utf8_valid path=1 bytes=262144 iterations=128 elapsed_ns=709798 result=1 sink=128 parity=ok\nSIMD_BENCH workload=copy_bytes path=1 bytes=262144 iterations=128 elapsed_ns=703888 result=9275550236439577381 sink=33554432 parity=ok\nSIMD_BENCH workload=fill_bytes path=1 bytes=262144 iterations=128 elapsed_ns=898847 result=821688193017848613 sink=33554432 parity=ok\nSIMD_BENCH workload=fnv1a64 path=1 bytes=262144 iterations=128 elapsed_ns=32020833 result=9275550236439577381 sink=0 parity=ok\nSIMD_BENCH workload=adler32 path=1 bytes=262144 iterations=128 elapsed_ns=28907725 result=2970649656 sink=0 parity=ok\nSIMD_BENCH_DIGEST digest=3480736796330590685 path=1 rows=12 parity=ok\nSIMD_BENCH_OK\n"
+    },
+    {
+      "label": "native/scalar/rep1",
+      "output": "SIMD_BENCH_CAPS path=0 features=1 width=0 available=0 scalar_forced=1 bytes=262144 iterations=128\nSIMD_BENCH workload=find_byte path=0 bytes=262144 iterations=128 elapsed_ns=9322063 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_any path=0 bytes=262144 iterations=128 elapsed_ns=23863114 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=count_byte path=0 bytes=262144 iterations=128 elapsed_ns=2808633 result=4096 sink=524288 parity=ok\nSIMD_BENCH workload=find_newline path=0 bytes=262144 iterations=128 elapsed_ns=12482491 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_header_end path=0 bytes=262107 iterations=128 elapsed_ns=17548013 result=262107 sink=33549696 parity=ok\nSIMD_BENCH workload=classify_mask path=0 bytes=262144 iterations=128 elapsed_ns=173831040 result=15503148835428926245 sink=10601435047980536448 parity=ok\nSIMD_BENCH workload=find_class path=0 bytes=262144 iterations=128 elapsed_ns=10037858 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=utf8_valid path=0 bytes=262144 iterations=128 elapsed_ns=33192995 result=1 sink=128 parity=ok\nSIMD_BENCH workload=copy_bytes path=0 bytes=262144 iterations=128 elapsed_ns=13513071 result=9275550236439577381 sink=33554432 parity=ok\nSIMD_BENCH workload=fill_bytes path=0 bytes=262144 iterations=128 elapsed_ns=13750314 result=821688193017848613 sink=33554432 parity=ok\nSIMD_BENCH workload=fnv1a64 path=0 bytes=262144 iterations=128 elapsed_ns=32510605 result=9275550236439577381 sink=0 parity=ok\nSIMD_BENCH workload=adler32 path=0 bytes=262144 iterations=128 elapsed_ns=30975893 result=2970649656 sink=0 parity=ok\nSIMD_BENCH_DIGEST digest=3480736796330590685 path=0 rows=12 parity=ok\nSIMD_BENCH_OK\n"
+    },
+    {
+      "label": "native/scalar/rep2",
+      "output": "SIMD_BENCH_CAPS path=0 features=1 width=0 available=0 scalar_forced=1 bytes=262144 iterations=128\nSIMD_BENCH workload=find_byte path=0 bytes=262144 iterations=128 elapsed_ns=9000975 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_any path=0 bytes=262144 iterations=128 elapsed_ns=23743676 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=count_byte path=0 bytes=262144 iterations=128 elapsed_ns=2922123 result=4096 sink=524288 parity=ok\nSIMD_BENCH workload=find_newline path=0 bytes=262144 iterations=128 elapsed_ns=12904957 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_header_end path=0 bytes=262107 iterations=128 elapsed_ns=17580047 result=262107 sink=33549696 parity=ok\nSIMD_BENCH workload=classify_mask path=0 bytes=262144 iterations=128 elapsed_ns=167888168 result=15503148835428926245 sink=10601435047980536448 parity=ok\nSIMD_BENCH workload=find_class path=0 bytes=262144 iterations=128 elapsed_ns=8485914 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=utf8_valid path=0 bytes=262144 iterations=128 elapsed_ns=34013066 result=1 sink=128 parity=ok\nSIMD_BENCH workload=copy_bytes path=0 bytes=262144 iterations=128 elapsed_ns=13583183 result=9275550236439577381 sink=33554432 parity=ok\nSIMD_BENCH workload=fill_bytes path=0 bytes=262144 iterations=128 elapsed_ns=13871669 result=821688193017848613 sink=33554432 parity=ok\nSIMD_BENCH workload=fnv1a64 path=0 bytes=262144 iterations=128 elapsed_ns=33791087 result=9275550236439577381 sink=0 parity=ok\nSIMD_BENCH workload=adler32 path=0 bytes=262144 iterations=128 elapsed_ns=30594546 result=2970649656 sink=0 parity=ok\nSIMD_BENCH_DIGEST digest=3480736796330590685 path=0 rows=12 parity=ok\nSIMD_BENCH_OK\n"
+    },
+    {
+      "label": "native/scalar/rep3",
+      "output": "SIMD_BENCH_CAPS path=0 features=1 width=0 available=0 scalar_forced=1 bytes=262144 iterations=128\nSIMD_BENCH workload=find_byte path=0 bytes=262144 iterations=128 elapsed_ns=10567057 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_any path=0 bytes=262144 iterations=128 elapsed_ns=24144386 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=count_byte path=0 bytes=262144 iterations=128 elapsed_ns=2781442 result=4096 sink=524288 parity=ok\nSIMD_BENCH workload=find_newline path=0 bytes=262144 iterations=128 elapsed_ns=11644599 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_header_end path=0 bytes=262107 iterations=128 elapsed_ns=17033286 result=262107 sink=33549696 parity=ok\nSIMD_BENCH workload=classify_mask path=0 bytes=262144 iterations=128 elapsed_ns=166652228 result=15503148835428926245 sink=10601435047980536448 parity=ok\nSIMD_BENCH workload=find_class path=0 bytes=262144 iterations=128 elapsed_ns=8629927 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=utf8_valid path=0 bytes=262144 iterations=128 elapsed_ns=34008557 result=1 sink=128 parity=ok\nSIMD_BENCH workload=copy_bytes path=0 bytes=262144 iterations=128 elapsed_ns=13291310 result=9275550236439577381 sink=33554432 parity=ok\nSIMD_BENCH workload=fill_bytes path=0 bytes=262144 iterations=128 elapsed_ns=13931756 result=821688193017848613 sink=33554432 parity=ok\nSIMD_BENCH workload=fnv1a64 path=0 bytes=262144 iterations=128 elapsed_ns=32802357 result=9275550236439577381 sink=0 parity=ok\nSIMD_BENCH workload=adler32 path=0 bytes=262144 iterations=128 elapsed_ns=29871814 result=2970649656 sink=0 parity=ok\nSIMD_BENCH_DIGEST digest=3480736796330590685 path=0 rows=12 parity=ok\nSIMD_BENCH_OK\n"
+    },
+    {
+      "label": "native/scalar/rep4",
+      "output": "SIMD_BENCH_CAPS path=0 features=1 width=0 available=0 scalar_forced=1 bytes=262144 iterations=128\nSIMD_BENCH workload=find_byte path=0 bytes=262144 iterations=128 elapsed_ns=9063663 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_any path=0 bytes=262144 iterations=128 elapsed_ns=23180274 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=count_byte path=0 bytes=262144 iterations=128 elapsed_ns=2925366 result=4096 sink=524288 parity=ok\nSIMD_BENCH workload=find_newline path=0 bytes=262144 iterations=128 elapsed_ns=12871409 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_header_end path=0 bytes=262107 iterations=128 elapsed_ns=17647808 result=262107 sink=33549696 parity=ok\nSIMD_BENCH workload=classify_mask path=0 bytes=262144 iterations=128 elapsed_ns=166462808 result=15503148835428926245 sink=10601435047980536448 parity=ok\nSIMD_BENCH workload=find_class path=0 bytes=262144 iterations=128 elapsed_ns=8549220 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=utf8_valid path=0 bytes=262144 iterations=128 elapsed_ns=34377167 result=1 sink=128 parity=ok\nSIMD_BENCH workload=copy_bytes path=0 bytes=262144 iterations=128 elapsed_ns=15085105 result=9275550236439577381 sink=33554432 parity=ok\nSIMD_BENCH workload=fill_bytes path=0 bytes=262144 iterations=128 elapsed_ns=14022165 result=821688193017848613 sink=33554432 parity=ok\nSIMD_BENCH workload=fnv1a64 path=0 bytes=262144 iterations=128 elapsed_ns=31781464 result=9275550236439577381 sink=0 parity=ok\nSIMD_BENCH workload=adler32 path=0 bytes=262144 iterations=128 elapsed_ns=29217957 result=2970649656 sink=0 parity=ok\nSIMD_BENCH_DIGEST digest=3480736796330590685 path=0 rows=12 parity=ok\nSIMD_BENCH_OK\n"
+    },
+    {
+      "label": "native/scalar/rep5",
+      "output": "SIMD_BENCH_CAPS path=0 features=1 width=0 available=0 scalar_forced=1 bytes=262144 iterations=128\nSIMD_BENCH workload=find_byte path=0 bytes=262144 iterations=128 elapsed_ns=14029437 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_any path=0 bytes=262144 iterations=128 elapsed_ns=31568086 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=count_byte path=0 bytes=262144 iterations=128 elapsed_ns=5041240 result=4096 sink=524288 parity=ok\nSIMD_BENCH workload=find_newline path=0 bytes=262144 iterations=128 elapsed_ns=11755612 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_header_end path=0 bytes=262107 iterations=128 elapsed_ns=18312227 result=262107 sink=33549696 parity=ok\nSIMD_BENCH workload=classify_mask path=0 bytes=262144 iterations=128 elapsed_ns=174827703 result=15503148835428926245 sink=10601435047980536448 parity=ok\nSIMD_BENCH workload=find_class path=0 bytes=262144 iterations=128 elapsed_ns=8808544 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=utf8_valid path=0 bytes=262144 iterations=128 elapsed_ns=34758161 result=1 sink=128 parity=ok\nSIMD_BENCH workload=copy_bytes path=0 bytes=262144 iterations=128 elapsed_ns=13340077 result=9275550236439577381 sink=33554432 parity=ok\nSIMD_BENCH workload=fill_bytes path=0 bytes=262144 iterations=128 elapsed_ns=14678387 result=821688193017848613 sink=33554432 parity=ok\nSIMD_BENCH workload=fnv1a64 path=0 bytes=262144 iterations=128 elapsed_ns=31032796 result=9275550236439577381 sink=0 parity=ok\nSIMD_BENCH workload=adler32 path=0 bytes=262144 iterations=128 elapsed_ns=29049730 result=2970649656 sink=0 parity=ok\nSIMD_BENCH_DIGEST digest=3480736796330590685 path=0 rows=12 parity=ok\nSIMD_BENCH_OK\n"
+    },
+    {
+      "label": "native/simd/rep1",
+      "output": "SIMD_BENCH_CAPS path=1 features=7 width=32 available=1 scalar_forced=0 bytes=262144 iterations=128\nSIMD_BENCH workload=find_byte path=1 bytes=262144 iterations=128 elapsed_ns=868344 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_any path=1 bytes=262144 iterations=128 elapsed_ns=1134212 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=count_byte path=1 bytes=262144 iterations=128 elapsed_ns=892325 result=4096 sink=524288 parity=ok\nSIMD_BENCH workload=find_newline path=1 bytes=262144 iterations=128 elapsed_ns=899599 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_header_end path=1 bytes=262107 iterations=128 elapsed_ns=46998912 result=262107 sink=33549696 parity=ok\nSIMD_BENCH workload=classify_mask path=1 bytes=262144 iterations=128 elapsed_ns=136416948 result=15503148835428926245 sink=10601435047980536448 parity=ok\nSIMD_BENCH workload=find_class path=1 bytes=262144 iterations=128 elapsed_ns=463781 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=utf8_valid path=1 bytes=262144 iterations=128 elapsed_ns=449086 result=1 sink=128 parity=ok\nSIMD_BENCH workload=copy_bytes path=1 bytes=262144 iterations=128 elapsed_ns=715429 result=9275550236439577381 sink=33554432 parity=ok\nSIMD_BENCH workload=fill_bytes path=1 bytes=262144 iterations=128 elapsed_ns=747145 result=821688193017848613 sink=33554432 parity=ok\nSIMD_BENCH workload=fnv1a64 path=1 bytes=262144 iterations=128 elapsed_ns=31321646 result=9275550236439577381 sink=0 parity=ok\nSIMD_BENCH workload=adler32 path=1 bytes=262144 iterations=128 elapsed_ns=28426645 result=2970649656 sink=0 parity=ok\nSIMD_BENCH_DIGEST digest=3480736796330590685 path=1 rows=12 parity=ok\nSIMD_BENCH_OK\n"
+    },
+    {
+      "label": "native/simd/rep2",
+      "output": "SIMD_BENCH_CAPS path=1 features=7 width=32 available=1 scalar_forced=0 bytes=262144 iterations=128\nSIMD_BENCH workload=find_byte path=1 bytes=262144 iterations=128 elapsed_ns=467236 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_any path=1 bytes=262144 iterations=128 elapsed_ns=505176 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=count_byte path=1 bytes=262144 iterations=128 elapsed_ns=554299 result=4096 sink=524288 parity=ok\nSIMD_BENCH workload=find_newline path=1 bytes=262144 iterations=128 elapsed_ns=474029 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_header_end path=1 bytes=262107 iterations=128 elapsed_ns=44818594 result=262107 sink=33549696 parity=ok\nSIMD_BENCH workload=classify_mask path=1 bytes=262144 iterations=128 elapsed_ns=132370874 result=15503148835428926245 sink=10601435047980536448 parity=ok\nSIMD_BENCH workload=find_class path=1 bytes=262144 iterations=128 elapsed_ns=468579 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=utf8_valid path=1 bytes=262144 iterations=128 elapsed_ns=463710 result=1 sink=128 parity=ok\nSIMD_BENCH workload=copy_bytes path=1 bytes=262144 iterations=128 elapsed_ns=690333 result=9275550236439577381 sink=33554432 parity=ok\nSIMD_BENCH workload=fill_bytes path=1 bytes=262144 iterations=128 elapsed_ns=1222606 result=821688193017848613 sink=33554432 parity=ok\nSIMD_BENCH workload=fnv1a64 path=1 bytes=262144 iterations=128 elapsed_ns=31069401 result=9275550236439577381 sink=0 parity=ok\nSIMD_BENCH workload=adler32 path=1 bytes=262144 iterations=128 elapsed_ns=28546091 result=2970649656 sink=0 parity=ok\nSIMD_BENCH_DIGEST digest=3480736796330590685 path=1 rows=12 parity=ok\nSIMD_BENCH_OK\n"
+    },
+    {
+      "label": "native/simd/rep3",
+      "output": "SIMD_BENCH_CAPS path=1 features=7 width=32 available=1 scalar_forced=0 bytes=262144 iterations=128\nSIMD_BENCH workload=find_byte path=1 bytes=262144 iterations=128 elapsed_ns=835372 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_any path=1 bytes=262144 iterations=128 elapsed_ns=1093635 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=count_byte path=1 bytes=262144 iterations=128 elapsed_ns=874119 result=4096 sink=524288 parity=ok\nSIMD_BENCH workload=find_newline path=1 bytes=262144 iterations=128 elapsed_ns=881626 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_header_end path=1 bytes=262107 iterations=128 elapsed_ns=48365198 result=262107 sink=33549696 parity=ok\nSIMD_BENCH workload=classify_mask path=1 bytes=262144 iterations=128 elapsed_ns=133078980 result=15503148835428926245 sink=10601435047980536448 parity=ok\nSIMD_BENCH workload=find_class path=1 bytes=262144 iterations=128 elapsed_ns=460504 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=utf8_valid path=1 bytes=262144 iterations=128 elapsed_ns=441939 result=1 sink=128 parity=ok\nSIMD_BENCH workload=copy_bytes path=1 bytes=262144 iterations=128 elapsed_ns=698049 result=9275550236439577381 sink=33554432 parity=ok\nSIMD_BENCH workload=fill_bytes path=1 bytes=262144 iterations=128 elapsed_ns=753926 result=821688193017848613 sink=33554432 parity=ok\nSIMD_BENCH workload=fnv1a64 path=1 bytes=262144 iterations=128 elapsed_ns=31665150 result=9275550236439577381 sink=0 parity=ok\nSIMD_BENCH workload=adler32 path=1 bytes=262144 iterations=128 elapsed_ns=30212399 result=2970649656 sink=0 parity=ok\nSIMD_BENCH_DIGEST digest=3480736796330590685 path=1 rows=12 parity=ok\nSIMD_BENCH_OK\n"
+    },
+    {
+      "label": "native/simd/rep4",
+      "output": "SIMD_BENCH_CAPS path=1 features=7 width=32 available=1 scalar_forced=0 bytes=262144 iterations=128\nSIMD_BENCH workload=find_byte path=1 bytes=262144 iterations=128 elapsed_ns=476825 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_any path=1 bytes=262144 iterations=128 elapsed_ns=609577 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=count_byte path=1 bytes=262144 iterations=128 elapsed_ns=578416 result=4096 sink=524288 parity=ok\nSIMD_BENCH workload=find_newline path=1 bytes=262144 iterations=128 elapsed_ns=504199 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_header_end path=1 bytes=262107 iterations=128 elapsed_ns=45201540 result=262107 sink=33549696 parity=ok\nSIMD_BENCH workload=classify_mask path=1 bytes=262144 iterations=128 elapsed_ns=138928003 result=15503148835428926245 sink=10601435047980536448 parity=ok\nSIMD_BENCH workload=find_class path=1 bytes=262144 iterations=128 elapsed_ns=482110 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=utf8_valid path=1 bytes=262144 iterations=128 elapsed_ns=461962 result=1 sink=128 parity=ok\nSIMD_BENCH workload=copy_bytes path=1 bytes=262144 iterations=128 elapsed_ns=726863 result=9275550236439577381 sink=33554432 parity=ok\nSIMD_BENCH workload=fill_bytes path=1 bytes=262144 iterations=128 elapsed_ns=826158 result=821688193017848613 sink=33554432 parity=ok\nSIMD_BENCH workload=fnv1a64 path=1 bytes=262144 iterations=128 elapsed_ns=31544648 result=9275550236439577381 sink=0 parity=ok\nSIMD_BENCH workload=adler32 path=1 bytes=262144 iterations=128 elapsed_ns=29631403 result=2970649656 sink=0 parity=ok\nSIMD_BENCH_DIGEST digest=3480736796330590685 path=1 rows=12 parity=ok\nSIMD_BENCH_OK\n"
+    },
+    {
+      "label": "native/simd/rep5",
+      "output": "SIMD_BENCH_CAPS path=1 features=7 width=32 available=1 scalar_forced=0 bytes=262144 iterations=128\nSIMD_BENCH workload=find_byte path=1 bytes=262144 iterations=128 elapsed_ns=775161 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_any path=1 bytes=262144 iterations=128 elapsed_ns=523499 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=count_byte path=1 bytes=262144 iterations=128 elapsed_ns=566562 result=4096 sink=524288 parity=ok\nSIMD_BENCH workload=find_newline path=1 bytes=262144 iterations=128 elapsed_ns=501832 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=find_header_end path=1 bytes=262107 iterations=128 elapsed_ns=48607032 result=262107 sink=33549696 parity=ok\nSIMD_BENCH workload=classify_mask path=1 bytes=262144 iterations=128 elapsed_ns=134425886 result=15503148835428926245 sink=10601435047980536448 parity=ok\nSIMD_BENCH workload=find_class path=1 bytes=262144 iterations=128 elapsed_ns=467778 result=18446744073709551615 sink=18446744073709551488 parity=ok\nSIMD_BENCH workload=utf8_valid path=1 bytes=262144 iterations=128 elapsed_ns=438294 result=1 sink=128 parity=ok\nSIMD_BENCH workload=copy_bytes path=1 bytes=262144 iterations=128 elapsed_ns=692718 result=9275550236439577381 sink=33554432 parity=ok\nSIMD_BENCH workload=fill_bytes path=1 bytes=262144 iterations=128 elapsed_ns=830527 result=821688193017848613 sink=33554432 parity=ok\nSIMD_BENCH workload=fnv1a64 path=1 bytes=262144 iterations=128 elapsed_ns=32381350 result=9275550236439577381 sink=0 parity=ok\nSIMD_BENCH workload=adler32 path=1 bytes=262144 iterations=128 elapsed_ns=30132502 result=2970649656 sink=0 parity=ok\nSIMD_BENCH_DIGEST digest=3480736796330590685 path=1 rows=12 parity=ok\nSIMD_BENCH_OK\n"
+    }
+  ],
+  "gate": {
+    "status": "PASS",
+    "criteria": {
+      "min_throughput_ratio": 0.0
+    },
+    "parity_ok": true,
+    "rows": [
+      {
+        "cpu": "baseline",
+        "workload": "find_byte",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 13.288436596452911,
+        "speedup": 13.288436596452911,
+        "baseline_throughput_bytes_per_s": 3155102104.1422286,
+        "candidate_throughput_bytes_per_s": 41926374266.22917,
+        "baseline_median_elapsed_ns": 10634975,
+        "candidate_median_elapsed_ns": 800318
+      },
+      {
+        "cpu": "baseline",
+        "workload": "find_any",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 22.513573756262467,
+        "speedup": 22.513573756262467,
+        "baseline_throughput_bytes_per_s": 1418486041.6158848,
+        "candidate_throughput_bytes_per_s": 31935190120.148014,
+        "baseline_median_elapsed_ns": 23655102,
+        "candidate_median_elapsed_ns": 1050704
+      },
+      {
+        "cpu": "baseline",
+        "workload": "count_byte",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 6.4554830515400266,
+        "speedup": 6.4554830515400266,
+        "baseline_throughput_bytes_per_s": 2949873629.336104,
+        "candidate_throughput_bytes_per_s": 19042859218.364086,
+        "baseline_median_elapsed_ns": 11374871,
+        "candidate_median_elapsed_ns": 1762048
+      },
+      {
+        "cpu": "baseline",
+        "workload": "find_newline",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 14.569648009232544,
+        "speedup": 14.569648009232544,
+        "baseline_throughput_bytes_per_s": 2684708082.3602853,
+        "candidate_throughput_bytes_per_s": 39115251767.53105,
+        "baseline_median_elapsed_ns": 12498354,
+        "candidate_median_elapsed_ns": 857835
+      },
+      {
+        "cpu": "baseline",
+        "workload": "find_header_end",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 0.3836746534948926,
+        "speedup": 0.3836746534948926,
+        "baseline_throughput_bytes_per_s": 1911952507.0113158,
+        "candidate_throughput_bytes_per_s": 733567715.6262578,
+        "baseline_median_elapsed_ns": 17547348,
+        "candidate_median_elapsed_ns": 45734968
+      },
+      {
+        "cpu": "baseline",
+        "workload": "classify_mask",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 1.2835035140936477,
+        "speedup": 1.2835035140936477,
+        "baseline_throughput_bytes_per_s": 194788106.5146448,
+        "candidate_throughput_bytes_per_s": 250011219.21519437,
+        "baseline_median_elapsed_ns": 172261195,
+        "candidate_median_elapsed_ns": 134211705
+      },
+      {
+        "cpu": "baseline",
+        "workload": "find_class",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 12.301116747569074,
+        "speedup": 12.301116747569074,
+        "baseline_throughput_bytes_per_s": 3823539224.9006124,
+        "candidate_throughput_bytes_per_s": 47033802394.4122,
+        "baseline_median_elapsed_ns": 8775752,
+        "candidate_median_elapsed_ns": 713411
+      },
+      {
+        "cpu": "baseline",
+        "workload": "utf8_valid",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 45.60019094309704,
+        "speedup": 45.60019094309704,
+        "baseline_throughput_bytes_per_s": 1009364340.2793696,
+        "candidate_throughput_bytes_per_s": 46027206647.892426,
+        "baseline_median_elapsed_ns": 33243132,
+        "candidate_median_elapsed_ns": 729013
+      },
+      {
+        "cpu": "baseline",
+        "workload": "copy_bytes",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 19.74958061845279,
+        "speedup": 19.74958061845279,
+        "baseline_throughput_bytes_per_s": 2446444666.2520533,
+        "candidate_throughput_bytes_per_s": 48316256164.72875,
+        "baseline_median_elapsed_ns": 13715590,
+        "candidate_median_elapsed_ns": 694475
+      },
+      {
+        "cpu": "baseline",
+        "workload": "fill_bytes",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 17.389228617380596,
+        "speedup": 17.389228617380596,
+        "baseline_throughput_bytes_per_s": 2407627792.4524417,
+        "candidate_throughput_bytes_per_s": 41866790108.51487,
+        "baseline_median_elapsed_ns": 13936719,
+        "candidate_median_elapsed_ns": 801457
+      },
+      {
+        "cpu": "baseline",
+        "workload": "fnv1a64",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 1.0071102509105623,
+        "speedup": 1.0071102509105623,
+        "baseline_throughput_bytes_per_s": 1026430442.4447415,
+        "candidate_throughput_bytes_per_s": 1033728620.432763,
+        "baseline_median_elapsed_ns": 32690410,
+        "candidate_median_elapsed_ns": 32459614
+      },
+      {
+        "cpu": "baseline",
+        "workload": "adler32",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 0.9883850748678035,
+        "speedup": 0.9883850748678035,
+        "baseline_throughput_bytes_per_s": 1142202013.4957426,
+        "candidate_throughput_bytes_per_s": 1128935422.6231453,
+        "baseline_median_elapsed_ns": 29376968,
+        "candidate_median_elapsed_ns": 29722189
+      },
+      {
+        "cpu": "native",
+        "workload": "find_byte",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 12.025970088794455,
+        "speedup": 12.025970088794455,
+        "baseline_throughput_bytes_per_s": 3599464195.8545012,
+        "candidate_throughput_bytes_per_s": 43287048755.03282,
+        "baseline_median_elapsed_ns": 9322063,
+        "candidate_median_elapsed_ns": 775161
+      },
+      {
+        "cpu": "native",
+        "workload": "find_any",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 39.14700521837274,
+        "speedup": 39.14700521837274,
+        "baseline_throughput_bytes_per_s": 1406121263.1343923,
+        "candidate_throughput_bytes_per_s": 55045436425.58692,
+        "baseline_median_elapsed_ns": 23863114,
+        "candidate_median_elapsed_ns": 609577
+      },
+      {
+        "cpu": "native",
+        "workload": "count_byte",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 5.051940126137589,
+        "speedup": 5.051940126137589,
+        "baseline_throughput_bytes_per_s": 11482895141.648726,
+        "candidate_throughput_bytes_per_s": 58010898730.32558,
+        "baseline_median_elapsed_ns": 2922123,
+        "candidate_median_elapsed_ns": 578416
+      },
+      {
+        "cpu": "native",
+        "workload": "find_newline",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 24.757072108433373,
+        "speedup": 24.757072108433373,
+        "baseline_throughput_bytes_per_s": 2688119863.2548585,
+        "candidate_throughput_bytes_per_s": 66549977290.71259,
+        "baseline_median_elapsed_ns": 12482491,
+        "candidate_median_elapsed_ns": 504199
+      },
+      {
+        "cpu": "native",
+        "workload": "find_header_end",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 0.37405221210227163,
+        "speedup": 0.37405221210227163,
+        "baseline_throughput_bytes_per_s": 1908396263.1044161,
+        "candidate_throughput_bytes_per_s": 713839843.7819157,
+        "baseline_median_elapsed_ns": 17580047,
+        "candidate_median_elapsed_ns": 46998912
+      },
+      {
+        "cpu": "native",
+        "workload": "classify_mask",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 1.248927368051716,
+        "speedup": 1.248927368051716,
+        "baseline_throughput_bytes_per_s": 199861803.24512208,
+        "candidate_throughput_bytes_per_s": 249612875.9010002,
+        "baseline_median_elapsed_ns": 167888168,
+        "candidate_median_elapsed_ns": 134425886
+      },
+      {
+        "cpu": "native",
+        "workload": "find_class",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 18.448766295122898,
+        "speedup": 18.448766295122898,
+        "baseline_throughput_bytes_per_s": 3888147837.1717396,
+        "candidate_throughput_bytes_per_s": 71731530768.86899,
+        "baseline_median_elapsed_ns": 8629927,
+        "candidate_median_elapsed_ns": 467778
+      },
+      {
+        "cpu": "native",
+        "workload": "utf8_valid",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 75.7384242661762,
+        "speedup": 75.7384242661762,
+        "baseline_throughput_bytes_per_s": 986515946.5483059,
+        "candidate_throughput_bytes_per_s": 74717163305.02399,
+        "baseline_median_elapsed_ns": 34013066,
+        "candidate_median_elapsed_ns": 449086
+      },
+      {
+        "cpu": "native",
+        "workload": "copy_bytes",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 19.358341606391527,
+        "speedup": 19.358341606391527,
+        "baseline_throughput_bytes_per_s": 2483109279.8964796,
+        "candidate_throughput_bytes_per_s": 48068877686.23692,
+        "baseline_median_elapsed_ns": 13513071,
+        "candidate_median_elapsed_ns": 698049
+      },
+      {
+        "cpu": "native",
+        "workload": "fill_bytes",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 16.86330701875428,
+        "speedup": 16.86330701875428,
+        "baseline_throughput_bytes_per_s": 2408485477.351168,
+        "candidate_throughput_bytes_per_s": 40615030054.78371,
+        "baseline_median_elapsed_ns": 13931756,
+        "candidate_median_elapsed_ns": 826158
+      },
+      {
+        "cpu": "native",
+        "workload": "fnv1a64",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 1.030621898205997,
+        "speedup": 1.030621898205997,
+        "baseline_throughput_bytes_per_s": 1032107276.9946914,
+        "candidate_throughput_bytes_per_s": 1063712360.9684914,
+        "baseline_median_elapsed_ns": 32510605,
+        "candidate_median_elapsed_ns": 31544648
+      },
+      {
+        "cpu": "native",
+        "workload": "adler32",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 1.008113385653727,
+        "speedup": 1.008113385653727,
+        "baseline_throughput_bytes_per_s": 1123280695.306954,
+        "candidate_throughput_bytes_per_s": 1132394304.7853658,
+        "baseline_median_elapsed_ns": 29871814,
+        "candidate_median_elapsed_ns": 29631403
+      }
+    ]
+  },
+  "parity_gate": {
+    "status": "PASS",
+    "criteria": {
+      "min_throughput_ratio": 0.0
+    },
+    "parity_ok": true,
+    "rows": [
+      {
+        "cpu": "baseline",
+        "workload": "find_byte",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 13.288436596452911,
+        "speedup": 13.288436596452911,
+        "baseline_throughput_bytes_per_s": 3155102104.1422286,
+        "candidate_throughput_bytes_per_s": 41926374266.22917,
+        "baseline_median_elapsed_ns": 10634975,
+        "candidate_median_elapsed_ns": 800318
+      },
+      {
+        "cpu": "baseline",
+        "workload": "find_any",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 22.513573756262467,
+        "speedup": 22.513573756262467,
+        "baseline_throughput_bytes_per_s": 1418486041.6158848,
+        "candidate_throughput_bytes_per_s": 31935190120.148014,
+        "baseline_median_elapsed_ns": 23655102,
+        "candidate_median_elapsed_ns": 1050704
+      },
+      {
+        "cpu": "baseline",
+        "workload": "count_byte",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 6.4554830515400266,
+        "speedup": 6.4554830515400266,
+        "baseline_throughput_bytes_per_s": 2949873629.336104,
+        "candidate_throughput_bytes_per_s": 19042859218.364086,
+        "baseline_median_elapsed_ns": 11374871,
+        "candidate_median_elapsed_ns": 1762048
+      },
+      {
+        "cpu": "baseline",
+        "workload": "find_newline",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 14.569648009232544,
+        "speedup": 14.569648009232544,
+        "baseline_throughput_bytes_per_s": 2684708082.3602853,
+        "candidate_throughput_bytes_per_s": 39115251767.53105,
+        "baseline_median_elapsed_ns": 12498354,
+        "candidate_median_elapsed_ns": 857835
+      },
+      {
+        "cpu": "baseline",
+        "workload": "find_header_end",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 0.3836746534948926,
+        "speedup": 0.3836746534948926,
+        "baseline_throughput_bytes_per_s": 1911952507.0113158,
+        "candidate_throughput_bytes_per_s": 733567715.6262578,
+        "baseline_median_elapsed_ns": 17547348,
+        "candidate_median_elapsed_ns": 45734968
+      },
+      {
+        "cpu": "baseline",
+        "workload": "classify_mask",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 1.2835035140936477,
+        "speedup": 1.2835035140936477,
+        "baseline_throughput_bytes_per_s": 194788106.5146448,
+        "candidate_throughput_bytes_per_s": 250011219.21519437,
+        "baseline_median_elapsed_ns": 172261195,
+        "candidate_median_elapsed_ns": 134211705
+      },
+      {
+        "cpu": "baseline",
+        "workload": "find_class",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 12.301116747569074,
+        "speedup": 12.301116747569074,
+        "baseline_throughput_bytes_per_s": 3823539224.9006124,
+        "candidate_throughput_bytes_per_s": 47033802394.4122,
+        "baseline_median_elapsed_ns": 8775752,
+        "candidate_median_elapsed_ns": 713411
+      },
+      {
+        "cpu": "baseline",
+        "workload": "utf8_valid",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 45.60019094309704,
+        "speedup": 45.60019094309704,
+        "baseline_throughput_bytes_per_s": 1009364340.2793696,
+        "candidate_throughput_bytes_per_s": 46027206647.892426,
+        "baseline_median_elapsed_ns": 33243132,
+        "candidate_median_elapsed_ns": 729013
+      },
+      {
+        "cpu": "baseline",
+        "workload": "copy_bytes",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 19.74958061845279,
+        "speedup": 19.74958061845279,
+        "baseline_throughput_bytes_per_s": 2446444666.2520533,
+        "candidate_throughput_bytes_per_s": 48316256164.72875,
+        "baseline_median_elapsed_ns": 13715590,
+        "candidate_median_elapsed_ns": 694475
+      },
+      {
+        "cpu": "baseline",
+        "workload": "fill_bytes",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 17.389228617380596,
+        "speedup": 17.389228617380596,
+        "baseline_throughput_bytes_per_s": 2407627792.4524417,
+        "candidate_throughput_bytes_per_s": 41866790108.51487,
+        "baseline_median_elapsed_ns": 13936719,
+        "candidate_median_elapsed_ns": 801457
+      },
+      {
+        "cpu": "baseline",
+        "workload": "fnv1a64",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 1.0071102509105623,
+        "speedup": 1.0071102509105623,
+        "baseline_throughput_bytes_per_s": 1026430442.4447415,
+        "candidate_throughput_bytes_per_s": 1033728620.432763,
+        "baseline_median_elapsed_ns": 32690410,
+        "candidate_median_elapsed_ns": 32459614
+      },
+      {
+        "cpu": "baseline",
+        "workload": "adler32",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 0.9883850748678035,
+        "speedup": 0.9883850748678035,
+        "baseline_throughput_bytes_per_s": 1142202013.4957426,
+        "candidate_throughput_bytes_per_s": 1128935422.6231453,
+        "baseline_median_elapsed_ns": 29376968,
+        "candidate_median_elapsed_ns": 29722189
+      },
+      {
+        "cpu": "native",
+        "workload": "find_byte",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 12.025970088794455,
+        "speedup": 12.025970088794455,
+        "baseline_throughput_bytes_per_s": 3599464195.8545012,
+        "candidate_throughput_bytes_per_s": 43287048755.03282,
+        "baseline_median_elapsed_ns": 9322063,
+        "candidate_median_elapsed_ns": 775161
+      },
+      {
+        "cpu": "native",
+        "workload": "find_any",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 39.14700521837274,
+        "speedup": 39.14700521837274,
+        "baseline_throughput_bytes_per_s": 1406121263.1343923,
+        "candidate_throughput_bytes_per_s": 55045436425.58692,
+        "baseline_median_elapsed_ns": 23863114,
+        "candidate_median_elapsed_ns": 609577
+      },
+      {
+        "cpu": "native",
+        "workload": "count_byte",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 5.051940126137589,
+        "speedup": 5.051940126137589,
+        "baseline_throughput_bytes_per_s": 11482895141.648726,
+        "candidate_throughput_bytes_per_s": 58010898730.32558,
+        "baseline_median_elapsed_ns": 2922123,
+        "candidate_median_elapsed_ns": 578416
+      },
+      {
+        "cpu": "native",
+        "workload": "find_newline",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 24.757072108433373,
+        "speedup": 24.757072108433373,
+        "baseline_throughput_bytes_per_s": 2688119863.2548585,
+        "candidate_throughput_bytes_per_s": 66549977290.71259,
+        "baseline_median_elapsed_ns": 12482491,
+        "candidate_median_elapsed_ns": 504199
+      },
+      {
+        "cpu": "native",
+        "workload": "find_header_end",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 0.37405221210227163,
+        "speedup": 0.37405221210227163,
+        "baseline_throughput_bytes_per_s": 1908396263.1044161,
+        "candidate_throughput_bytes_per_s": 713839843.7819157,
+        "baseline_median_elapsed_ns": 17580047,
+        "candidate_median_elapsed_ns": 46998912
+      },
+      {
+        "cpu": "native",
+        "workload": "classify_mask",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 1.248927368051716,
+        "speedup": 1.248927368051716,
+        "baseline_throughput_bytes_per_s": 199861803.24512208,
+        "candidate_throughput_bytes_per_s": 249612875.9010002,
+        "baseline_median_elapsed_ns": 167888168,
+        "candidate_median_elapsed_ns": 134425886
+      },
+      {
+        "cpu": "native",
+        "workload": "find_class",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 18.448766295122898,
+        "speedup": 18.448766295122898,
+        "baseline_throughput_bytes_per_s": 3888147837.1717396,
+        "candidate_throughput_bytes_per_s": 71731530768.86899,
+        "baseline_median_elapsed_ns": 8629927,
+        "candidate_median_elapsed_ns": 467778
+      },
+      {
+        "cpu": "native",
+        "workload": "utf8_valid",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 75.7384242661762,
+        "speedup": 75.7384242661762,
+        "baseline_throughput_bytes_per_s": 986515946.5483059,
+        "candidate_throughput_bytes_per_s": 74717163305.02399,
+        "baseline_median_elapsed_ns": 34013066,
+        "candidate_median_elapsed_ns": 449086
+      },
+      {
+        "cpu": "native",
+        "workload": "copy_bytes",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 19.358341606391527,
+        "speedup": 19.358341606391527,
+        "baseline_throughput_bytes_per_s": 2483109279.8964796,
+        "candidate_throughput_bytes_per_s": 48068877686.23692,
+        "baseline_median_elapsed_ns": 13513071,
+        "candidate_median_elapsed_ns": 698049
+      },
+      {
+        "cpu": "native",
+        "workload": "fill_bytes",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 16.86330701875428,
+        "speedup": 16.86330701875428,
+        "baseline_throughput_bytes_per_s": 2408485477.351168,
+        "candidate_throughput_bytes_per_s": 40615030054.78371,
+        "baseline_median_elapsed_ns": 13931756,
+        "candidate_median_elapsed_ns": 826158
+      },
+      {
+        "cpu": "native",
+        "workload": "fnv1a64",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 1.030621898205997,
+        "speedup": 1.030621898205997,
+        "baseline_throughput_bytes_per_s": 1032107276.9946914,
+        "candidate_throughput_bytes_per_s": 1063712360.9684914,
+        "baseline_median_elapsed_ns": 32510605,
+        "candidate_median_elapsed_ns": 31544648
+      },
+      {
+        "cpu": "native",
+        "workload": "adler32",
+        "baseline": "scalar",
+        "candidate": "simd",
+        "status": "pass",
+        "throughput_ratio": 1.008113385653727,
+        "speedup": 1.008113385653727,
+        "baseline_throughput_bytes_per_s": 1123280695.306954,
+        "candidate_throughput_bytes_per_s": 1132394304.7853658,
+        "baseline_median_elapsed_ns": 29871814,
+        "candidate_median_elapsed_ns": 29631403
+      }
+    ]
+  }
+}

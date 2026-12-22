@@ -19,7 +19,11 @@ added 2026-12-22; the SIMD scan/copy slice
 (`tests/anio_simd_scan_smoke.py`, `make simd-scan-test`) adds stateless
 buffer classification, newline/header boundary, UTF-8 validation,
 small-buffer copy/fill and FNV-1a/Adler-32 helpers with public scalar
-references and the `ANIO_SIMD_DISABLE` runtime feature check; the benchmark workload slice adds
+references and the `ANIO_SIMD_DISABLE` runtime feature check; the SIMD
+benchmark slice (`bench/anl/anio_simd_bench.anl`, `bench/simd_runner.py`,
+`tests/anio_simd_bench_smoke.py`, `make simd-bench-test`) adds no exported
+API and records scalar/SIMD parity plus measured speedups/regressions in
+`bench/results/2026-12-22-simd-zwy-unbuntu26.json`; the benchmark workload slice adds
 `anio.file.submit_read_at`/`submit_write_at` (worker pool via `std.os.pread`/
 `pwrite`, kinds `8201`/`8202`, `kind_read_at`/`kind_write_at`), the
 repeating-timer/pipeline/file/large-TCP/warm-DNS benchmark workloads and
@@ -880,8 +884,15 @@ check; `ANIO_SIMD_DISABLE=1` (or any nonzero value) forces scalar reference
 paths, while unset/`"0"` selects the SIMD `u8x32` paths. The semantics are
 identical on both paths and in interpreter/native builds; lowering follows
 the compiler `--cpu` target (baseline legalizes vectors, `x86-64-v3`/`native`
-uses AVX2) and no host CPUID probe or platform-specific speedup is promised.
-No loop state, op kinds, action codes, fds or `std.os` primitives are added.
+uses AVX2) and no host CPUID probe is performed. No loop state, op kinds,
+action codes, fds or `std.os` primitives are added. A separate pure-AnLang
+benchmark driver (`bench/anl/anio_simd_bench.anl`, runner
+`bench/simd_runner.py`, `make simd-bench` / `make simd-bench-test`) measures
+the dispatch path against `ANIO_SIMD_DISABLE=1` with per-row scalar parity;
+the 2026-12-22 artifact reports parity PASS, large gains on scan/copy/fill/
+UTF-8, modest `classify_mask` gains, ~1.0x `fnv1a64`/`adler32`, and a
+`find_header_end` regression (documented in [BENCHMARKS.md](BENCHMARKS.md),
+no Phase 2 or non-Linux claim).
 
 | Signature | Effects | Semantics and failure rules | Stability |
 | --- | --- | --- | --- |
@@ -1623,6 +1634,7 @@ The stable surface is checked by the repository tests:
 cd /home/zwy/dev/anio
 ANLANG_ROOT=/home/zwy/AnLangCode make test      # tests/anio_timer_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make simd-scan-test # tests/anio_simd_scan_smoke.py
+ANLANG_ROOT=/home/zwy/AnLangCode make simd-bench-test # tests/anio_simd_bench_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make negative-matrix-test # tests/anio_negative_matrix_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make tcp-test  # tests/anio_tcp_smoke.py
 ANLANG_ROOT=/home/zwy/AnLangCode make op-test       # tests/anio_op_smoke.py
@@ -1659,6 +1671,27 @@ boundaries, copy/fill validation and untouched destinations on rejection,
 checksum parity with AnLangCode `std.hash`, `/proc/self/fd` stability, and
 prints `SIMD_SCAN_CAPS`, `SIMD_SCAN_DIGEST`, per-case
 `SIMD_SCAN_PASS case=<name>` and `SIMD_SCAN_OK`.
+
+`make simd-bench-test` runs `tests/anio_simd_bench_smoke.py`: the pure-AnLang
+benchmark driver `bench/anl/anio_simd_bench.anl` is executed in interpreter
+and native modes (baseline and `--cpu native`) with default and
+`ANIO_SIMD_DISABLE=1` scalar-forced caps (`path=1 features=7 width=32` vs
+`path=0 features=1 width=0`), requiring identical canonical `result`/`sink`
+values and `SIMD_BENCH_DIGEST` across all runs and per-row `parity=ok` for all
+12 workloads; native ASan/LSan runs and invalid-argument rejection are also
+checked. It then exercises `bench/simd_runner.py` (`--mode quick`,
+`baseline` and `native` profiles, schema-1 JSON + Markdown) requiring
+recomputed medians/throughput from raw repetitions, a passing parity block,
+and truthful positive and strict negative `GATE status=PASS|FAIL` output
+(`GATE FAIL cpu=... workload=... throughput_ratio=...` with non-zero exit
+when thresholds are unmet). `make simd-bench` runs the full mode and writes
+`bench/results/2026-12-22-simd-zwy-unbuntu26.json`: scalar/SIMD parity PASS,
+large measured speedups on scans/copy/fill/UTF-8, 1.25-1.28x `classify_mask`,
+~1.0x `fnv1a64`/`adler32`, and a recorded `find_header_end` regression
+(0.37-0.38x, per-line public-dispatch env checks); no public API changes and
+no Phase 2/non-Linux claim. The test prints `SIMD_BENCH_PASS case=<name>`
+markers for capabilities, parity, ASan, arguments, runner artifacts and the
+negative gate.
 
 `make negative-matrix-test` runs `tests/anio_negative_matrix_smoke.py` in
 interpreter and native modes with identical line-by-line output and a native
@@ -1904,7 +1937,7 @@ Pre-vendor checklist for any standard-library vendor PR:
    `make signal-wakeup-test`, `make loop-hooks-test`, `make tls-transport-test`, `make uring-test`,
    `make uring-bench-test`, `make uring-busypoll-test`,
    `make uring-batch-test`, `make uring-stress-test`,
-   `make simd-scan-test` and `make file-test` green
+   `make simd-scan-test`, `make simd-bench-test` and `make file-test` green
    here, and the AnLangCode
    adapter conformance test green after vendoring; both changelogs updated.
 ## 9. References

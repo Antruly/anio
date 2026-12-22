@@ -172,7 +172,13 @@ runtime feature check (`features()`/`available()`/`vector_width()`/`path()`;
 `ANIO_SIMD_DISABLE=1` forces the scalar reference paths) so stdlib adapters can
 use the same surface on every backend/build target without changing op
 semantics. See [API.md](API.md) and [STABLE_API.md](STABLE_API.md); `make
-simd-scan-test` checks scalar/SIMD parity in interpreter and native modes.
+simd-scan-test` checks scalar/SIMD parity in interpreter and native modes, and
+`make simd-bench-test` (`bench/anl/anio_simd_bench.anl`,
+`bench/simd_runner.py`) validates the scalar-vs-SIMD benchmark driver over all
+12 helpers without creating loop/op/fd state; its 2026-12-22 artifact
+(`bench/results/2026-12-22-simd-zwy-unbuntu26.json`) reports parity PASS, the
+measured scan/copy/fill/UTF-8 gains and the recorded `find_header_end`
+per-line dispatch regression (no op model, kind or action-code change).
 
 ## 2. Operation states and transitions
 

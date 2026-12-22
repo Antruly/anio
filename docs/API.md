@@ -1328,8 +1328,21 @@ bits + runtime `ANIO_SIMD_DISABLE` toggling, scan/classification/header/UTF-8
 vectors and scalar-vs-SIMD parity, copy/fill validation, checksum parity with
 AnLangCode `std.hash`, fd-leak and interpreter/native/ASan/`--cpu native`/
 scalar-forced parity with `SIMD_SCAN_PASS case=<name>`, `SIMD_SCAN_CAPS`,
-`SIMD_SCAN_DIGEST` and `SIMD_SCAN_OK` markers. No performance speedup is
-claimed by this functional slice.
+`SIMD_SCAN_DIGEST` and `SIMD_SCAN_OK` markers. The scalar-vs-SIMD benchmark
+driver `bench/anl/anio_simd_bench.anl` and harness `bench/simd_runner.py`
+(`make simd-bench`, smoke/gate `make simd-bench-test` /
+`tests/anio_simd_bench_smoke.py`) measure all 12 helpers over deterministic
+256 KiB buffers x 128 iterations for `--cpu baseline` and `--cpu native` with
+`ANIO_SIMD_DISABLE=1` as the scalar baseline and per-row scalar-reference
+parity. The 2026-12-22 result
+(`bench/results/2026-12-22-simd-zwy-unbuntu26.json`) reports parity PASS for
+all rows and large gains on scans/copy/fill/UTF-8 (native `--cpu native`
+`utf8_valid` 75.7x, `find_any` 39.1x, `find_newline` 24.8x, `copy_bytes`
+19.4x, `fill_bytes` 16.9x, `find_class` 18.4x, `find_byte` 12.0x,
+`count_byte` 5.1x), modest gains on `classify_mask` (1.25-1.28x), ~1.0x for
+`fnv1a64`/`adler32`, and a `find_header_end` regression (0.37-0.38x, per-line
+public-dispatch env checks on a short-line header buffer). No public API
+changed, and no Phase 2 or non-Linux performance claim is made.
 
 ## `std.os` primitives used (AnLangCode)
 
@@ -1449,6 +1462,16 @@ read/write, 4096-connection and 64 KiB TCP cells, and warm-cache DNS lookups,
 plus interpreter/native parity of the pure-AnLang drivers and the positional
 `anio.file` API. Full-size matrix acceptance numbers for the new classes are
 recorded only when a full matrix run is published under `bench/results/`.
+
+`make simd-bench-test` (`tests/anio_simd_bench_smoke.py`) validates the
+pure-AnLang `anio.simd` scalar-vs-SIMD benchmark slice: interpreter, native
+baseline and `--cpu native` parity with identical canonical results/sinks and
+digest, `ANIO_SIMD_DISABLE=1` scalar-forced caps/parity, ASan/LSan, invalid
+argument handling, and `bench/simd_runner.py` schema-1 JSON/Markdown output
+with recomputed medians/throughput, parity block and truthful positive/
+negative gate behavior. `make simd-bench` runs the full mode over `baseline`
+and `native` CPU profiles and writes the committed artifact
+`bench/results/2026-12-22-simd-zwy-unbuntu26.json`.
 
 ## Performance notes (Phase 2 engine slice)
 

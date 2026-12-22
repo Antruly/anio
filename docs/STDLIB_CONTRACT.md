@@ -32,7 +32,10 @@ Stateless pure-AnLang scan/copy helpers live in `src/anio_simd.anl`
 UTF-8 validation, small-buffer copy/fill and FNV-1a/Adler-32 checksums, each
 with a scalar reference and the `ANIO_SIMD_DISABLE` runtime feature check; the
 module uses Core `simd.*` builtins, adds no `std.os` primitives, loop/op state,
-fds or action codes, and is validated by `make simd-scan-test`.
+fds or action codes, and is validated by `make simd-scan-test`; its
+scalar-vs-SIMD benchmark driver `bench/anl/anio_simd_bench.anl` and runner
+`bench/simd_runner.py` (`make simd-bench-test`) add no boundary surface or
+primitives and record parity/measured results under `bench/results/`.
 coroutine integration, callback layers, kqueue and Windows native codegen
 remain follow-up work.
 

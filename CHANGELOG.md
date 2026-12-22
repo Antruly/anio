@@ -29,6 +29,36 @@ Entries are generated from conventional commit subjects.
   four new slice entries (`slices=21`, `failed_slices=0`) without deleting
   existing assertions. Updated `docs/ROADMAP.md`, `docs/API.md`,
   `docs/STABLE_API.md`, `docs/OP_MODEL.md` and `CHANGELOG.md`.
+- Pure-AnLang `anio.simd` scalar-vs-SIMD benchmark slice (no C/C++ engine
+  code, no public API change): `bench/anl/anio_simd_bench.anl` benchmarks all
+  12 `anio.simd` helpers (`find_byte`, `find_any`, `count_byte`,
+  `find_newline`, `find_header_end`, `classify_mask`, `find_class`,
+  `utf8_valid`, `copy_bytes`, `fill_bytes`, `fnv1a64`, `adler32`) over
+  deterministic buffers with per-row scalar-reference parity, canonical
+  result/sink/digest output, runtime caps and invalid-argument rejection.
+  `bench/simd_runner.py` builds the driver for one or more `--cpu` profiles
+  (`baseline`, `x86-64-v2`, `x86-64-v3`, `native`), runs the SIMD and
+  `ANIO_SIMD_DISABLE=1` scalar paths with repetitions, validates cross-path/
+  profile parity, and writes schema-1
+  `bench/results/<date>-simd-<tag>.json` + `.md` with raw timings, medians,
+  throughput ratios, comparison cells and a truthful
+  `GATE status=PASS|FAIL` (default report-only threshold `0`, configurable
+  `--min-throughput-ratio`). `tests/anio_simd_bench_smoke.py` and
+  `make simd-bench-test` cover interpreter/native/`--cpu native`/scalar-forced
+  parity, caps `path=1 features=7 width=32` vs `path=0 features=1 width=0`,
+  native ASan/LSan, invalid arguments, schema-1 JSON/Markdown validation and a
+  strict negative gate; `make simd-bench` runs the full `baseline`+`native`
+  benchmark. Committed measured artifact
+  `bench/results/2026-12-22-simd-zwy-unbuntu26.json`: scalar/SIMD parity PASS
+  for all 12 workloads, native `--cpu native` speedups up to 75.7x
+  (`utf8_valid`), 39.1x (`find_any`), 24.8x (`find_newline`), 19.4x
+  (`copy_bytes`), 16.9x (`fill_bytes`), 1.25-1.28x (`classify_mask`), ~1.0x
+  (`fnv1a64`/`adler32`), and a recorded `find_header_end` regression
+  (0.37-0.38x from per-line public-dispatch env checks on a short-line header
+  buffer). No Phase 2 +30-50% or non-Linux claim is made. Updated
+  `docs/API.md`, `docs/STABLE_API.md`, `docs/OP_MODEL.md`,
+  `docs/BENCHMARKS.md`, `docs/ROADMAP.md`, `docs/ANLANG.md`,
+  `docs/STDLIB_CONTRACT.md`, `docs/REFERENCE_IMPLS.md` and `CHANGELOG.md`.
 
 - Benchmark workload expansion slice (pure-AnLang drivers, matching libuv/Asio
   reference drivers, no C/C++ engine code): repeating timer storm

@@ -38,5 +38,7 @@ jobs:
         run: ANLANG_ROOT="$GITHUB_WORKSPACE/AnLangCode" python3 tests/anio_perf_timer_smoke.py
       - name: Run AnLang anio DNS TCP/EDNS smoke
         run: ANLANG_ROOT="$GITHUB_WORKSPACE/AnLangCode" python3 tests/anio_dns_tcp_smoke.py
+      - name: Run AnLang anio SIMD bench smoke
+        run: ANLANG_ROOT="$GITHUB_WORKSPACE/AnLangCode" python3 tests/anio_simd_bench_smoke.py
       - name: Run AnLang anio parity fuzz smoke
         run: ANLANG_ROOT="$GITHUB_WORKSPACE/AnLangCode" python3 tests/anio_parity_fuzz_smoke.py

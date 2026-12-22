@@ -1,0 +1,459 @@
+(anl 1
+  (module anio_simd_bench)
+
+  (import "../../src/anio_simd.anl"
+    (only scalar_forced features available vector_width path
+          find_byte scalar_find_byte find_any scalar_find_any
+          count_byte scalar_count_byte find_newline scalar_find_newline
+          find_header_end scalar_find_header_end
+          class_alpha class_non_ascii
+          classify_mask scalar_classify_mask find_class scalar_find_class
+          utf8_valid scalar_utf8_valid
+          copy_bytes scalar_copy_bytes fill_bytes scalar_fill_bytes
+          fnv1a64 scalar_fnv1a64 adler32 scalar_adler32))
+  (import "std/args.anl" (only (count args_count) (get args_get)))
+  (import "std/time.anl" (only monotonic_ns))
+  (import "std/string.anl"
+    (only (equals str_eq) (repeat str_repeat) parse_u64_or
+          println_string))
+  (import "std/io.anl" (only eprintln_string))
+
+  ; Reproducible pure-AnLang benchmark driver for the stateless anio.simd
+  ; helpers. Each workload runs the public dispatch function (`find_byte`,
+  ; `find_any`, ..., selected by ANIO_SIMD_DISABLE) for `--iterations`
+  ; repetitions over deterministic buffers and compares one canonical result
+  ; against the public `scalar_*` reference (for `classify_mask`, the masked
+  ; aggregate over every 32-byte block). Copy/fill destinations are compared
+  ; byte-for-byte via a scalar FNV-1a digest. The digest does not depend on
+  ; `--iterations`, so interpreter/native and scalar/SIMD parity runs can use
+  ; different repetition counts while keeping identical `SIMD_BENCH_DIGEST`.
+  ;
+  ; Usage: --bytes N --iterations K
+  ; Output:
+  ;   SIMD_BENCH_CAPS path=.. features=.. width=.. available=.. scalar_forced=.. bytes=.. iterations=..
+  ;   SIMD_BENCH workload=.. path=.. bytes=.. iterations=.. elapsed_ns=.. result=.. sink=.. parity=ok|mismatch
+  ;   SIMD_BENCH_DIGEST digest=.. path=.. rows=.. parity=ok|mismatch
+  ;   SIMD_BENCH_OK
+  ;
+  ; Exit status is 1 on invalid arguments, allocation failure or any
+  ; scalar/dispatch parity mismatch. Timing is nanoseconds per workload run
+  ; (`elapsed_ns` covers `iterations` calls); the harness derives throughput.
+
+  (fn fail_msg
+    (params (msg string)) (ret unit) (effects io abort)
+    (call eprintln_string msg)
+    (abort))
+
+  (fn arg_u64
+    (params (name string) (fallback u64)) (ret u64) (effects io alloc abort)
+    (let c (call args_count))
+    (let i (const u64 0))
+    (let out fallback)
+    (let done (const bool false))
+    (let cur "")
+    (while (and (not done) (lt i c)) (do
+      (set cur (call args_get i))
+      (if (call str_eq cur name)
+        (do
+          (set done (const bool true))
+          (if (lt (add i (const u64 1)) c)
+            (do
+              (set out (call parse_u64_or
+                             (call args_get (add i (const u64 1)))
+                             fallback)))
+            (do (set out fallback))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return out))
+
+  (fn make_fill
+    (params (pat string) (n u64)) (ret string) (effects alloc)
+    (let plen (str.len pat))
+    (if (or (eq plen (const u64 0)) (eq n (const u64 0)))
+      (do (return ""))
+      (do))
+    (let reps0 (div (add n (sub plen (const u64 1))) plen))
+    (let reps (match reps0 (ok v) v (err) (const u64 1)))
+    (let full (call str_repeat pat reps))
+    (return (str.slice full (const u64 0) n)))
+
+  (fn make_header
+    (params (pat string) (n u64)) (ret string) (effects alloc)
+    (let plen (str.len pat))
+    (let reps0 (div n plen))
+    (let reps (match reps0 (ok v) v (err) (const u64 0)))
+    (if (lt reps (const u64 1))
+      (do (set reps (const u64 1)))
+      (do))
+    (let body (call str_repeat pat reps))
+    (return (str.concat body "\r\n")))
+
+  (fn mix_u64
+    (params (h u64) (v u64)) (ret u64) (effects)
+    (let x (bxor h v))
+    (return (mul x (const u64 1099511628211))))
+
+  (fn append_kv_u64
+    (params (line string) (key string) (v u64)) (ret string) (effects alloc)
+    (let out (str.concat line " "))
+    (set out (str.concat out key))
+    (set out (str.concat out "="))
+    (set out (str.concat out (str.from_u64 v)))
+    (return out))
+
+  (fn emit_caps
+    (params (n u64) (iters u64)) (ret unit) (effects io alloc)
+    (let p (call path))
+    (let f (call features))
+    (let w (call vector_width))
+    (let av (call available))
+    (let sf (call scalar_forced))
+    (let line "SIMD_BENCH_CAPS")
+    (set line (call append_kv_u64 line "path" (cast wrap u64 p)))
+    (set line (call append_kv_u64 line "features" (cast wrap u64 f)))
+    (set line (call append_kv_u64 line "width" (cast wrap u64 w)))
+    (set line (call append_kv_u64 line "available"
+                 (select av (const u64 1) (const u64 0))))
+    (set line (call append_kv_u64 line "scalar_forced"
+                 (select sf (const u64 1) (const u64 0))))
+    (set line (call append_kv_u64 line "bytes" n))
+    (set line (call append_kv_u64 line "iterations" iters))
+    (call println_string line)
+    (return (const unit)))
+
+  (fn emit_row
+    (params (workload string) (bytes_n u64) (iters u64) (elapsed u64)
+            (result u64) (sink u64) (parity_ok bool)) (ret unit)
+    (effects io alloc)
+    (let p (call path))
+    (let line "SIMD_BENCH workload=")
+    (set line (str.concat line workload))
+    (set line (call append_kv_u64 line "path" (cast wrap u64 p)))
+    (set line (call append_kv_u64 line "bytes" bytes_n))
+    (set line (call append_kv_u64 line "iterations" iters))
+    (set line (call append_kv_u64 line "elapsed_ns" elapsed))
+    (set line (call append_kv_u64 line "result" result))
+    (set line (call append_kv_u64 line "sink" sink))
+    (set line (str.concat line " parity="))
+    (if parity_ok
+      (do (set line (str.concat line "ok")))
+      (do (set line (str.concat line "mismatch"))))
+    (call println_string line)
+    (return (const unit)))
+
+  (fn elapsed_since
+    (params (t0 u64)) (ret u64) (effects io)
+    (let t1 (call monotonic_ns))
+    (return (select (gt t1 t0) (sub t1 t0) (const u64 1))))
+
+  ; --- workload implementations -------------------------------------------
+
+  (fn bench_find_byte
+    (params (s string) (iters u64) (digest u64)) (ret u64)
+    (effects io alloc)
+    (let target (const u32 64))
+    (let res (call find_byte s target (const u64 0)))
+    (let ref (call scalar_find_byte s target (const u64 0)))
+    (let t0 (call monotonic_ns))
+    (let i (const u64 0))
+    (let sink (const u64 0))
+    (while (lt i iters) (do
+      (set sink (add sink (call find_byte s target (const u64 0))))
+      (set i (add i (const u64 1)))))
+    (let elapsed (call elapsed_since t0))
+    (call emit_row "find_byte" (str.len s) iters elapsed res sink
+          (eq res ref))
+    (return (call mix_u64 digest res)))
+
+  (fn bench_find_any
+    (params (s string) (iters u64) (digest u64)) (ret u64)
+    (effects io alloc)
+    (let set "@#!")
+    (let res (call find_any s set (const u64 0)))
+    (let ref (call scalar_find_any s set (const u64 0)))
+    (let t0 (call monotonic_ns))
+    (let i (const u64 0))
+    (let sink (const u64 0))
+    (while (lt i iters) (do
+      (set sink (add sink (call find_any s set (const u64 0))))
+      (set i (add i (const u64 1)))))
+    (let elapsed (call elapsed_since t0))
+    (call emit_row "find_any" (str.len s) iters elapsed res sink
+          (eq res ref))
+    (return (call mix_u64 digest res)))
+
+  (fn bench_count_byte
+    (params (s string) (iters u64) (digest u64)) (ret u64)
+    (effects io alloc)
+    (let target (const u32 97))
+    (let res (call count_byte s target))
+    (let ref (call scalar_count_byte s target))
+    (let t0 (call monotonic_ns))
+    (let i (const u64 0))
+    (let sink (const u64 0))
+    (while (lt i iters) (do
+      (set sink (add sink (call count_byte s target)))
+      (set i (add i (const u64 1)))))
+    (let elapsed (call elapsed_since t0))
+    (call emit_row "count_byte" (str.len s) iters elapsed res sink
+          (eq res ref))
+    (return (call mix_u64 digest res)))
+
+  (fn bench_find_newline
+    (params (s string) (iters u64) (digest u64)) (ret u64)
+    (effects io alloc)
+    (let res (call find_newline s (const u64 0)))
+    (let ref (call scalar_find_newline s (const u64 0)))
+    (let t0 (call monotonic_ns))
+    (let i (const u64 0))
+    (let sink (const u64 0))
+    (while (lt i iters) (do
+      (set sink (add sink (call find_newline s (const u64 0))))
+      (set i (add i (const u64 1)))))
+    (let elapsed (call elapsed_since t0))
+    (call emit_row "find_newline" (str.len s) iters elapsed res sink
+          (eq res ref))
+    (return (call mix_u64 digest res)))
+
+  (fn bench_find_header_end
+    (params (s string) (iters u64) (digest u64)) (ret u64)
+    (effects io alloc)
+    (let res (call find_header_end s (const u64 0)))
+    (let ref (call scalar_find_header_end s (const u64 0)))
+    (let t0 (call monotonic_ns))
+    (let i (const u64 0))
+    (let sink (const u64 0))
+    (while (lt i iters) (do
+      (set sink (add sink (call find_header_end s (const u64 0))))
+      (set i (add i (const u64 1)))))
+    (let elapsed (call elapsed_since t0))
+    (call emit_row "find_header_end" (str.len s) iters elapsed res sink
+          (eq res ref))
+    (return (call mix_u64 digest res)))
+
+  (fn classify_all_dispatch
+    (params (s string) (kind u32)) (ret u64) (effects io alloc)
+    (let n (str.len s))
+    (let off (const u64 0))
+    (let acc (const u64 14695981039346656037))
+    (while (lt off n) (do
+      (let m (call classify_mask s off kind))
+      (set acc (call mix_u64 acc (cast wrap u64 m)))
+      (set off (add off (const u64 32)))))
+    (return acc))
+
+  (fn classify_all_scalar
+    (params (s string) (kind u32)) (ret u64) (effects alloc)
+    (let n (str.len s))
+    (let off (const u64 0))
+    (let acc (const u64 14695981039346656037))
+    (while (lt off n) (do
+      (let m (call scalar_classify_mask s off kind))
+      (set acc (call mix_u64 acc (cast wrap u64 m)))
+      (set off (add off (const u64 32)))))
+    (return acc))
+
+  (fn bench_classify_mask
+    (params (s string) (iters u64) (digest u64)) (ret u64)
+    (effects io alloc)
+    (let kind (call class_alpha))
+    (let res (call classify_all_dispatch s kind))
+    (let ref (call classify_all_scalar s kind))
+    (let t0 (call monotonic_ns))
+    (let i (const u64 0))
+    (let sink (const u64 0))
+    (while (lt i iters) (do
+      (set sink (add sink (call classify_all_dispatch s kind)))
+      (set i (add i (const u64 1)))))
+    (let elapsed (call elapsed_since t0))
+    (call emit_row "classify_mask" (str.len s) iters elapsed res sink
+          (eq res ref))
+    (return (call mix_u64 digest res)))
+
+  (fn bench_find_class
+    (params (s string) (iters u64) (digest u64)) (ret u64)
+    (effects io alloc)
+    (let kind (call class_non_ascii))
+    (let res (call find_class s kind (const u64 0)))
+    (let ref (call scalar_find_class s kind (const u64 0)))
+    (let t0 (call monotonic_ns))
+    (let i (const u64 0))
+    (let sink (const u64 0))
+    (while (lt i iters) (do
+      (set sink (add sink (call find_class s kind (const u64 0))))
+      (set i (add i (const u64 1)))))
+    (let elapsed (call elapsed_since t0))
+    (call emit_row "find_class" (str.len s) iters elapsed res sink
+          (eq res ref))
+    (return (call mix_u64 digest res)))
+
+  (fn bench_utf8_valid
+    (params (s string) (iters u64) (digest u64)) (ret u64)
+    (effects io alloc)
+    (let valid (call utf8_valid s))
+    (let ref (call scalar_utf8_valid s))
+    (let res (select valid (const u64 1) (const u64 0)))
+    (let t0 (call monotonic_ns))
+    (let i (const u64 0))
+    (let sink (const u64 0))
+    (while (lt i iters) (do
+      (if (call utf8_valid s)
+        (do (set sink (add sink (const u64 1))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (let elapsed (call elapsed_since t0))
+    (call emit_row "utf8_valid" (str.len s) iters elapsed res sink
+          (eq valid ref))
+    (return (call mix_u64 digest res)))
+
+  (fn bench_copy_bytes
+    (params (s string) (iters u64) (digest u64)) (ret u64)
+    (effects io alloc abort)
+    (let n (str.len s))
+    (let dst (bytes.new n))
+    (let dst2 (bytes.new n))
+    (if (or (le dst (const i64 0)) (le dst2 (const i64 0)))
+      (do (call fail_msg "anio_simd_bench: copy buffer allocation failed"))
+      (do))
+    (if (not (and (bytes.set_len dst n) (bytes.set_len dst2 n)))
+      (do (call fail_msg "anio_simd_bench: copy buffer set_len failed"))
+      (do))
+    (let ok0 (call copy_bytes dst (const u64 0) s (const u64 0) n))
+    (let ok1 (call scalar_copy_bytes dst2 (const u64 0) s (const u64 0) n))
+    (let h0 (call scalar_fnv1a64 (bytes.slice_to_string dst (const u64 0) n)))
+    (let h1 (call scalar_fnv1a64 (bytes.slice_to_string dst2 (const u64 0) n)))
+    (let parity (and (and ok0 ok1) (eq h0 h1)))
+    (let t0 (call monotonic_ns))
+    (let i (const u64 0))
+    (let sink (const u64 0))
+    (while (lt i iters) (do
+      (if (call copy_bytes dst (const u64 0) s (const u64 0) n)
+        (do (set sink (add sink n)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (let elapsed (call elapsed_since t0))
+    (call emit_row "copy_bytes" n iters elapsed h0 sink parity)
+    (bytes.free dst)
+    (bytes.free dst2)
+    (return (call mix_u64 digest h0)))
+
+  (fn bench_fill_bytes
+    (params (s string) (iters u64) (digest u64)) (ret u64)
+    (effects io alloc abort)
+    (let n (str.len s))
+    (let dst (bytes.new n))
+    (let dst2 (bytes.new n))
+    (if (or (le dst (const i64 0)) (le dst2 (const i64 0)))
+      (do (call fail_msg "anio_simd_bench: fill buffer allocation failed"))
+      (do))
+    (if (not (and (bytes.set_len dst n) (bytes.set_len dst2 n)))
+      (do (call fail_msg "anio_simd_bench: fill buffer set_len failed"))
+      (do))
+    (let ok0 (call fill_bytes dst (const u64 0) n (const u32 65)))
+    (let ok1 (call scalar_fill_bytes dst2 (const u64 0) n (const u32 65)))
+    (let h0 (call scalar_fnv1a64 (bytes.slice_to_string dst (const u64 0) n)))
+    (let h1 (call scalar_fnv1a64 (bytes.slice_to_string dst2 (const u64 0) n)))
+    (let parity (and (and ok0 ok1) (eq h0 h1)))
+    (let t0 (call monotonic_ns))
+    (let i (const u64 0))
+    (let sink (const u64 0))
+    (while (lt i iters) (do
+      (if (call fill_bytes dst (const u64 0) n (const u32 65))
+        (do (set sink (add sink n)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (let elapsed (call elapsed_since t0))
+    (call emit_row "fill_bytes" n iters elapsed h0 sink parity)
+    (bytes.free dst)
+    (bytes.free dst2)
+    (return (call mix_u64 digest h0)))
+
+  (fn bench_fnv1a64
+    (params (s string) (iters u64) (digest u64)) (ret u64)
+    (effects io alloc)
+    (let res (call fnv1a64 s))
+    (let ref (call scalar_fnv1a64 s))
+    (let t0 (call monotonic_ns))
+    (let i (const u64 0))
+    (let sink (const u64 0))
+    (while (lt i iters) (do
+      (set sink (bxor sink (call fnv1a64 s)))
+      (set i (add i (const u64 1)))))
+    (let elapsed (call elapsed_since t0))
+    (call emit_row "fnv1a64" (str.len s) iters elapsed res sink
+          (eq res ref))
+    (return (call mix_u64 digest res)))
+
+  (fn bench_adler32
+    (params (s string) (iters u64) (digest u64)) (ret u64)
+    (effects io alloc)
+    (let res (cast wrap u64 (call adler32 s)))
+    (let ref (cast wrap u64 (call scalar_adler32 s)))
+    (let t0 (call monotonic_ns))
+    (let i (const u64 0))
+    (let sink (const u64 0))
+    (while (lt i iters) (do
+      (set sink (bxor sink (cast wrap u64 (call adler32 s))))
+      (set i (add i (const u64 1)))))
+    (let elapsed (call elapsed_since t0))
+    (call emit_row "adler32" (str.len s) iters elapsed res sink
+          (eq res ref))
+    (return (call mix_u64 digest res)))
+
+  (fn main
+    (params) (ret u32) (effects io alloc abort)
+    (let n (call arg_u64 "--bytes" (const u64 65536)))
+    (let iters (call arg_u64 "--iterations" (const u64 64)))
+    (if (lt n (const u64 64))
+      (do
+        (call fail_msg "anio_simd_bench: --bytes must be >= 64")
+        (return (const u32 1)))
+      (do))
+    (if (eq iters (const u64 0))
+      (do
+        (call fail_msg "anio_simd_bench: --iterations must be > 0")
+        (return (const u32 1)))
+      (do))
+    (let plain (call make_fill
+                  "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+                  n))
+    (let header_pat
+      "X-Long-Header-Name: 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-0123456789\r\n")
+    (let header (call make_header header_pat n))
+    (let caps_path (call path))
+    (let caps_features (call features))
+    (let caps_width (call vector_width))
+    (call emit_caps n iters)
+
+    (let digest (const u64 14695981039346656037))
+    (set digest (call bench_find_byte plain iters digest))
+    (set digest (call bench_find_any plain iters digest))
+    (set digest (call bench_count_byte plain iters digest))
+    (set digest (call bench_find_newline plain iters digest))
+    (set digest (call bench_find_header_end header iters digest))
+    (set digest (call bench_classify_mask plain iters digest))
+    (set digest (call bench_find_class plain iters digest))
+    (set digest (call bench_utf8_valid plain iters digest))
+    (set digest (call bench_copy_bytes plain iters digest))
+    (set digest (call bench_fill_bytes plain iters digest))
+    (set digest (call bench_fnv1a64 plain iters digest))
+    (set digest (call bench_adler32 plain iters digest))
+
+    ; The module's caps must not change during the run.
+    (let same_caps (and (eq (call path) caps_path)
+                        (and (eq (call features) caps_features)
+                             (eq (call vector_width) caps_width))))
+    (let line "SIMD_BENCH_DIGEST")
+    (set line (call append_kv_u64 line "digest" digest))
+    (set line (call append_kv_u64 line "path" (cast wrap u64 caps_path)))
+    (set line (call append_kv_u64 line "rows" (const u64 12)))
+    (set line (str.concat line " parity="))
+    (if same_caps
+      (do (set line (str.concat line "ok")))
+      (do (set line (str.concat line "mismatch"))))
+    (call println_string line)
+    (if (not same_caps)
+      (do (return (const u32 1)))
+      (do))
+    (call println_string "SIMD_BENCH_OK")
+    (return (const u32 0))))

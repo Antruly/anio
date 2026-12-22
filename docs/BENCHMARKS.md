@@ -66,6 +66,19 @@ ANLANG_ROOT=$HOME/AnLangCode make uring-opt-test
 ANLANG_ROOT=$HOME/AnLangCode python3 tests/anio_uring_opt_smoke.py \
   --results-dir /tmp/anio-opt-results --tag host --bench-batches 32 \
   --min-throughput-ratio 0.97 --max-latency-ratio 1.05
+
+# Pure-AnLang anio.simd scalar-vs-SIMD benchmark (driver
+# bench/anl/anio_simd_bench.anl, runner bench/simd_runner.py; full mode =
+# 256 KiB buffers x 128 iterations x 5 reps for baseline and native CPU
+# profiles, writes schema-1 bench/results/<date>-simd-<host>.json/.md):
+ANLANG_ROOT=$HOME/AnLangCode make simd-bench
+# SIMD benchmark smoke/parity/gate test (interpreter + native + --cpu native,
+# scalar-forced parity, ASan/LSan, JSON/Markdown validation, negative gate):
+ANLANG_ROOT=$HOME/AnLangCode make simd-bench-test
+# Direct runner with explicit criteria/results dir:
+ANLANG_ROOT=$HOME/AnLangCode python3 bench/simd_runner.py --mode full \
+  --reps 5 --cpus baseline,native --tag host --results-dir bench/results \
+  --min-throughput-ratio 0.0
 ```
 
 What the harness builds:
@@ -238,6 +251,32 @@ Linux io_uring vs epoll harness (`bench/run_uring.sh` / `bench/uring_runner.py`)
   no metrics; epoll rows still run and the gate reports `SKIP`. `--no-build`
   reuses drivers already built under `bench/build/uring/`.
 
+Pure-AnLang SIMD scalar-vs-SIMD harness (`bench/simd_runner.py`, driver
+`bench/anl/anio_simd_bench.anl`):
+
+- Builds the driver with `anlangc build -O2 --cpu <profile>` for each
+  requested profile (`baseline`, `x86-64-v2`, `x86-64-v3`, `native`) and runs
+  it once with the SIMD dispatch path active (`ANIO_SIMD_DISABLE` unset,
+  `path=1 features=7 width=32`) and once with the scalar reference path
+  forced (`ANIO_SIMD_DISABLE=1`, `path=0 features=1 width=0`).
+- Workloads (12): `find_byte`, `find_any`, `count_byte`, `find_newline`,
+  `find_header_end`, `classify_mask`, `find_class`, `utf8_valid`, `copy_bytes`,
+  `fill_bytes`, `fnv1a64`, `adler32` over deterministic ASCII/header buffers.
+  Each row compares one canonical result with the public `scalar_*` reference
+  (copy/fill destinations via scalar FNV-1a); the harness also requires
+  identical `SIMD_BENCH_DIGEST`, `result` and `sink` values across paths,
+  repetitions and CPU profiles.
+- Quick mode: 8192 bytes x 16 iterations x 1 rep; full mode: 262144 bytes x
+  128 iterations x 5 reps; `--bytes`, `--iterations`, `--reps` override.
+  Output is `<date>-simd-<tag>.json` (schema 1, raw per-repetition timings,
+  medians, throughput, caps, parity block, comparison cells, gate) plus `.md`.
+- The gate compares SIMD/scalar throughput per workload and profile. The
+  default threshold is `0` (parity + measurement report, not a speedup claim);
+  `--min-throughput-ratio 0.97` enforces a no-regression gate and exits
+  non-zero after writing JSON/Markdown on FAIL. Interpreter/native/`--cpu
+  native`/scalar-forced/ASan parity is covered by `make simd-bench-test`
+  (`tests/anio_simd_bench_smoke.py`).
+
 Interpreter vs native:
 
 - Native anio rows are the performance comparison rows. Interpreter rows are
@@ -349,9 +388,19 @@ acceptance-scale results.
   fallback measurements). The functional `anio.simd` slice
   (`src/anio_simd.anl`, `make simd-scan-test`) implements the scalar-referenced
   scan/copy/classification/UTF-8/checksum helpers and runtime
-  `ANIO_SIMD_DISABLE` fallback; anio-specific before/after benchmark numbers
-  with scalar fallback measurements are not measured yet, so no SIMD speedup
-  claim is made here.
+  `ANIO_SIMD_DISABLE` fallback. The scalar-vs-SIMD benchmark
+  (`bench/anl/anio_simd_bench.anl`, `bench/simd_runner.py`, `make simd-bench`
+  / `make simd-bench-test`, artifact
+  `bench/results/2026-12-22-simd-zwy-unbuntu26.json`) now measures all 12
+  helpers on Linux x86_64 with identical scalar/SIMD parity: native `--cpu
+  native` speedups include `utf8_valid` 75.7x, `find_any` 39.1x,
+  `find_newline` 24.8x, `copy_bytes` 19.4x, `fill_bytes` 16.9x,
+  `find_class` 18.4x, `find_byte` 12.0x and `count_byte` 5.1x;
+  `classify_mask` gains 1.25-1.28x, `fnv1a64`/`adler32` are ~1.0x, and
+  `find_header_end` regresses to 0.37-0.38x on a many-short-line HTTP header
+  buffer (per-line public-dispatch `env_get` overhead). The default benchmark
+  gate threshold is 0 (report-only), no Phase 2 +30-50% target or non-Linux
+  claim is made, and the `find_header_end` regression is a recorded follow-up.
 - Results stored under `bench/results/<yyyy-mm-dd>-<machine>.json` with kernel,
   compiler, flags, command line, dependency commits, raw runs and medians;
   summary table copied into this file. The matrix now covers one-shot and
@@ -1120,3 +1169,63 @@ acceptance in `docs/ROADMAP.md` still requires at least three independent
 workload classes and end-to-end TCP echo/pipelined/file comparisons against
 libuv/Asio, so `phase2_full_claim` is `false`; no broader claim is made from
 this slice.
+
+### anio.simd scalar-vs-SIMD slice — 2026-12-22, zwy-unbuntu26 (native)
+
+Status: **measured before/after on the same host, kernel and compiler;
+scalar/SIMD parity PASS for all 12 workloads and both CPU profiles; no full
+Phase 2 +30-50% claim**. Artifacts:
+`bench/results/2026-12-22-simd-zwy-unbuntu26.json` (schema 1; raw
+per-repetition timings, medians, caps, canonical results/sinks, parity block,
+comparison cells and gate) and
+`bench/results/2026-12-22-simd-zwy-unbuntu26.md`. Driver:
+`bench/anl/anio_simd_bench.anl` (pure AnLang); harness:
+`bench/simd_runner.py`; test/gate: `tests/anio_simd_bench_smoke.py`
+(`make simd-bench-test`).
+
+Command run from the repository root:
+
+```sh
+ANLANG_ROOT=/home/zwy/AnLangCode make simd-bench
+# equivalent:
+ANLANG_ROOT=/home/zwy/AnLangCode python3 bench/simd_runner.py --mode full \
+  --reps 5 --cpus baseline,native
+```
+
+Environment: `zwy-unbuntu26`, `Linux 7.3.0-15-generic` x86_64, `anlangc 0.1.0`,
+`Ubuntu clang version 22.1.8`, native `anlangc build -O2 --cpu <profile>` for
+`baseline` and `native`. Configuration: deterministic 262144-byte buffers
+(header buffer 262107 bytes) x 128 iterations x 5 repetitions per path/profile;
+the scalar baseline is the public dispatch path with `ANIO_SIMD_DISABLE=1`
+(not the private `scalar_*` helper, so both paths pay the runtime dispatch
+check). All rows report `parity=ok`; the canonical digest
+`3480736796330590685` is identical across SIMD/scalar, repetitions and both
+CPU profiles.
+
+| Workload | Baseline scalar MB/s | Baseline SIMD MB/s | Baseline ratio | Native scalar MB/s | Native SIMD MB/s | Native ratio |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `find_byte` | 3,155.10 | 41,926.37 | 13.288x | 3,599.46 | 43,287.05 | 12.026x |
+| `find_any` | 1,418.49 | 31,935.19 | 22.514x | 1,406.12 | 55,045.44 | 39.147x |
+| `count_byte` | 2,949.87 | 19,042.86 | 6.455x | 11,482.90 | 58,010.90 | 5.052x |
+| `find_newline` | 2,684.71 | 39,115.25 | 14.570x | 2,688.12 | 66,549.98 | 24.757x |
+| `find_header_end` | 1,911.95 | 733.57 | 0.384x | 1,908.40 | 713.84 | 0.374x |
+| `classify_mask` | 194.79 | 250.01 | 1.284x | 199.86 | 249.61 | 1.249x |
+| `find_class` | 3,823.54 | 47,033.80 | 12.301x | 3,888.15 | 71,731.53 | 18.449x |
+| `utf8_valid` | 1,009.36 | 46,027.21 | 45.600x | 986.52 | 74,717.16 | 75.738x |
+| `copy_bytes` | 2,446.44 | 48,316.26 | 19.750x | 2,483.11 | 48,068.88 | 19.358x |
+| `fill_bytes` | 2,407.63 | 41,866.79 | 17.389x | 2,408.49 | 40,615.03 | 16.863x |
+| `fnv1a64` | 1,026.43 | 1,033.73 | 1.007x | 1,032.11 | 1,063.71 | 1.031x |
+| `adler32` | 1,142.20 | 1,128.94 | 0.988x | 1,123.28 | 1,132.39 | 1.008x |
+
+Honest notes: `find_header_end` regresses ~0.37-0.38x because the SIMD path
+calls the public `find_newline` dispatch once per header line, and each call
+re-reads `ANIO_SIMD_DISABLE` via `env_get`; with ~100-byte header lines this
+per-line dispatch overhead dominates (observed also in the smoke-sized runs).
+`classify_mask` is limited by one public dispatch call per 32-byte block;
+`fnv1a64`/`adler32` are 8-byte-block scalar loops rather than vector
+reductions and show ~1.0x within noise. The default gate threshold is `0`
+(parity/report gate); `--min-throughput-ratio 0.97` correctly reports FAIL on
+the current tree due to the `find_header_end` cell (exercised by the negative
+gate test), and no Phase 2 +30-50% acceptance claim is made. Interpreter,
+native baseline, native `--cpu native`, scalar-forced parity and ASan/LSan are
+covered by `make simd-bench-test`; non-x86_64 platforms remain unverified.
