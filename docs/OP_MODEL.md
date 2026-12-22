@@ -422,8 +422,12 @@ see §8.
   window/spin/hit/miss counters at `912/920/928`, a one-batch pre-peeked CQE
   snapshot count marker at `944`, regular-file fixed-SQE count at `952`, last
   file submit fallback hint at `960`, fixed-table setup attempted/errno at
-  `968/976`, fixed-slot high-water mark at `984`, last fixed fd at `992` and
-  cached fixed slot+1 at `1000`), a 64 x 64-byte fd
+  `968/976`, fixed-slot high-water mark at `984`, last fixed fd at `992`,
+  cached fixed slot+1 at `1000`, batch enter attempts at `1008`, accepted
+  batch SQEs at `1016`, coalesced batch SQEs at `1024`, batch rejections at
+  `1032`, diagnostic force-errno consumed count at `1040`, setup-suppress flag
+  at `1048` and diagnostic force errno/count snapshots at `1056/1064`), a 64 x
+  64-byte fd
   registration table in the arena (shared by
   user `add_fd` registrations plus the loop-owned post-queue pipe read end and
   lazily created signal self-pipe read end, all polled with token `0`), and a
@@ -979,18 +983,39 @@ Batching (`batch_size` default 32 for opt-in loops, 64 for standard io_uring
 loops; clamped `1..64`; `uring_set_batch_size` updates `1..64`, `0` resets to
 64): both `io_uring_peek` (high-level ring) and `core_raw_ring_harvest` (raw
 ring) drain at most `batch_size` CQEs per call (up to 8 rounds per `poll`),
-`poll` flushes queued SQEs with one `io_uring_enter` per ring, and
-`uring_flush(loop)` explicitly submits queued high-level and raw SQEs. Counters:
-`uring_batch_submits(loop)` counts high-level submit calls that flushed two or
-more queued SQEs, `uring_batch_harvests(loop)` counts harvest calls that
-returned two or more CQEs, `uring_batch_cqes(loop)` sums CQEs from those
-batched harvests. `submit_nop(loop, token, deadline_ms)` queues an
-`IORING_OP_NOP` on the high-level ring (or raw ring when an opt raw ring
-exists) and completes with result `0`/error `0` and ready event mask `2`; it is
-the batching/SQPOLL smoke primitive. For SQPOLL, `uring_flush`/poll publish SQEs
+`poll`/`uring_flush(loop)` flush queued SQEs with one `io_uring_enter` per
+ring and coalesce multiple queued SQEs (including `IOSQE_IO_LINK` chain
+members queued on the raw ring) into that enter. Submit paths retry bounded
+partial submissions (submitting the remaining queued SQEs), `EINTR` and
+`EBUSY` without losing queued work; a fatal rejection leaves the SQEs queued
+for the next flush. Single-SQE submission flow is unchanged. Counters:
+`uring_batch_submits(loop)` counts submit calls that flushed two or more
+queued SQEs, `uring_batch_harvests(loop)` counts harvest calls that returned
+two or more CQEs, `uring_batch_cqes(loop)` sums CQEs from those batched
+harvests, `uring_batch_enters(loop)` counts submission enter attempts
+(including retries; high-level and raw opt rings), `uring_batch_submitted(loop)`
+counts SQEs accepted by the kernel, `uring_batch_coalesced(loop)` counts
+accepted SQEs beyond the first per enter (`sum(max(0, accepted_per_enter -
+1))`, i.e. avoided `io_uring_enter` calls), and `uring_batch_rejected(loop)`
+counts retryable/partial/fatal submission rejections. Internal wake-arming
+submits at loop setup are suppressed from these counters, and on epoll/IOCP
+loops (including explicit `ANIO_IO_URING_DISABLE=1`/feature-disabled fallback)
+all counters read `0`, `uring_flush` returns `0`, and the fallback
+errno/reason recorded at loop creation is never replaced by a fabricated
+coalescing claim. Diagnostic env switches `ANIO_IO_URING_BATCH_MAX_SUBMIT`
+(caps raw `to_submit` to exercise real partial submission),
+`ANIO_IO_URING_BATCH_FORCE_ERRNO`/`_FORCE_COUNT` (force retryable/fatal
+`io_uring_enter` rejections for tests) leave normal behavior unchanged when
+unset/`0`. `submit_nop(loop, token, deadline_ms)` queues an `IORING_OP_NOP`
+on the high-level ring (or raw ring when an opt raw ring exists) and completes
+with result `0`/error `0` and ready event mask `2`; it is the
+batching/SQPOLL smoke primitive. For SQPOLL, `uring_flush`/poll publish SQEs
 and wake the SQPOLL thread with `IORING_ENTER_SQ_WAKEUP` only when
 `IORING_SQ_NEED_WAKEUP` is set, so `uring_flush` can truthfully return `0` when
-the kernel thread has already consumed the SQEs.
+the kernel thread has already consumed the SQEs. The slice is covered by
+`make uring-batch-test` (`tests/anio_uring_batch_smoke.py`, interpreter +
+native ASan/LSan, raw `URING_BATCH_PASS`/`URING_BATCH_OK` markers, epoll and
+`ANIO_IO_URING_DISABLE=1` fallback parity).
 
 Registered files (bit `2`, optional): `loop_new_uring_opts` allocates a
 64-entry `int32` host fd table filled with `-1` and registers it with

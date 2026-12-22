@@ -12,9 +12,13 @@ SINGLE_ISSUER/deferred-taskrun slice, the persistent multishot accept/recv
 window slice), POSIX signal-wakeup and async-file surfaces — baseline snapshot
 `ecb4328` — 2026-12-21; DNS, network-advanced, TLS-transport, io_uring, Phase 2
 opt-in io_uring, multishot/provided-buffer io_uring,
-SQPOLL/SINGLE_ISSUER/deferred-taskrun loop options, busy-poll io_uring
+SQPOLL/SINGLE_ISSUER/deferred-taskrun loop options, busy-poll io_uring,
+batch/coalesced io_uring submit/harvest with retry counters,
 regular-file io_uring operations (including registered fixed-file slot reuse), signal-wakeup, async-file and loop idle/prepare/check hook (`run`/`run_once`) surfaces
-added 2026-12-22; the negative-case and
+added 2026-12-22; the batch submit/harvest slice
+(`tests/anio_uring_batch_smoke.py`, `make uring-batch-test`) adds the batch
+enter/submitted/coalesced/rejected counters and partial/`EINTR`/`EBUSY` retry
+semantics; the negative-case and
 error-code matrix evidence slice (`tests/anio_negative_matrix_smoke.py`,
 `make negative-matrix-test`) is a test/evidence addition with no engine or
 API semantics change.
@@ -289,13 +293,13 @@ unreleased op model, TCP-op helpers, IOCP slice, DNS surface,
 network-advanced/worker surface, TLS-transport surface, io_uring surface,
 Phase 2 hot-path slice, Phase 2 opt-in io_uring surface, signal-wakeup surface,
 async-file surface and loop idle/prepare/check hook surface):
-**190** functions in module `anio` (plus **210** private helpers), **10**
+**200** functions in module `anio` (plus **226** private helpers), **10**
 functions in module `anio.signal`, **10** functions in module `anio.tcp`,
 **21** functions in module `anio.udp` (plus **3** private helpers), **9**
-functions in module `anio.op_tcp` (plus **6** private helpers), **3**
-functions in module `anio.worker`, **83** functions in module `anio.dns`
+functions in module `anio.op_tcp` (plus **6** private helpers), **3** functions
+in module `anio.worker`, **83** functions in module `anio.dns`
 (plus **55** private helpers), **51** functions in module `anio.tls` (plus
-**27** private helpers), **34** functions in module `anio.uring` and **28**
+**27** private helpers), **83** functions in module `anio.uring` and **28**
 functions in module `anio.file` (plus **47** private helpers). Every row below
 is `stable`.
 Effects note for `anio.dns`: pure constants (`qtype_*`, `qclass_in`,
@@ -386,10 +390,14 @@ growth.
 | `loop_single_issuer_fallback_error(loop i64) -> i64` | `io alloc` | Positive OS errno recorded when `SINGLE_ISSUER` setup was rejected; `0` when none or non-io_uring/invalid/freed. | stable (additive) |
 | `loop_defer_taskrun_fallback_error(loop i64) -> i64` | `io alloc` | Positive OS errno recorded when deferred-taskrun setup was rejected; `0` when none or non-io_uring/invalid/freed. | stable (additive) |
 | `uring_set_batch_size(loop i64, size u32) -> bool` | `io alloc` | Update io_uring batch size `1..64` (`0` resets to 64); false (`EINVAL`) for out-of-range or non-io_uring/invalid loops. | stable (additive) |
-| `uring_flush(loop i64) -> i64` | `io alloc` | Submit queued high-level and raw opt SQEs; returns submitted/queued count (`0` valid non-io_uring; SQPOLL may return 0 when the kernel thread already consumed them) or `-1`/errno. | stable (additive) |
+| `uring_flush(loop i64) -> i64` | `io alloc` | Submit queued high-level and raw opt SQEs, coalescing multiple queued SQEs into one `io_uring_enter` per ring and retrying partial submissions and retryable `EINTR`/`EBUSY` failures (bounded); fatal failures leave queued SQEs for the next flush. Returns submitted count (`0` valid non-io_uring; SQPOLL may return 0 when the kernel thread already consumed them) or `-1`/errno. | stable (additive) |
 | `uring_batch_submits(loop i64) -> u64` | `io alloc` | Count of batched submit calls flushing >= 2 queued SQEs; `0` non-io_uring/invalid. | stable (additive) |
 | `uring_batch_harvests(loop i64) -> u64` | `io alloc` | Count of harvest calls returning >= 2 CQEs; `0` non-io_uring/invalid. | stable (additive) |
 | `uring_batch_cqes(loop i64) -> u64` | `io alloc` | Total CQEs received in batched harvests (>= 2); `0` non-io_uring/invalid. | stable (additive) |
+| `uring_batch_enters(loop i64) -> u64` | `io alloc` | Total `io_uring_enter` submission attempts made by batch submit/retry paths (high-level and raw opt rings, including retry attempts); `0` non-io_uring/invalid/freed. | stable (additive) |
+| `uring_batch_submitted(loop i64) -> u64` | `io alloc` | Total SQEs accepted by the kernel through batch submit/retry paths; `0` non-io_uring/invalid/freed. | stable (additive) |
+| `uring_batch_coalesced(loop i64) -> u64` | `io alloc` | Total SQEs submitted beyond the first per enter (`sum(max(0, accepted_per_enter - 1))`, coalesced enter calls avoided); `0` non-io_uring/invalid/freed. | stable (additive) |
+| `uring_batch_rejected(loop i64) -> u64` | `io alloc` | Retryable batch submission rejections encountered (`EINTR`/`EBUSY` retries, partial/short submissions, fatal submit errors); `0` non-io_uring/invalid/freed or normal paths. Diagnostic switches `ANIO_IO_URING_BATCH_FORCE_ERRNO`/`_FORCE_COUNT`/`ANIO_IO_URING_BATCH_MAX_SUBMIT` exercise retry/partial paths. | stable (additive) |
 | `submit_nop(loop, token u64, deadline_ms i64) -> i64` | `io alloc` | Submit `IORING_OP_NOP` on io_uring loop (raw opt ring or high-level ring); completion result/error 0, ready event mask 2; `-1`/`ENOSYS` on epoll/IOCP. | stable (additive) |
 | `uring_register_file(loop, slot u32, fd i64) -> bool` | `io alloc` | Register/update fixed-file slot `0..63` (`fd < 0` clears) via `IORING_REGISTER_FILES_UPDATE`; the 64-slot table is enabled by default for io_uring loops and reused by the regular-file SQE route; false/errno when unsupported/invalid/failed. | stable (additive) |
 | `io_uring_file_fixed_probe() -> i64` | `io alloc` | Probe `IORING_REGISTER_FILES` 64-slot fixed-file support; `0` available or positive errno (`ENOSYS` io_uring disabled, `EOPNOTSUPP` `ANIO_IO_URING_FILE_DISABLE`/`ANIO_IO_URING_FILE_FIXED_DISABLE` or register rejection). | stable (additive) |
@@ -1056,6 +1064,31 @@ the loop thread; worker threads never touch loop state. See [OP_MODEL.md](OP_MOD
   request table and 64 fd-registration slots; exhaustion reports `EAGAIN`. Setup/probe failure
   records a positive OS errno in `loop_fallback_error` when `io_uring`/`auto`
   falls back to epoll; `ANIO_IO_URING_DISABLE=1` forces `ENOSYS`.
+- **io_uring batch submit/harvest and completion coalescing.** On backend `3`,
+  SQEs queued by `submit_nop`/chain ops and the other raw/high-level builders
+  are not flushed per operation; `poll`/`uring_flush` coalesce all queued SQEs
+  on each ring into one `io_uring_enter` (high-level ring via
+  `io_uring_submit`, raw opt ring via `core_raw_ring_enter`). Submit attempts
+  are bounded and retry partial submissions (remaining queued SQEs) and
+  retryable `EINTR`/`EBUSY` errors without losing work; a fatal rejection
+  leaves queued SQEs for the next flush. `uring_batch_enters` counts submit/retry
+  attempts, `uring_batch_submitted` counts accepted SQEs,
+  `uring_batch_coalesced` counts SQEs accepted beyond the first per enter
+  (`sum(max(0, accepted_per_enter - 1))`), and `uring_batch_rejected` counts
+  retryable/partial/fatal rejections; existing `uring_batch_submits`/
+  `uring_batch_harvests`/`uring_batch_cqes` still count batched submit/harvest
+  calls. One harvest drains up to `batch_size` CQEs per peek/raw harvest call
+  (up to 8 rounds per `poll`), so a single enter can harvest multiple CQEs.
+  Single-SQE submission flow, completion/fd ownership and leak invariants are
+  unchanged. Epoll and explicit `ANIO_IO_URING_DISABLE=1`/feature-disabled
+  fallback loops return `0` from `uring_flush`, record the fallback
+  errno/reason and keep all batch/coalescing counters at `0` (never claiming
+  coalesced enters); `submit_nop` returns `-1`/`ENOSYS` there.
+  `tests/anio_uring_batch_smoke.py` (`make uring-batch-test`) covers
+  interpreter/native parity, ASan/LSan, raw/high-level coalescing, linked
+  `IOSQE_IO_LINK` chains in a batched enter, partial/`EINTR`/`EBUSY` retry,
+  fatal-rejection recovery, boundaries/negatives, epoll/fallback parity and
+  fd-leak checks with `URING_BATCH_PASS case=...`/`URING_BATCH_OK` markers.
 - **io_uring multishot accept/recv and provided buffers.** On opt-in loops
   with bit `16`/`32`, `submit_accept_multi` arms one
   `IORING_OP_ACCEPT`+`IORING_ACCEPT_MULTISHOT` SQE and `submit_recv_multi`
@@ -1633,6 +1666,21 @@ LeakSanitizer pass runs when `libasan` is available. The window is bounded
 user-space adaptive polling only and does not enable or claim kernel busy-poll
 or `IORING_SETUP_SQPOLL` privileges.
 
+`make uring-batch-test` runs `tests/anio_uring_batch_smoke.py` in interpreter
+and native modes with identical output plus a native ASan/LSan pass when
+`libasan` is available, and a separate `ANIO_IO_URING_DISABLE=1` process
+parity check. It asserts high-level and raw opt-ring SQE coalescing (one
+`io_uring_enter` flushing multiple queued SQEs, single-SQE flush unchanged, one
+harvest draining multiple CQEs), linked `IOSQE_IO_LINK` write→shutdown→close
+success and failure chains submitted in one batched enter, partial-submission
+and `EINTR`/`EBUSY` retry behavior with `uring_batch_enters`/`submitted`/
+`coalesced`/`rejected` deltas, fatal rejection recovery leaving SQEs queued,
+batch-size/empty-flush/invalid/freed-loop boundaries, epoll and explicit
+fallback parity with recorded fallback error/reason and zero coalescing
+counters, and `/proc/self/fd` leak checks; raw markers are
+`URING_BATCH_PASS case=<name>` and `URING_BATCH_OK` (with
+`URING_BATCH_SKIP case=<name>` when io_uring is unavailable).
+
 A future AnLangCode consumer test, `tests/anio_adapter_smoke.py` invoked by
 `make anio-adapter-test`, should exercise the vendored thin adapter
 (`anlang/lib/std/anio.anl`) through the same public names: import acyclic
@@ -1655,7 +1703,8 @@ Pre-vendor checklist for any standard-library vendor PR:
    `make udp-test`, `make udp-unconnected-test`, `make udp-multicast-test`,
    `make dns-test`, `make dns-cache-test`, `make uring-eval-abort-test`, `make net-advanced-test`,
    `make signal-wakeup-test`, `make loop-hooks-test`, `make tls-transport-test`, `make uring-test`,
-   `make uring-bench-test`, `make uring-busypoll-test`, `make uring-stress-test`
+   `make uring-bench-test`, `make uring-busypoll-test`,
+   `make uring-batch-test`, `make uring-stress-test`
    and `make file-test` green
    here, and the AnLangCode
    adapter conformance test green after vendoring; both changelogs updated.

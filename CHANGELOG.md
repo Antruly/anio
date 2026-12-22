@@ -29,6 +29,32 @@ Entries are generated from conventional commit subjects.
   its failure label and raw failure marker instead of `本地实测`. Updated
   `docs/ROADMAP.md` status and `CHANGELOG.md`; existing evidence assertions and
   fixtures were preserved.
+
+- Pure-AnLang Linux io_uring batch submit/harvest coalescing slice (no C/C++
+  engine code, no AnLangCode `std.os` signature change): queued SQEs on both
+  the raw opt ring and the high-level ring are submitted by one
+  `io_uring_enter` per flush/poll (including multi-SQE `IOSQE_IO_LINK`
+  write→shutdown→close chains), with bounded retry semantics for partial
+  submissions (remaining queued SQEs), `EINTR` and `EBUSY` and fatal-rejection
+  preservation of queued SQEs; single harvest calls drain multiple CQEs.
+  New additive counters `uring_batch_enters(loop)`,
+  `uring_batch_submitted(loop)`, `uring_batch_coalesced(loop)`
+  (`sum(max(0, accepted_per_enter - 1))`) and `uring_batch_rejected(loop)`
+  complement `uring_batch_submits`/`uring_batch_harvests`/`uring_batch_cqes`;
+  internal raw wake-arming submits are not counted. Existing single-SQE
+  submission flow and fd-leak invariants are unchanged; epoll and explicit
+  `ANIO_IO_URING_DISABLE=1`/feature-disabled fallback loops record the fallback
+  error/reason, return `0` from `uring_flush`/`-1`/`ENOSYS` from `submit_nop`
+  and keep all batch/coalescing counters at `0` (no claimed coalescing).
+  Diagnostic env switches `ANIO_IO_URING_BATCH_MAX_SUBMIT`,
+  `ANIO_IO_URING_BATCH_FORCE_ERRNO` and `ANIO_IO_URING_BATCH_FORCE_COUNT`
+  exercise partial/retry paths for tests. Added
+  `tests/anio_uring_batch_smoke.py` and `make uring-batch-test` (interpreter
+  and native parity, native ASan/LSan, positive/negative/boundary cases,
+  epoll/`ANIO_IO_URING_DISABLE=1` fallback parity, `/proc/self/fd` leak checks,
+  raw `URING_BATCH_PASS case=...` and `URING_BATCH_OK` markers); updated
+  `docs/API.md`, `docs/STABLE_API.md`, `docs/OP_MODEL.md`, `docs/ROADMAP.md`
+  and `docs/CHANGELOG` (this file).
 - Pure-AnLang IPv4 UDP multicast slice in `anio.udp` (`src/anio_udp.anl`, no
   C/C++ engine code, no `std.os` signature change): `set_membership_v4(fd,
   group, iface_addr, join)`, `join_membership_v4` and `leave_membership_v4`

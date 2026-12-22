@@ -13,12 +13,14 @@ transport over `std.tls` stepwise handles lives in module `anio.tls`
 (`src/anio_tls.anl`, see the section below). The Linux io_uring provider facade
 lives in module `anio.uring` (`src/anio_uring.anl`, see the section below); the
 additive Phase 2 opt-in io_uring surface (capability probing, batched
-submit/harvest, registered files/buffers, optional SQPOLL with idle/fallback
-handling, SINGLE_ISSUER, deferred taskrun and persistent multishot accept/recv
-with provided buffer ring, truthful per-operation fallback and explicit epoll
-fallback, and the bounded user-space adaptive busy-poll window) is exported by
-module `anio`; the multishot/provided-buffer, busy-poll and regular-file
-fixed-file subsets are also forwarded by module `anio.uring`. Regular-file
+submit/harvest with SQE coalescing, partial/EINTR/EBUSY retry semantics and
+batch/enter/submitted/coalesced/rejected counters, registered files/buffers,
+optional SQPOLL with idle/fallback handling, SINGLE_ISSUER, deferred taskrun
+and persistent multishot accept/recv with provided buffer ring, truthful
+per-operation fallback and explicit epoll fallback, and the bounded user-space
+adaptive busy-poll window) is exported by module `anio`; the
+multishot/provided-buffer, busy-poll and regular-file fixed-file subsets are
+also forwarded by module `anio.uring`. Regular-file
 async operations (`anio.file`) additionally route `open`/`read`/`write`/
 `close`/`stat` through the raw opt ring (request kinds `25..29`,
 `IORING_OP_OPENAT`/`READ`/`WRITE`/`CLOSE`/`STATX`) when the loop backend is
@@ -369,9 +371,13 @@ probing; no caller should assume a host supports them.
 | `loop_opt_fallback_error(loop) -> i64` | Positive OS errno recorded for the last rejected option setup (`EPERM`/`ENOSYS`/`EINVAL`/...); `0` when none or non-io_uring/invalid/freed. |
 | `loop_sqpoll_fallback_error(loop) -> i64`, `loop_single_issuer_fallback_error(loop) -> i64`, `loop_defer_taskrun_fallback_error(loop) -> i64` | Per-option positive OS errno recorded for the last rejection/degradation; `0` when none or non-io_uring/invalid/freed. |
 | `uring_set_batch_size(loop, size u32) -> bool` | Update batch size `1..64` (`0` resets to 64); false/`EINVAL` for out-of-range or non-io_uring/invalid loops. |
-| `uring_flush(loop) -> i64` | Explicitly submit queued high-level and raw opt SQEs; returns submitted/queued count (`0` for valid non-io_uring loops; SQPOLL may return 0 when the kernel poller already consumed the SQEs), or `-1` with errno. |
+| `uring_flush(loop) -> i64` | Explicitly submit queued high-level and raw opt SQEs, coalescing multiple queued SQEs into one `io_uring_enter` per ring and retrying partial submissions, `EINTR` and `EBUSY` (bounded) while preserving queued SQEs on fatal failures; returns submitted count (`0` for valid non-io_uring loops; SQPOLL may return 0 when the kernel poller already consumed the SQEs), or `-1` with errno. |
 | `uring_batch_submits(loop) -> u64` | Count of batched submit calls flushing >= 2 queued SQEs. |
 | `uring_batch_harvests(loop) -> u64`, `uring_batch_cqes(loop) -> u64` | Count of harvest calls returning >= 2 CQEs and total CQEs from those batched harvests. |
+| `uring_batch_enters(loop) -> u64` | Total `io_uring_enter` submission attempts made by the batch submit/retry paths (high-level and raw opt rings, including `EINTR`/`EBUSY`/partial retries); `0` on epoll/IOCP/invalid/freed loops. |
+| `uring_batch_submitted(loop) -> u64` | Total SQEs accepted by the kernel through batch submit/retry paths; `0` on epoll/IOCP/invalid/freed loops. |
+| `uring_batch_coalesced(loop) -> u64` | Total SQEs submitted beyond the first in one enter (coalesced enter calls avoided; `sum(max(0, submitted_per_enter - 1))`); `0` on epoll/IOCP/invalid/freed loops. |
+| `uring_batch_rejected(loop) -> u64` | Retryable batch submission rejections encountered (bounded `EINTR`/`EBUSY` retries, partial/short submissions and fatal submit failures); a rejected partial submission still submits remaining SQEs, and a fatal rejection leaves queued SQEs for the next flush. `0` on normal paths or epoll/IOCP/invalid/freed loops. |
 | `submit_nop(loop, token u64, deadline_ms i64) -> i64` | Submit an `IORING_OP_NOP` (raw opt ring when present, otherwise high-level ring); completion result/error 0 and ready event mask 2. Returns op id or `-1`. |
 | `uring_register_file(loop, slot u32, fd i64) -> bool` | Register/update fixed-file slot 0..63 in the loop's 64-entry table (`fd < 0` clears; the table is enabled by default for io_uring loops and reused by the regular-file SQE path); false/errno on unsupported/invalid/update failure. |
 | `io_uring_file_fixed_probe() -> i64` | Probe raw `IORING_REGISTER_FILES` 64-slot fixed-file support; `0` available or positive errno (`ENOSYS` io_uring disabled, `EOPNOTSUPP` file/fixed route disabled or registration unsupported). |
@@ -439,6 +445,25 @@ request value, invalid/freed loop and negative-window validation, epoll and
 `ANIO_IO_URING_DISABLE=1` fallback loops, `anio.uring` facade forwarders, fd
 leak and pending-request cleanup, interpreter/native parity and an
 ASan/LSan native pass when available.
+
+Batch submit/harvest (`make uring-batch-test`,
+`tests/anio_uring_batch_smoke.py`): queued SQEs on both the high-level ring
+and the raw opt ring are flushed by one `io_uring_enter` per ring, with
+`uring_batch_enters`/`uring_batch_submitted`/`uring_batch_coalesced` recording
+the enter attempts, accepted SQEs and coalesced SQEs
+(`sum(max(0, accepted_per_enter - 1))`), and `uring_batch_rejected` recording bounded retryable
+rejections (`EINTR`/`EBUSY`, partial/short submissions) and fatal errors.
+Partial submissions retry the remaining queued SQEs, `EINTR`/`EBUSY` retry
+without losing queued work, and a fatal rejection leaves SQEs queued for the
+next flush. Multi-SQE `IOSQE_IO_LINK` write→shutdown→close chains are submitted
+in the same batched enter (success and failure short-circuit cases), and a
+single harvest call drains multiple CQEs. Single-SQE submission flow and
+fd-leak invariants are unchanged; epoll and `ANIO_IO_URING_DISABLE=1` fallback
+loops return `0` from `uring_flush`, record the fallback error/reason and keep
+all batch/coalescing counters at `0` (never claiming coalesced enters).
+Diagnostic switches `ANIO_IO_URING_BATCH_MAX_SUBMIT`,
+`ANIO_IO_URING_BATCH_FORCE_ERRNO` and `ANIO_IO_URING_BATCH_FORCE_COUNT`
+deterministically exercise partial-submission and retry paths.
 
 ### io_uring link chains and CQE_SKIP_SUCCESS (Linux, additive)
 

@@ -1582,7 +1582,7 @@
     (call uring_ctl_set lh (const u64 112) (const u64 0))
     (call uring_ctl_set lh (const u64 120) (const u64 0))
     (let oz (const u64 512))
-    (while (lt oz (const u64 1024)) (do
+    (while (lt oz (const u64 1088)) (do
       (call uring_ctl_set lh oz (const u64 0))
       (set oz (add oz (const u64 8)))))
     (call uring_ctl_set lh (const u64 528) (const u64 64))
@@ -4840,17 +4840,10 @@
           (let ring_rc (const i64 0))
           (if raw_only
             (do
-              (let hb0 (call uring_ctl_get loop (const u64 832)))
               (if (gt ring (const i64 0))
                 (do
-                  (set ring_rc (call io_uring_submit ring (const i64 0) (const i64 0)))
-                  (let tries_raw (const u64 0))
-                  (while (and (lt ring_rc (const i64 0))
-                              (and (eq (call os_errno) (call eintr))
-                                   (lt tries_raw (const u64 8)))) (do
-                    (set ring_rc (call io_uring_submit ring (const i64 0) (const i64 0)))
-                    (set tries_raw (add tries_raw (const u64 1)))))
-                  (call uring_record_high_submit loop hb0 ring_rc))
+                  (set ring_rc (call uring_high_submit_batch loop ring
+                                      (const i64 0) (const i64 0))))
                 (do))
               (if (ge ring_rc (const i64 0))
                 (do (set ring_rc (call uring_raw_wait loop wait_i)))
@@ -4877,25 +4870,13 @@
                         (do (const unit))))
                     (do (const unit))))
                 (do (const unit)))
-              (let hb1 (call uring_ctl_get loop (const u64 832)))
               (if (ne wait_i (const i64 0))
                 (do
-                  (set ring_rc (call io_uring_submit ring (const i64 1) (const i64 -1)))
-                  (let tries_hi (const u64 0))
-                  (while (and (lt ring_rc (const i64 0))
-                              (and (eq (call os_errno) (call eintr))
-                                   (lt tries_hi (const u64 8)))) (do
-                    (set ring_rc (call io_uring_submit ring (const i64 1) (const i64 -1)))
-                    (set tries_hi (add tries_hi (const u64 1))))))
+                  (set ring_rc (call uring_high_submit_batch loop ring
+                                      (const i64 1) (const i64 -1))))
                 (do
-                  (set ring_rc (call io_uring_submit ring (const i64 0) (const i64 0)))
-                  (let tries_lo (const u64 0))
-                  (while (and (lt ring_rc (const i64 0))
-                              (and (eq (call os_errno) (call eintr))
-                                   (lt tries_lo (const u64 8)))) (do
-                    (set ring_rc (call io_uring_submit ring (const i64 0) (const i64 0)))
-                    (set tries_lo (add tries_lo (const u64 1)))))))
-              (call uring_record_high_submit loop hb1 ring_rc)))
+                  (set ring_rc (call uring_high_submit_batch loop ring
+                                      (const i64 0) (const i64 0)))))))
           (if (lt ring_rc (const i64 0))
             (do
               (call store_field loop (const u64 80) (const u64 0))
@@ -5959,6 +5940,12 @@
   ;   968 file fixed setup attempted     976 file fixed setup errno
   ;   984 fixed-file high-water slots    992 fixed-file cache fd
   ;   1000 fixed-file cache slot+1 (0 none)
+  ;   1008 batch submit enter attempts  1016 batch SQEs submitted
+  ;   1024 batch SQEs coalesced (submitted beyond one per enter)
+  ;   1032 batch retryable rejections (EINTR/EBUSY/partial/short)
+  ;   1040 batch diagnostic force-errno consumed count
+  ;   1048 batch setup-suppress flag (internal wake-arming submits)
+  ;   1056 batch diagnostic last force errno  1064 last force count
   ; Reserved raw user_data ids: 0xfffffffffffffffb PROVIDE_BUFFERS CQE,
   ; 0xfffffffffffffffc async cancel CQE, 0xfffffffffffffffd wake poll CQE,
   ; 0xfffffffffffffffe internal timeout CQE.
@@ -6636,7 +6623,9 @@
                           (do
                             (call uring_ctl_set lh (const u64 736) (const u64 1))
                             (call uring_ctl_set lh (const u64 752) (const u64 0))
+                            (call uring_ctl_set lh (const u64 1048) (const u64 1))
                             (let wsub2 (call uring_raw_submit_nonblock lh))
+                            (call uring_ctl_set lh (const u64 1048) (const u64 0))
                             (if (lt wsub2 (const i64 0))
                               (do
                                 (set failed (const bool true))
@@ -6852,6 +6841,101 @@
     (let ok (bytes.store_u64_le busy (const u64 0) (band mask (bxor (const u64 18446744073709551615) bit))))
     (return (const unit)))
 
+  (fn uring_batch_add
+    (private)
+    (params (loop i64) (off u64) (delta u64)) (ret unit) (effects io alloc)
+    (let cur (call uring_ctl_get loop off))
+    (call uring_ctl_set loop off (add cur delta))
+    (return (const unit)))
+
+  (fn uring_batch_force_next
+    (private)
+    (params (loop i64)) (ret i64) (effects io alloc)
+    (let e (call uring_opt_env_errno "ANIO_IO_URING_BATCH_FORCE_ERRNO"))
+    (if (eq e (const u64 0))
+      (do
+        (call uring_ctl_set loop (const u64 1040) (const u64 0))
+        (call uring_ctl_set loop (const u64 1056) (const u64 0))
+        (call uring_ctl_set loop (const u64 1064) (const u64 0))
+        (return (const i64 0)))
+      (do))
+    (let cv (call env_get "ANIO_IO_URING_BATCH_FORCE_COUNT"))
+    (let cnt (select (eq (str.len cv) (const u64 0))
+                     (const u64 1)
+                     (call str_parse_u64_or cv (const u64 1))))
+    (let lerr (call uring_ctl_get loop (const u64 1056)))
+    (let lcnt (call uring_ctl_get loop (const u64 1064)))
+    (if (or (ne lerr e) (ne lcnt cnt))
+      (do
+        (call uring_ctl_set loop (const u64 1056) e)
+        (call uring_ctl_set loop (const u64 1064) cnt)
+        (call uring_ctl_set loop (const u64 1040) (const u64 0)))
+      (do))
+    (let used (call uring_ctl_get loop (const u64 1040)))
+    (if (ge used cnt)
+      (do (return (const i64 0)))
+      (do))
+    (call uring_ctl_set loop (const u64 1040) (add used (const u64 1)))
+    (return (cast wrap i64 e)))
+
+  (fn uring_batch_max_submit
+    (private)
+    (params) (ret u64) (effects io alloc)
+    (let v (call env_get "ANIO_IO_URING_BATCH_MAX_SUBMIT"))
+    (if (eq (str.len v) (const u64 0))
+      (do (return (const u64 0)))
+      (do))
+    (return (call str_parse_u64_or v (const u64 0))))
+
+  (fn uring_batch_note_enter
+    (private)
+    (params (loop i64) (suppress u64)) (ret unit) (effects io alloc)
+    (call uring_ctl_set loop (const u64 840)
+          (add (call uring_ctl_get loop (const u64 840)) (const u64 1)))
+    (if (eq suppress (const u64 0))
+      (do (call uring_batch_add loop (const u64 1008) (const u64 1)))
+      (do))
+    (return (const unit)))
+
+  (fn uring_batch_note_accept
+    (private)
+    (params (loop i64) (suppress u64) (accepted u64)) (ret unit) (effects io alloc)
+    (if (eq suppress (const u64 0))
+      (do
+        (call uring_batch_add loop (const u64 1016) accepted)
+        (if (gt accepted (const u64 1))
+          (do (call uring_batch_add loop (const u64 1024) (sub accepted (const u64 1))))
+          (do)))
+      (do))
+    (return (const unit)))
+
+  (fn uring_batch_note_reject
+    (private)
+    (params (loop i64) (suppress u64)) (ret unit) (effects io alloc)
+    (if (eq suppress (const u64 0))
+      (do (call uring_batch_add loop (const u64 1032) (const u64 1)))
+      (do))
+    (return (const unit)))
+
+  (fn uring_raw_enter_once
+    (private)
+    (params (loop i64) (st i64) (tosub u32) (minc u32) (flags u32)
+            (suppress u64)) (ret i64) (effects io alloc)
+    (let ferr (call uring_batch_force_next loop))
+    (let rc (const i64 0))
+    (if (ne ferr (const i64 0))
+      (do (let se (call os_set_errno ferr)) (set rc (const i64 -1)))
+      (do (set rc (call core_raw_ring_enter st tosub minc flags))))
+    (call uring_batch_note_enter loop suppress)
+    (if (ge rc (const i64 0))
+      (do
+        (let ru0 (cast wrap u64 rc))
+        (let capu (cast wrap u64 tosub))
+        (let ruc (select (gt ru0 capu) capu ru0))
+        (call uring_batch_note_accept loop suppress ruc))
+      (do))
+    (return rc))
+
   (fn uring_raw_submit_nonblock
     (private)
     (params (loop i64)) (ret i64) (effects io alloc)
@@ -6859,45 +6943,98 @@
     (if (le st (const i64 0))
       (do (return (const i64 0)))
       (do))
+    (let suppress (call uring_ctl_get loop (const u64 1048)))
     (let sq (call core_raw_ring_is_sqpoll st))
-    (let pending (call core_raw_ring_pending st))
+    (let pending0 (call core_raw_ring_pending st))
     (if sq
       (do
         (if (call core_raw_ring_needs_wakeup st)
           (do
-            (let res (call core_raw_ring_enter st (const u32 0) (const u32 0) (const u32 2)))
-            (if (lt res (const i64 0))
-              (do (return (const i64 -1)))
-              (do))
-            (call uring_ctl_set loop (const u64 840)
-                  (add (call uring_ctl_get loop (const u64 840)) (const u64 1))))
+            (let done_w (const bool false))
+            (let wa (const u64 0))
+            (let wfail (const bool false))
+            (let werr (const i64 0))
+            (while (and (not done_w) (lt wa (const u64 16))) (do
+              (set wa (add wa (const u64 1)))
+              (let wrc (call uring_raw_enter_once loop st (const u32 0)
+                            (const u32 0) (const u32 2) suppress))
+              (if (ge wrc (const i64 0))
+                (do (set done_w (const bool true)))
+                (do
+                  (let ew (call os_errno))
+                  (call uring_batch_note_reject loop suppress)
+                  (if (or (eq ew (call eintr)) (eq ew (call ebusy)))
+                    (do)
+                    (do (set wfail (const bool true))
+                        (set werr ew)
+                        (set done_w (const bool true))))))))
+            (if wfail
+              (do (let sew (call os_set_errno werr)) (return (const i64 -1)))
+              (do)))
           (do))
-        (return (cast wrap i64 pending)))
+        (return (cast wrap i64 pending0)))
       (do))
-    (if (eq pending (const u64 0))
+    (if (eq pending0 (const u64 0))
       (do (return (const i64 0)))
       (do))
-    (let rc (call core_raw_ring_enter st (cast wrap u32 pending)
-                  (const u32 0) (const u32 0)))
-    (let tries (const u64 0))
-    (while (and (lt rc (const i64 0))
-                (and (eq (call os_errno) (call eintr))
-                     (lt tries (const u64 8)))) (do
-      (let np (call core_raw_ring_pending st))
-      (set rc (call core_raw_ring_enter st (cast wrap u32 np)
-                     (const u32 0) (const u32 0)))
-      (set tries (add tries (const u64 1)))))
-    (if (lt rc (const i64 0))
-      (do (return (const i64 -1)))
+    (let cap (call uring_batch_max_submit))
+    (let total (const i64 0))
+    (let attempts (const u64 0))
+    (let done (const bool false))
+    (let failed (const bool false))
+    (let ferrno (const i64 0))
+    (while (and (not done) (lt attempts (const u64 128))) (do
+      (let pending (call core_raw_ring_pending st))
+      (if (eq pending (const u64 0))
+        (do (set done (const bool true)))
+        (do
+          (let tosub pending)
+          (if (and (gt cap (const u64 0)) (gt pending cap))
+            (do (set tosub cap))
+            (do))
+          (set attempts (add attempts (const u64 1)))
+          (let rc (call uring_raw_enter_once loop st (cast wrap u32 tosub)
+                        (const u32 0) (const u32 0) suppress))
+          (if (ge rc (const i64 0))
+            (do
+              (set total (add total rc))
+              (let np (call core_raw_ring_pending st))
+              (if (eq np (const u64 0))
+                (do (set done (const bool true)))
+                (do
+                  (call uring_batch_note_reject loop suppress)
+                  (if (eq rc (const i64 0))
+                    (do
+                      (if (ge attempts (const u64 128))
+                        (do (set failed (const bool true))
+                            (set ferrno (call eagain))
+                            (set done (const bool true)))
+                        (do)))
+                    (do)))))
+            (do
+              (let e (call os_errno))
+              (call uring_batch_note_reject loop suppress)
+              (if (and (or (eq e (call eintr)) (eq e (call ebusy)))
+                       (lt attempts (const u64 128)))
+                (do)
+                (do (set failed (const bool true))
+                    (set ferrno e)
+                    (set done (const bool true))))))))))
+    (if (and (eq suppress (const u64 0))
+             (and (not failed) (ge pending0 (const u64 2))))
+      (do (call uring_batch_add loop (const u64 536) (const u64 1)))
       (do))
-    (call uring_ctl_set loop (const u64 840)
-          (add (call uring_ctl_get loop (const u64 840)) (const u64 1)))
-    (if (ge pending (const u64 2))
+    (if failed
+      (do (let sef (call os_set_errno ferrno)) (return (const i64 -1)))
+      (do))
+    (if (gt (call core_raw_ring_pending st) (const u64 0))
       (do
-        (call uring_ctl_set loop (const u64 536)
-              (add (call uring_ctl_get loop (const u64 536)) (const u64 1))))
+        (let sea (call os_set_errno (call eagain)))
+        (if (gt total (const i64 0))
+          (do (return total))
+          (do (return (const i64 -1)))))
       (do))
-    (return rc))
+    (return total))
 
   (fn uring_raw_prep_retry
     (private)
@@ -6994,31 +7131,108 @@
     (let sq (call core_raw_ring_is_sqpoll st))
     (if (and sq (call core_raw_ring_needs_wakeup st))
       (do
-        (let wrc (call core_raw_ring_enter st (const u32 0) (const u32 0) (const u32 2)))
-        (if (lt wrc (const i64 0))
-          (do (return (const i64 -1)))
-          (do))
-        (call uring_ctl_set loop (const u64 840)
-              (add (call uring_ctl_get loop (const u64 840)) (const u64 1))))
+        (let done_w (const bool false))
+        (let wa (const u64 0))
+        (let wfail (const bool false))
+        (let werr (const i64 0))
+        (while (and (not done_w) (lt wa (const u64 16))) (do
+          (set wa (add wa (const u64 1)))
+          (let wrc (call uring_raw_enter_once loop st (const u32 0)
+                        (const u32 0) (const u32 2) (const u64 0)))
+          (if (ge wrc (const i64 0))
+            (do (set done_w (const bool true)))
+            (do
+              (let ew (call os_errno))
+              (call uring_batch_note_reject loop (const u64 0))
+              (if (or (eq ew (call eintr)) (eq ew (call ebusy)))
+                (do)
+                (do (set wfail (const bool true))
+                    (set werr ew)
+                    (set done_w (const bool true))))))))
+        (if wfail
+          (do (let sew (call os_set_errno werr)) (return (const i64 -1)))
+          (do)))
       (do))
-    (let pending (call core_raw_ring_pending st))
-    (let to_sub (select sq (const u32 0) (cast wrap u32 pending)))
-    (let rc (call core_raw_ring_enter st to_sub (const u32 1) (const u32 1)))
-    (let tries (const u64 0))
-    (while (and (lt rc (const i64 0))
-                (and (eq (call os_errno) (call eintr))
-                     (lt tries (const u64 8)))) (do
-      (let np (call core_raw_ring_pending st))
-      (let nt (select sq (const u32 0) (cast wrap u32 np)))
-      (set rc (call core_raw_ring_enter st nt (const u32 1) (const u32 1)))
-      (set tries (add tries (const u64 1)))))
-    (if (ge rc (const i64 0))
+    (if sq
       (do
-        (call uring_ctl_set loop (const u64 840)
-              (add (call uring_ctl_get loop (const u64 840)) (const u64 1))))
+        (let done_s (const bool false))
+        (let sa (const u64 0))
+        (let sfail (const bool false))
+        (let serr (const i64 0))
+        (while (and (not done_s) (lt sa (const u64 16))) (do
+          (set sa (add sa (const u64 1)))
+          (let src (call uring_raw_enter_once loop st (const u32 0)
+                        (const u32 1) (const u32 1) (const u64 0)))
+          (if (ge src (const i64 0))
+            (do (set done_s (const bool true)))
+            (do
+              (let es (call os_errno))
+              (call uring_batch_note_reject loop (const u64 0))
+              (if (or (eq es (call eintr)) (eq es (call ebusy)))
+                (do)
+                (do (set sfail (const bool true))
+                    (set serr es)
+                    (set done_s (const bool true))))))))
+        (if sfail
+          (do (let ses (call os_set_errno serr)) (return (const i64 -1)))
+          (do (return (const i64 0)))))
       (do))
-    (return rc))
-
+    (let total (const i64 0))
+    (let attempts (const u64 0))
+    (let did_wait (const bool false))
+    (let done (const bool false))
+    (let failed (const bool false))
+    (let ferrno (const i64 0))
+    (while (and (not done) (lt attempts (const u64 128))) (do
+      (let pending (call core_raw_ring_pending st))
+      (let minc (const u32 0))
+      (let flags (const u32 0))
+      (if (not did_wait)
+        (do (set minc (const u32 1)) (set flags (const u32 1)))
+        (do))
+      (set attempts (add attempts (const u64 1)))
+      (let rc (call uring_raw_enter_once loop st (cast wrap u32 pending)
+                    minc flags (const u64 0)))
+      (if (ge rc (const i64 0))
+        (do
+          (set total (add total rc))
+          (if (eq pending (const u64 0))
+            (do (set done (const bool true)))
+            (do
+              (let np (call core_raw_ring_pending st))
+              (if (eq np (const u64 0))
+                (do (set done (const bool true)))
+                (do
+                  (call uring_batch_note_reject loop (const u64 0))
+                  (set did_wait (const bool true))
+                  (if (eq rc (const i64 0))
+                    (do
+                      (if (ge attempts (const u64 128))
+                        (do (set failed (const bool true))
+                            (set ferrno (call eagain))
+                            (set done (const bool true)))
+                        (do)))
+                    (do)))))))
+        (do
+          (let e (call os_errno))
+          (call uring_batch_note_reject loop (const u64 0))
+          (if (and (or (eq e (call eintr)) (eq e (call ebusy)))
+                   (lt attempts (const u64 128)))
+            (do)
+            (do (set failed (const bool true))
+                (set ferrno e)
+                (set done (const bool true))))))))
+    (if failed
+      (do (let sef (call os_set_errno ferrno)) (return (const i64 -1)))
+      (do))
+    (if (gt (call core_raw_ring_pending st) (const u64 0))
+      (do
+        (let sea (call os_set_errno (call eagain)))
+        (if (gt total (const i64 0))
+          (do (return total))
+          (do (return (const i64 -1)))))
+      (do))
+    (return total))
 
   (fn loop_new_uring_opts
     (doc "create a Linux io_uring loop with optional Phase 2 features (bits: 1 batching, 2 registered files, 4 registered buffers, 8 SQPOLL, 16 multishot accept, 32 multishot recv, 64 SINGLE_ISSUER, 128 deferred taskrun); batch_size 0 selects 32 (clamped 1..64); kernel rejection of SQPOLL/SINGLE_ISSUER/deferred taskrun records loop_opt_fallback_error/count and keeps the io_uring standard submit path, while unavailable registered/ring features or ANIO_IO_URING_OPT_DISABLE fall back explicitly to epoll with loop_fallback_error/loop_fallback_reason recorded")
@@ -7120,6 +7334,126 @@
     (params (loop i64)) (ret bool) (effects io alloc)
     (return (call uring_raw_flag_active loop (const u64 8192))))
 
+  (fn uring_batch_enters
+    (doc "number of io_uring_enter submission attempts made by the loop's batch submit/retry paths; 0 for non-io_uring/invalid loops")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (if (not (call valid_loop loop)) (do (return (const u64 0))) (do))
+    (if (ne (call load_field loop (const u64 184)) (const u64 3)) (do (return (const u64 0))) (do))
+    (return (call uring_ctl_get loop (const u64 1008))))
+
+  (fn uring_batch_submitted
+    (doc "total SQEs accepted by the kernel through batch submit/retry paths (high-level and raw opt rings); 0 for non-io_uring/invalid loops")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (if (not (call valid_loop loop)) (do (return (const u64 0))) (do))
+    (if (ne (call load_field loop (const u64 184)) (const u64 3)) (do (return (const u64 0))) (do))
+    (return (call uring_ctl_get loop (const u64 1016))))
+
+  (fn uring_batch_coalesced
+    (doc "total SQEs submitted beyond the first in one io_uring_enter (coalesced enter calls avoided); 0 for non-io_uring/invalid loops")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (if (not (call valid_loop loop)) (do (return (const u64 0))) (do))
+    (if (ne (call load_field loop (const u64 184)) (const u64 3)) (do (return (const u64 0))) (do))
+    (return (call uring_ctl_get loop (const u64 1024))))
+
+  (fn uring_batch_rejected
+    (doc "retryable batch submission rejections encountered (EINTR/EBUSY retries, partial or short submissions, fatal submit errors); 0 for non-io_uring/invalid loops")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (if (not (call valid_loop loop)) (do (return (const u64 0))) (do))
+    (if (ne (call load_field loop (const u64 184)) (const u64 3)) (do (return (const u64 0))) (do))
+    (return (call uring_ctl_get loop (const u64 1032))))
+
+  (fn uring_high_submit_once
+    (private)
+    (params (loop i64) (ring i64) (min_complete i64) (timeout_ms i64)
+            (had_work bool)) (ret i64) (effects io alloc)
+    (let rc (const i64 0))
+    (if had_work
+      (do
+        (let ferr (call uring_batch_force_next loop))
+        (if (ne ferr (const i64 0))
+          (do (let se (call os_set_errno ferr)) (set rc (const i64 -1)))
+          (do (set rc (call io_uring_submit ring min_complete timeout_ms)))))
+      (do (set rc (call io_uring_submit ring min_complete timeout_ms))))
+    (if (ge rc (const i64 0))
+      (do
+        (let ru (cast wrap u64 rc))
+        (if (or had_work (gt ru (const u64 0)))
+          (do
+            (call uring_batch_add loop (const u64 1008) (const u64 1))
+            (call uring_batch_add loop (const u64 1016) ru)
+            (if (gt ru (const u64 1))
+              (do (call uring_batch_add loop (const u64 1024) (sub ru (const u64 1))))
+              (do)))
+          (do)))
+      (do
+        (if had_work
+          (do (call uring_batch_add loop (const u64 1008) (const u64 1)))
+          (do))))
+    (return rc))
+
+  (fn uring_high_submit_batch
+    (private)
+    (params (loop i64) (ring i64) (min_complete i64) (timeout_ms i64)) (ret i64)
+    (effects io alloc)
+    (let before (call uring_ctl_get loop (const u64 832)))
+    (let remaining before)
+    (let total (const u64 0))
+    (let attempts (const u64 0))
+    (let done (const bool false))
+    (let failed (const bool false))
+    (let ferrno (const i64 0))
+    (while (and (not done) (lt attempts (const u64 128))) (do
+      (let had_work (or (gt remaining (const u64 0))
+                        (or (ne min_complete (const i64 0))
+                            (ne timeout_ms (const i64 0)))))
+      (set attempts (add attempts (const u64 1)))
+      (let rc (call uring_high_submit_once loop ring min_complete timeout_ms had_work))
+      (if (ge rc (const i64 0))
+        (do
+          (let ru (cast wrap u64 rc))
+          (set total (add total ru))
+          (let rem (select (gt remaining ru) (sub remaining ru) (const u64 0)))
+          (set remaining rem)
+          (if (eq remaining (const u64 0))
+            (do (set done (const bool true)))
+            (do
+              (call uring_batch_add loop (const u64 1032) (const u64 1))
+              (if (eq ru (const u64 0))
+                (do
+                  (if (ge attempts (const u64 128))
+                    (do (set failed (const bool true))
+                        (set ferrno (call eagain))
+                        (set done (const bool true)))
+                    (do)))
+                (do)))))
+        (do
+          (let e (call os_errno))
+          (if had_work
+            (do (call uring_batch_add loop (const u64 1032) (const u64 1)))
+            (do))
+          (if (and (or (eq e (call eintr)) (eq e (call ebusy)))
+                   (lt attempts (const u64 128)))
+            (do)
+            (do (set failed (const bool true))
+                (set ferrno e)
+                (set done (const bool true))))))))
+    (if (or (not failed) (gt total (const u64 0)))
+      (do (call uring_ctl_set loop (const u64 832) remaining))
+      (do))
+    (if (and (ge before (const u64 2)) (not failed))
+      (do (call uring_batch_add loop (const u64 536) (const u64 1)))
+      (do))
+    (if (not failed)
+      (do
+        (if (gt remaining (const u64 0))
+          (do (set failed (const bool true)) (set ferrno (call eagain)))
+          (do)))
+      (do))
+    (if failed
+      (do (let se (call os_set_errno ferrno)) (return (const i64 -1)))
+      (do))
+    (return (cast wrap i64 total)))
+
   (fn uring_flush
     (doc "flush queued io_uring SQEs (high-level ring and raw opt ring if present); returns submitted/queued count, 0 for valid non-io_uring loops, -1 with errno on error")
     (params (loop i64)) (ret i64) (effects io alloc)
@@ -7132,21 +7466,14 @@
       (do (return (const i64 0)))
       (do))
     (let ring (cast wrap i64 (call uring_ctl_get loop (const u64 0))))
-    (let before (call uring_ctl_get loop (const u64 832)))
     (let high_res (const i64 0))
     (if (gt ring (const i64 0))
       (do
-        (set high_res (call io_uring_submit ring (const i64 0) (const i64 0)))
-        (let tries (const u64 0))
-        (while (and (lt high_res (const i64 0))
-                    (and (eq (call os_errno) (call eintr))
-                         (lt tries (const u64 8)))) (do
-          (set high_res (call io_uring_submit ring (const i64 0) (const i64 0)))
-          (set tries (add tries (const u64 1)))))
+        (set high_res (call uring_high_submit_batch loop ring
+                            (const i64 0) (const i64 0)))
         (if (lt high_res (const i64 0))
           (do (return (const i64 -1)))
-          (do))
-        (call uring_record_high_submit loop before high_res))
+          (do)))
       (do))
     (let raw_res (call uring_raw_submit_nonblock loop))
     (if (lt raw_res (const i64 0))
@@ -10110,7 +10437,9 @@
         (let se5 (call os_set_errno e1))
         (return (const i64 -1)))
       (do))
+    (call uring_ctl_set loop (const u64 1048) (const u64 1))
     (let wsub (call uring_raw_submit_nonblock loop))
+    (call uring_ctl_set loop (const u64 1048) (const u64 0))
     (if (lt wsub (const i64 0))
       (do
         (let e2 (call uring_errno_pos))

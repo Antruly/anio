@@ -160,6 +160,17 @@ keeps the functional/security gates green.
   `make uring-sqpoll-test`); registered files/buffers are in the Phase 2 opt-in
   slice above.
 - Batch submission and completion harvesting; coalesce `io_uring_enter` calls.
+  Implemented in the pure-AnLang opt-in batch slice (no C/C++ engine code):
+  queued SQEs on the raw opt ring and high-level ring are coalesced into one
+  `io_uring_enter` per flush/poll (including `IOSQE_IO_LINK` chain members),
+  with bounded partial-submission/`EINTR`/`EBUSY` retries, single-enter
+  multi-CQE harvesting, new `uring_batch_enters`/`uring_batch_submitted`/
+  `uring_batch_coalesced`/`uring_batch_rejected` counters (plus existing
+  `uring_batch_submits`/`uring_batch_harvests`/`uring_batch_cqes`), unchanged
+  single-SQE flow/fd invariants and zero-coalescing epoll/
+  `ANIO_IO_URING_DISABLE=1` fallback semantics, covered by
+  `make uring-batch-test` (`tests/anio_uring_batch_smoke.py`, interpreter +
+  native ASan/LSan, raw `URING_BATCH_PASS`/`URING_BATCH_OK` markers).
 - `IOSQE_IO_LINK` chains for write→shutdown→close; `IOSQE_CQE_SKIP_SUCCESS`.
 - File operations directly through io_uring (no thread pool in the common path).
   Implemented in the pure-AnLang regular-file slice: `anio.file` `open`/`read`/
