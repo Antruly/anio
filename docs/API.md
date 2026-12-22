@@ -1,6 +1,8 @@
 # API overview
 
 Normative stable surface and versioning rules: [STABLE_API.md](STABLE_API.md).
+Loop state-block layout, opaque handle encoding, capacity limits and
+timer/op/completion lifecycle design: [LOOP_STATE.md](LOOP_STATE.md).
 Operation-model design (states, ids, deadlines, completions, bounds):
 [OP_MODEL.md](OP_MODEL.md); async file operations on that model are described in
 its file-operation section and implemented in `src/anio_file.anl`

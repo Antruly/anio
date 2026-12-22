@@ -32,6 +32,13 @@ Entries are generated from conventional commit subjects.
   `UDP_UNCONN_SKIP case=multicast_loopback` reason, fd leaks,
   interpreter/native line-by-line parity and ASan/LSan, printing
   `UDP_UNCONN_PASS case=...` and `UDP_UNCONN_OK`.
+- Loop state-block layout specification in `docs/LOOP_STATE.md` (current
+  layout analysis, 512-byte v2 field table, 64-slot opaque handle table,
+  hierarchical timer wheel with epoll/io_uring parity invariants,
+  pending-op/completion lifecycle, `dns-cache-test` io_uring abort note and
+  migration phases/gates) plus the `make loop-state-spec-test` spec smoke test
+  (`tests/anio_loop_state_spec_smoke.py`); documentation/test-only, no engine
+  or public API semantics change.
 - Pure-AnLang Linux io_uring registered fixed-file reuse for the regular-file
   SQE slice (no C/C++ engine code, no new AnLangCode primitive): `anio.file`
   read/write ops on io_uring loops now enable a 64-slot

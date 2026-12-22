@@ -1,5 +1,8 @@
 # anio stable API
 
+Internal loop state-block layout, handle encoding and timer/op lifecycle
+design (not part of this public contract): [LOOP_STATE.md](LOOP_STATE.md).
+
 Status: **stable, pre-1.0** — API version **0.1** plus the additive,
 unreleased operation-model, TCP-operation, Windows IOCP, DNS,
 network-advanced (worker/cross-thread post/shutdown), TLS-transport, Linux

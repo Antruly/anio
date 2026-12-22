@@ -74,7 +74,9 @@ Detailed phase acceptance criteria, workload matrix and reporting rules are in
 - Reference designs: libuv (cross-platform handles and tests) and Asio
   (proactor/lifetime discipline). No code is copied.
 
-Read [docs/ANLANG.md](docs/ANLANG.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Read [docs/ANLANG.md](docs/ANLANG.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+and [docs/LOOP_STATE.md](docs/LOOP_STATE.md) (loop state-block layout
+specification).
 
 ## Build and test
 

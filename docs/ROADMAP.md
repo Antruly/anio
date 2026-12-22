@@ -21,7 +21,10 @@ and the behavioral/performance validation plan against both libraries.
   `std.mem` arena; the timer heap reuses its growable capacity. Loop handles
   are generation-tagged with a validated self handle, so `loop_free` releases
   the arena and timer/receive buffers with zero tombstone retention while
-  stale/forged handles are rejected (`make mem-test`).
+  stale/forged handles are rejected (`make mem-test`). The normative loop
+  state-block layout, 64-slot opaque handle table, timer-wheel expiry rules,
+  pending-op/completion lifecycle and migration gates are specified in
+  [LOOP_STATE.md](LOOP_STATE.md) (validated by `make loop-state-spec-test`).
 - `std.os` syscall primitives (epoll, eventfd, fd helpers, errno) added to
   AnLangCode with compiler, interpreter, LLVM backend, docs and dual-mode tests.
 - Polling/event-iteration API (`poll` + `ready_token/ready_events`) until AnLang
