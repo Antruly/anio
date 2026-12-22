@@ -639,7 +639,7 @@ def make_functional_source():
     (call loop_free l2)
     (let s3 (call env_set "ANIO_IO_URING_OPT_DISABLE" "0"))
     (assert_true s3)
-    (let bad (call loop_new_uring_opts (const u32 64) (const u32 8)))
+    (let bad (call loop_new_uring_opts (const u32 256) (const u32 8)))
     (assert_eq_i64 bad (const i64 0))
     (call println_string "fallback_epoll ok")
     (return (const unit)))

@@ -58,6 +58,8 @@ FEATURES = [
     ("sqpoll", 8),
     ("multishot_accept", 16),
     ("multishot_recv", 32),
+    ("single_issuer", 64),
+    ("defer_taskrun", 128),
 ]
 
 
@@ -495,9 +497,9 @@ def make_functional_source(fixed_path):
     (call assert_eq_u32 (call loop_opt_features l2) (const u32 0))
     (call loop_free l2)
     (let s3 (call env_set "ANIO_IO_URING_OPT_DISABLE" "0"))
-    (let bad (call loop_new_uring_opts (const u32 64) (const u32 8)))
+    (let bad (call loop_new_uring_opts (const u32 256) (const u32 8)))
     (call assert_eq_i64 bad (const i64 0))
-    (let ebad (call io_uring_opt_capability_error (const u32 64)))
+    (let ebad (call io_uring_opt_capability_error (const u32 256)))
     (call assert_eq_i64 ebad (call einval))
     (call println_string "fallback optdisable ok")
     (return (const unit)))
@@ -511,6 +513,8 @@ def make_functional_source(fixed_path):
     (call feature_line "sqpoll" (const u32 8))
     (call feature_line "multishot_accept" (const u32 16))
     (call feature_line "multishot_recv" (const u32 32))
+    (call feature_line "single_issuer" (const u32 64))
+    (call feature_line "defer_taskrun" (const u32 128))
     (let le (call loop_new_with_backend (const u32 1)))
     (call assert_true (gt le (const i64 0)))
     (call shared_scenario le (const u32 1) "epoll shared ok")
@@ -974,7 +978,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="anio-uring-opt-") as td:
         tmp = Path(td)
         if args.skip_functional:
-            caps = 63
+            caps = 255
             cap_errors = {name: (True, 0) for name, _ in FEATURES}
             functional_text = ""
         else:

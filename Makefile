@@ -1,5 +1,5 @@
 ANLANG_ROOT ?= $(HOME)/AnLangCode
-.PHONY: test tcp-test mem-test op-test op-tcp-test udp-test pipe-test dns-test dns-cache-test net-advanced-test tls-transport-test signal-wakeup-test uring-test uring-bench-test uring-opt-test uring-multishot-test uring-link-test uring-stress-test uring-bench file-test bench-test perf-test bench-matrix-test iocp-test iocp-vm-test evidence-test evidence-linux evidence-vm-test evidence-bench
+.PHONY: test tcp-test mem-test op-test op-tcp-test udp-test pipe-test dns-test dns-cache-test net-advanced-test tls-transport-test signal-wakeup-test uring-test uring-bench-test uring-opt-test uring-multishot-test uring-sqpoll-test uring-link-test uring-stress-test uring-bench file-test bench-test perf-test bench-matrix-test iocp-test iocp-vm-test evidence-test evidence-linux evidence-vm-test evidence-bench
 test:
 	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_timer_smoke.py
 
@@ -46,6 +46,9 @@ uring-multishot-test:
 	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_uring_multishot_smoke.py
 uring-link-test:
 	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_uring_link_smoke.py
+
+uring-sqpoll-test:
+	ANLANG_ROOT="$(ANLANG_ROOT)" python3 tests/anio_uring_sqpoll_smoke.py
 
 uring-bench:
 	ANLANG_ROOT="$(ANLANG_ROOT)" ./bench/run_uring.sh --full --reps 5

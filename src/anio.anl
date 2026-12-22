@@ -55,6 +55,7 @@
                                       (host_st_i32 core_host_st_i32)
                                       (host_st_u64 core_host_st_u64)
                                       (raw_ring_fd core_raw_ring_fd)
+                                      (raw_ring_flags core_raw_ring_flags)
                                       (raw_ring_is_sqpoll core_raw_ring_is_sqpoll)
                                       (raw_ring_init core_raw_ring_init)
                                       (raw_ring_destroy core_raw_ring_destroy)
@@ -5192,10 +5193,15 @@
   ; Optional features are requested at loop creation via loop_new_uring_opts
   ; and probed independently through the capability helpers. Feature bits:
   ;   1 batch submit/harvest, 2 registered files, 4 registered buffers,
-  ;   8 SQPOLL, 16 multishot accept, 32 multishot recv. A requested feature
-  ;   that the kernel (or ANIO_IO_URING_OPT_DISABLE) rejects makes the loop
-  ;   creation fall back explicitly to epoll and record the positive errno in
-  ;   loop_fallback_error plus a loop_fallback_reason() code.
+  ;   8 SQPOLL, 16 multishot accept, 32 multishot recv, 64 SINGLE_ISSUER,
+  ;   128 deferred taskrun (IORING_SETUP_DEFER_TASKRUN, implies SINGLE_ISSUER).
+  ;   Registered/ring features rejected by the kernel (or disabled by
+  ;   ANIO_IO_URING_OPT_DISABLE) fall back explicitly to epoll and record the
+  ;   positive errno in loop_fallback_error plus a loop_fallback_reason() code.
+  ;   SQPOLL / SINGLE_ISSUER / deferred-taskrun setup rejections are recorded
+  ;   in loop_opt_fallback_count/error (and per-option error queries) and the
+  ;   loop stays io_uring on the standard userspace submit path instead of
+  ;   failing loop creation.
   ; Extended loop state fields (state block is 320 bytes):
   ;   abs 312 fallback_reason, abs 320 active opt features, abs 328 batch size.
   ; ctl block extensions (ctl block is 2048 bytes, fields 512..):
@@ -5216,6 +5222,9 @@
   ;   856 raw harvest cqes    864 raw cqe out bytes handle
   ;   872 pbuf mode (0 none 1 PBUF_RING 2 PROVIDE_BUFFERS legacy)
   ;   880 multishot per-op fallback count  888 last fallback errno
+  ;   896 opt-setup fallback count        904 last opt-setup fallback errno
+  ;   912 sqpoll fallback errno           920 single-issuer fallback errno
+  ;   928 defer-taskrun fallback errno    936 degraded option bitmask
   ; Reserved raw user_data ids: 0xfffffffffffffffb PROVIDE_BUFFERS CQE,
   ; 0xfffffffffffffffc async cancel CQE, 0xfffffffffffffffd wake poll CQE,
   ; 0xfffffffffffffffe internal timeout CQE.
@@ -5250,10 +5259,20 @@
     (params) (ret u32) (effects)
     (return (const u32 32)))
 
-  (fn uring_opt_all
-    (doc "all Phase 2 optimization feature bits (63)")
+  (fn uring_opt_single_issuer
+    (doc "feature bit 64: IORING_SETUP_SINGLE_ISSUER on the raw opt ring")
     (params) (ret u32) (effects)
-    (return (const u32 63)))
+    (return (const u32 64)))
+
+  (fn uring_opt_defer_taskrun
+    (doc "feature bit 128: IORING_SETUP_DEFER_TASKRUN (implies SINGLE_ISSUER)")
+    (params) (ret u32) (effects)
+    (return (const u32 128)))
+
+  (fn uring_opt_all
+    (doc "all Phase 2 optimization feature bits (255)")
+    (params) (ret u32) (effects)
+    (return (const u32 255)))
 
   (fn uring_opt_env_disable_mask
     (private)
@@ -5263,9 +5282,51 @@
       (do (return (const u64 0)))
       (do))
     (if (str.eq v "all")
-      (do (return (const u64 63)))
+      (do (return (const u64 255)))
       (do))
     (return (call str_parse_u64_or v (const u64 0))))
+
+  (fn uring_opt_env_errno
+    (private)
+    (params (name string)) (ret u64) (effects io alloc)
+    (let v (call env_get name))
+    (if (eq (str.len v) (const u64 0))
+      (do (return (const u64 0)))
+      (do))
+    (return (call str_parse_u64_or v (const u64 0))))
+
+  (fn uring_sqpoll_idle
+    (private)
+    (params) (ret u32) (effects io alloc)
+    (let v (call env_get "ANIO_IO_URING_SQPOLL_IDLE"))
+    (if (eq (str.len v) (const u64 0))
+      (do (return (const u32 1000)))
+      (do))
+    (let n (call str_parse_u64_or v (const u64 1000)))
+    (if (gt n (const u64 4294967295))
+      (do (return (const u32 4294967295)))
+      (do))
+    (return (cast wrap u32 n)))
+
+  (fn uring_opt_forced_reject
+    (private)
+    (params (flags u64)) (ret u64) (effects io alloc)
+    (if (ne (band flags (const u64 2)) (const u64 0))
+      (do
+        (let sq (call uring_opt_env_errno "ANIO_IO_URING_SQPOLL_FORCE_ERRNO"))
+        (if (ne sq (const u64 0)) (do (return sq)) (do)))
+      (do))
+    (if (ne (band flags (const u64 8192)) (const u64 0))
+      (do
+        (let df (call uring_opt_env_errno "ANIO_IO_URING_DEFER_TASKRUN_FORCE_ERRNO"))
+        (if (ne df (const u64 0)) (do (return df)) (do)))
+      (do))
+    (if (ne (band flags (const u64 4096)) (const u64 0))
+      (do
+        (let si (call uring_opt_env_errno "ANIO_IO_URING_SINGLE_ISSUER_FORCE_ERRNO"))
+        (if (ne si (const u64 0)) (do (return si)) (do)))
+      (do))
+    (return (const u64 0)))
 
   (fn uring_errno_pos
     (private)
@@ -5306,24 +5367,26 @@
       (do (return (call enomem)))
       (do))
     (let is_sq (eq feature (const u64 8)))
-    (let fl0 (select is_sq (const u64 4098) (const u64 4096)))
-    (let rc (call core_raw_ring_init st (const u32 16) (cast wrap u32 fl0)
-                                 (const u32 0) (const u32 1000)))
-    (if (ne rc (const i64 0))
+    (let is_single (eq feature (const u64 64)))
+    (let is_defer (eq feature (const u64 128)))
+    (let flag_only (or is_sq (or is_single is_defer)))
+    (let fl0 (const u64 0))
+    (if is_sq (do (set fl0 (const u64 2))) (do))
+    (if is_single (do (set fl0 (const u64 4096))) (do))
+    (if is_defer (do (set fl0 (const u64 12288))) (do))
+    (let forced (call uring_opt_forced_reject fl0))
+    (let rc (const i64 0))
+    (if (ne forced (const u64 0))
+      (do (set rc (cast wrap i64 forced)))
       (do
-        (let fl1 (select is_sq (const u64 2) (const u64 0)))
-        (if (ne fl1 fl0)
-          (do
-            (set rc (call core_raw_ring_init st (const u32 16)
-                           (cast wrap u32 fl1) (const u32 0) (const u32 1000))))
-          (do)))
-      (do))
+        (set rc (call core_raw_ring_init st (const u32 16) (cast wrap u32 fl0)
+                     (const u32 0) (call uring_sqpoll_idle)))))
     (if (ne rc (const i64 0))
       (do
         (bytes.free st)
         (return rc))
       (do))
-    (if is_sq
+    (if flag_only
       (do
         (let d0 (call core_raw_ring_destroy st))
         (bytes.free st)
@@ -5431,11 +5494,11 @@
     (return ret))
 
   (fn io_uring_opt_capabilities
-    (doc "probe Phase 2 io_uring opt-in features; returns bitmask (1 batch, 2 registered files, 4 registered buffers, 8 SQPOLL, 16 multishot accept, 32 multishot recv); 0 when io_uring is unavailable")
+    (doc "probe Phase 2 io_uring opt-in features; returns bitmask (1 batch, 2 registered files, 4 registered buffers, 8 SQPOLL, 16 multishot accept, 32 multishot recv, 64 SINGLE_ISSUER, 128 deferred taskrun); 0 when io_uring is unavailable")
     (params) (ret u64) (effects io alloc)
     (let mask (const u64 0))
     (let f (const u64 1))
-    (while (le f (const u64 32)) (do
+    (while (le f (const u64 128)) (do
       (if (eq (call uring_opt_probe_feature f) (const i64 0))
         (do (set mask (bor mask f)))
         (do))
@@ -5447,14 +5510,14 @@
     (params (feature u32)) (ret i64) (effects io alloc)
     (let fu (cast wrap u64 feature))
     (if (or (eq fu (const u64 0))
-            (or (ne (band fu (const u64 63)) fu)
+            (or (ne (band fu (const u64 255)) fu)
                 (ne (band fu (sub fu (const u64 1))) (const u64 0))))
       (do (return (call einval)))
       (do))
     (return (call uring_opt_probe_feature fu)))
 
   (fn loop_fallback_reason
-    (doc "recorded reason code when a loop fell back to epoll: 0 none, 1 probe unavailable, 2 uring ring setup failed, 3 raw opt ring setup failed, 4 SQPOLL unsupported, 5 registered files unsupported, 6 registered buffers unsupported, 7 pbuf ring unsupported, 8 multishot accept unsupported, 9 multishot recv unsupported, 10 feature disabled by ANIO_IO_URING_OPT_DISABLE")
+    (doc "recorded reason code when a loop fell back to epoll: 0 none, 1 probe unavailable, 2 uring ring setup failed, 3 raw opt ring setup failed, 4 raw opt ring setup failed with SQPOLL requested, 5 registered files unsupported, 6 registered buffers unsupported, 7 pbuf ring unsupported, 8 multishot accept unsupported, 9 multishot recv unsupported, 10 feature disabled by ANIO_IO_URING_OPT_DISABLE")
     (params (loop i64)) (ret u32) (effects io alloc)
     (if (not (call valid_loop loop))
       (do (return (const u32 0)))
@@ -5477,6 +5540,61 @@
       (do))
     (return (cast wrap u32 (call load_field loop (const u64 328)))))
 
+  (fn loop_opt_fallback_count
+    (doc "number of SQPOLL/SINGLE_ISSUER/deferred-taskrun setup rejections recorded on this loop; 0 for epoll/IOCP/invalid/freed loops or none")
+    (params (loop i64)) (ret u64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const u64 0)))
+      (do))
+    (if (ne (call load_field loop (const u64 184)) (const u64 3))
+      (do (return (const u64 0)))
+      (do))
+    (return (call uring_ctl_get loop (const u64 896))))
+
+  (fn loop_opt_fallback_error
+    (doc "positive OS errno recorded for the last rejected SQPOLL/SINGLE_ISSUER/deferred-taskrun setup option (EPERM/ENOSYS/EINVAL/...); 0 when none or non-io_uring/invalid/freed")
+    (params (loop i64)) (ret i64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const i64 0)))
+      (do))
+    (if (ne (call load_field loop (const u64 184)) (const u64 3))
+      (do (return (const i64 0)))
+      (do))
+    (return (cast wrap i64 (call uring_ctl_get loop (const u64 904)))))
+
+  (fn loop_sqpoll_fallback_error
+    (doc "positive OS errno recorded when SQPOLL setup was rejected and degraded to the standard submit path; 0 when none or non-io_uring/invalid/freed")
+    (params (loop i64)) (ret i64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const i64 0)))
+      (do))
+    (if (ne (call load_field loop (const u64 184)) (const u64 3))
+      (do (return (const i64 0)))
+      (do))
+    (return (cast wrap i64 (call uring_ctl_get loop (const u64 912)))))
+
+  (fn loop_single_issuer_fallback_error
+    (doc "positive OS errno recorded when SINGLE_ISSUER setup was rejected and degraded to the standard submit path; 0 when none or non-io_uring/invalid/freed")
+    (params (loop i64)) (ret i64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const i64 0)))
+      (do))
+    (if (ne (call load_field loop (const u64 184)) (const u64 3))
+      (do (return (const i64 0)))
+      (do))
+    (return (cast wrap i64 (call uring_ctl_get loop (const u64 920)))))
+
+  (fn loop_defer_taskrun_fallback_error
+    (doc "positive OS errno recorded when deferred taskrun setup was rejected and degraded to the standard taskrun path; 0 when none or non-io_uring/invalid/freed")
+    (params (loop i64)) (ret i64) (effects io alloc)
+    (if (not (call valid_loop loop))
+      (do (return (const i64 0)))
+      (do))
+    (if (ne (call load_field loop (const u64 184)) (const u64 3))
+      (do (return (const i64 0)))
+      (do))
+    (return (cast wrap i64 (call uring_ctl_get loop (const u64 928)))))
+
   (fn uring_opt_state
     (private)
     (params (loop i64)) (ret i64) (effects io alloc)
@@ -5493,6 +5611,83 @@
     (params (loop i64) (bit u64)) (ret bool) (effects io alloc)
     (let active (call uring_ctl_get loop (const u64 520)))
     (return (ne (band active bit) (const u64 0))))
+
+  (fn uring_opt_record_setup_fallback
+    (private)
+    (params (loop i64) (bit u64) (err u64)) (ret unit) (effects io alloc)
+    (let cur (call uring_ctl_get loop (const u64 896)))
+    (call uring_ctl_set loop (const u64 896) (add cur (const u64 1)))
+    (let ev (select (gt err (const u64 0)) err (cast wrap u64 (call einval))))
+    (call uring_ctl_set loop (const u64 904) ev)
+    (if (eq bit (const u64 8))
+      (do (call uring_ctl_set loop (const u64 912) ev))
+      (do))
+    (if (eq bit (const u64 64))
+      (do (call uring_ctl_set loop (const u64 920) ev))
+      (do))
+    (if (eq bit (const u64 128))
+      (do (call uring_ctl_set loop (const u64 928) ev))
+      (do))
+    (return (const unit)))
+
+  (fn uring_opt_raw_setup
+    (private)
+    (params (loop i64) (st i64) (req u64)) (ret i64) (effects io alloc)
+    (let want_sq (ne (band req (const u64 8)) (const u64 0)))
+    (let want_defer (ne (band req (const u64 128)) (const u64 0)))
+    (let want_single (or (ne (band req (const u64 64)) (const u64 0)) want_defer))
+    (let idle (call uring_sqpoll_idle))
+    (call uring_ctl_set loop (const u64 936) (const u64 0))
+    (let done (const bool false))
+    (let rc (const i64 0))
+    (while (not done) (do
+      (let flags (const u64 0))
+      (if want_sq (do (set flags (bor flags (const u64 2)))) (do))
+      (if want_single (do (set flags (bor flags (const u64 4096)))) (do))
+      (if want_defer (do (set flags (bor flags (const u64 8192)))) (do))
+      (let forced (call uring_opt_forced_reject flags))
+      (if (ne forced (const u64 0))
+        (do (set rc (cast wrap i64 forced)))
+        (do
+          (set rc (call core_raw_ring_init st (const u32 64)
+                       (cast wrap u32 flags) (const u32 0) idle))))
+      (if (eq rc (const i64 0))
+        (do (set done (const bool true)))
+        (do
+          (if want_sq
+            (do
+              (call uring_opt_record_setup_fallback loop (const u64 8)
+                    (cast wrap u64 rc))
+              (call uring_ctl_set loop (const u64 936)
+                    (bor (call uring_ctl_get loop (const u64 936)) (const u64 8)))
+              (set want_sq (const bool false)))
+            (do
+              (if want_defer
+                (do
+                  (call uring_opt_record_setup_fallback loop (const u64 128)
+                        (cast wrap u64 rc))
+                  (call uring_ctl_set loop (const u64 936)
+                        (bor (call uring_ctl_get loop (const u64 936)) (const u64 128)))
+                  (set want_defer (const bool false)))
+                (do
+                  (if want_single
+                    (do
+                      (call uring_opt_record_setup_fallback loop (const u64 64)
+                            (cast wrap u64 rc))
+                      (call uring_ctl_set loop (const u64 936)
+                            (bor (call uring_ctl_get loop (const u64 936)) (const u64 64)))
+                      (set want_single (const bool false)))
+                    (do (set done (const bool true))))))))))))
+    (return rc))
+
+  (fn uring_raw_flag_active
+    (private)
+    (params (loop i64) (flag u64)) (ret bool) (effects io alloc)
+    (let st (call uring_opt_state loop))
+    (if (le st (const i64 0))
+      (do (return (const bool false)))
+      (do))
+    (return (ne (band (call core_raw_ring_flags st) flag) (const u64 0))))
 
   (fn uring_opt_batch_size_of
     (private)
@@ -5598,7 +5793,7 @@
     (if (eq req (const u64 0))
       (do (set req (const u64 1)))
       (do))
-    (if (ne (band req (const u64 63)) req)
+    (if (ne (band req (const u64 255)) req)
       (do
         (let se0 (call os_set_errno (call einval)))
         (return (const i64 0)))
@@ -5612,8 +5807,10 @@
     (let failerr (const u64 0))
     (let failreason (const u64 0))
     (let f (const u64 1))
-    (while (and (not fail) (le f (const u64 32))) (do
-      (if (ne (band req f) (const u64 0))
+    (while (and (not fail) (le f (const u64 128))) (do
+      (let flag_opt (or (eq f (const u64 8))
+                        (or (eq f (const u64 64)) (eq f (const u64 128)))))
+      (if (and (ne (band req f) (const u64 0)) (not flag_opt))
         (do
           (let pe (call uring_opt_probe_feature f))
           (if (ne pe (const i64 0))
@@ -5644,11 +5841,11 @@
     (let bs batch_size)
     (if (eq bs (const u32 0)) (do (set bs (const u32 32))) (do))
     (if (gt bs (const u32 64)) (do (set bs (const u32 64))) (do))
-    (call uring_ctl_set lh (const u64 512) (cast wrap u64 features))
+    (call uring_ctl_set lh (const u64 512) req)
     (call uring_ctl_set lh (const u64 528) (cast wrap u64 bs))
     (call uring_ctl_set lh (const u64 520) (const u64 0))
     (call uring_ctl_set lh (const u64 560) (const u64 0))
-    (let need_raw (ne (band req (const u64 62)) (const u64 0)))
+    (let need_raw (ne (band req (const u64 254)) (const u64 0)))
     (let failed (const bool false))
     (let ferr (const u64 0))
     (let freason (const u64 3))
@@ -5684,20 +5881,7 @@
                       (do
                         (call uring_ctl_set lh (const u64 864) (cast wrap u64 outb))))
                     (let sq (ne (band req (const u64 8)) (const u64 0)))
-                    (let rfl (const u64 4096))
-                    (if sq (do (set rfl (bor rfl (const u64 2)))) (do))
-                    (let rrc (call core_raw_ring_init st (const u32 64)
-                                   (cast wrap u32 rfl) (const u32 0) (const u32 1000)))
-                    (if (ne rrc (const i64 0))
-                      (do
-                        (let rfl2 (select sq (const u64 2) (const u64 0)))
-                        (if (ne rfl2 rfl)
-                          (do
-                            (set rrc (call core_raw_ring_init st (const u32 64)
-                                           (cast wrap u32 rfl2) (const u32 0)
-                                           (const u32 1000))))
-                          (do)))
-                      (do))
+                    (let rrc (call uring_opt_raw_setup lh st req))
                     (if (ne rrc (const i64 0))
                       (do
                         (set failed (const bool true))
@@ -5762,9 +5946,11 @@
         (call loop_free lh)
         (return (call uring_opt_fallback freason ferr)))
       (do))
-    (call uring_ctl_set lh (const u64 520) (cast wrap u64 req))
+    (let degraded (call uring_ctl_get lh (const u64 936)))
+    (let active (band req (bxor (const u64 255) degraded)))
+    (call uring_ctl_set lh (const u64 520) active)
     (call store_field lh (const u64 312) (const u64 0))
-    (call store_field lh (const u64 320) (cast wrap u64 req))
+    (call store_field lh (const u64 320) active)
     (call store_field lh (const u64 328) (cast wrap u64 bs))
     (return lh))
 
@@ -6101,7 +6287,7 @@
 
 
   (fn loop_new_uring_opts
-    (doc "create a Linux io_uring loop with optional Phase 2 features (bits: 1 batching, 2 registered files, 4 registered buffers, 8 SQPOLL, 16 multishot accept, 32 multishot recv); batch_size 0 selects 32 (clamped 1..64); unsupported requested features fall back explicitly to epoll with loop_fallback_error/loop_fallback_reason recorded")
+    (doc "create a Linux io_uring loop with optional Phase 2 features (bits: 1 batching, 2 registered files, 4 registered buffers, 8 SQPOLL, 16 multishot accept, 32 multishot recv, 64 SINGLE_ISSUER, 128 deferred taskrun); batch_size 0 selects 32 (clamped 1..64); kernel rejection of SQPOLL/SINGLE_ISSUER/deferred taskrun records loop_opt_fallback_error/count and keeps the io_uring standard submit path, while unavailable registered/ring features or ANIO_IO_URING_OPT_DISABLE fall back explicitly to epoll with loop_fallback_error/loop_fallback_reason recorded")
     (params (features u32) (batch_size u32)) (ret i64) (effects io alloc)
     (return (call loop_new_uring_opts_impl features batch_size)))
 
@@ -6183,11 +6369,22 @@
   (fn uring_sqpoll_active
     (doc "true when the loop's raw opt ring was created with IORING_SETUP_SQPOLL")
     (params (loop i64)) (ret bool) (effects io alloc)
-    (let st (call uring_opt_state loop))
-    (if (le st (const i64 0))
-      (do (return (const bool false)))
-      (do))
-    (return (call core_raw_ring_is_sqpoll st)))
+    (return (call uring_raw_flag_active loop (const u64 2))))
+
+  (fn loop_sqpoll_active
+    (doc "true when the loop's raw opt ring is actually using IORING_SETUP_SQPOLL; false after kernel rejection/degradation or on epoll/IOCP/invalid/freed loops")
+    (params (loop i64)) (ret bool) (effects io alloc)
+    (return (call uring_raw_flag_active loop (const u64 2))))
+
+  (fn loop_single_issuer
+    (doc "true when the loop's raw opt ring is actually using IORING_SETUP_SINGLE_ISSUER (explicit bit 64 or implied by deferred taskrun); false otherwise")
+    (params (loop i64)) (ret bool) (effects io alloc)
+    (return (call uring_raw_flag_active loop (const u64 4096))))
+
+  (fn loop_defer_taskrun
+    (doc "true when the loop's raw opt ring is actually using IORING_SETUP_DEFER_TASKRUN; false after kernel rejection/degradation or on epoll/IOCP/invalid/freed loops")
+    (params (loop i64)) (ret bool) (effects io alloc)
+    (return (call uring_raw_flag_active loop (const u64 8192))))
 
   (fn uring_flush
     (doc "flush queued io_uring SQEs (high-level ring and raw opt ring if present); returns submitted/queued count, 0 for valid non-io_uring loops, -1 with errno on error")

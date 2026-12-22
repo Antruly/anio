@@ -664,6 +664,17 @@ confirmed not executed, standalone skip-success success (no completion/ready
 entry) and failure reporting, chain status/counter invariants, negative/boundary
 validation and `anio.uring` facade forwarders, plus a native
 AddressSanitizer/LeakSanitizer pass when `libasan` is present.
+`tests/anio_uring_sqpoll_smoke.py` (`make uring-sqpoll-test`) covers the
+SQPOLL/`SINGLE_ISSUER`/deferred-taskrun loop-option slice in interpreter and
+native modes with identical output and raw `SQPOLL_CAP`/`SQPOLL_PASS`
+markers: option parsing and invalid-bit rejection, capability detection for
+all eight feature bits, `ANIO_IO_URING_SQPOLL_IDLE` and the force-errno test
+switches, SQPOLL/`SINGLE_ISSUER`/deferred-taskrun loops plus real kernel
+rejection of the SQPOLL+deferred combination and simulated
+`EPERM`/`ENOSYS`/`EINVAL` degradation to the standard submit path with
+recorded errno/count, epoll/io_uring timer/pipe/op/`submit_nop` completion
+correctness, explicit epoll fallback (`ANIO_IO_URING_DISABLE=1`,
+`ANIO_IO_URING_OPT_DISABLE`) and per-case `/proc/self/fd` leak checks.
 `tests/anio_uring_bench_smoke.py` (`make uring-bench-test`) drives the
 pure-AnLang benchmark harness (`bench/run_uring.sh`): timer and op-lifecycle
 correctness counts plus loopback TCP and p50/p99/RSS measurements on epoll and
@@ -798,38 +809,70 @@ probed through `io_uring_opt_capabilities()` /
 `io_uring_opt_capability_error(feature)`.
 
 Feature bits: `1` batching (submit/harvest), `2` registered files, `4`
-registered buffers, `8` SQPOLL, `16` multishot accept, `32` multishot recv
-(`uring_opt_batch/files/buffers/sqpoll/multishot_accept/multishot_recv/all()`
-return the constants). `ANIO_IO_URING_OPT_DISABLE` is a decimal bitmask (or
-`all`) diagnostic/test switch that removes features from capability probing and
-makes `loop_new_uring_opts` fall back to epoll with reason `10`; invalid
-feature bits in the constructor fail with `0` and `EINVAL`.
+registered buffers, `8` SQPOLL, `16` multishot accept, `32` multishot recv,
+`64` `IORING_SETUP_SINGLE_ISSUER` and `128` deferred taskrun
+(`IORING_SETUP_DEFER_TASKRUN`, which also sets `SINGLE_ISSUER`)
+(`uring_opt_batch/files/buffers/sqpoll/multishot_accept/multishot_recv/
+single_issuer/defer_taskrun/all()` return the constants; `all()` is `255`).
+`ANIO_IO_URING_OPT_DISABLE` is a decimal bitmask (or `all` = `255`)
+diagnostic/test switch that removes features from capability probing and makes
+`loop_new_uring_opts` fall back to epoll with reason `10`; invalid feature
+bits in the constructor fail with `0` and `EINVAL`.
+`ANIO_IO_URING_SQPOLL_IDLE` sets the SQPOLL thread idle timeout in
+milliseconds (default `1000`), and the diagnostic
+`ANIO_IO_URING_SQPOLL_FORCE_ERRNO`,
+`ANIO_IO_URING_SINGLE_ISSUER_FORCE_ERRNO` and
+`ANIO_IO_URING_DEFER_TASKRUN_FORCE_ERRNO` variables simulate per-option setup
+rejection with the supplied positive errno.
 
 Capability probing opens short-lived raw rings and exercises each primitive:
-`io_uring_setup` with `IORING_SETUP_SINGLE_ISSUER` (plus `SQPOLL` for bit 8,
-retrying without `SINGLE_ISSUER` on `EINVAL`), `IORING_REGISTER_FILES`,
-`IORING_REGISTER_BUFFERS`, `IORING_REGISTER_PROBE` opcode support for accept
-(13)/recv (27) and `IORING_REGISTER_PBUF_RING`. Unsupported features report a
-positive errno (`ENOSYS` when io_uring is unavailable, `EOPNOTSUPP` when the
-kernel rejects the feature/probe or the env mask disables it, actual syscall
-errno otherwise). `loop_new_uring_opts` probes every requested feature before
-creating the loop and falls back explicitly to epoll when any requested feature
-is unavailable, setting `loop_fallback_error` to the positive errno and
-`loop_fallback_reason` to: `0` none, `1` probe/io_uring unavailable, `2`
-high-level ring setup failed, `3` raw opt ring setup/mmap failed, `4` SQPOLL
-unsupported, `5` registered files unsupported, `6` registered buffers
+`io_uring_setup` with `SQPOLL` for bit `8` (using the configured idle value),
+`SINGLE_ISSUER` for bit `64`, `SINGLE_ISSUER`+`DEFER_TASKRUN` for bit `128`,
+`IORING_REGISTER_FILES`, `IORING_REGISTER_BUFFERS`,
+`IORING_REGISTER_PROBE` opcode support for accept (13)/recv (27) and
+`IORING_REGISTER_PBUF_RING`. Unsupported features report a positive errno
+(`ENOSYS` when io_uring is unavailable, `EOPNOTSUPP` when the kernel rejects
+the feature/probe or the env mask disables it, the actual syscall errno
+otherwise, or the diagnostic force errno). `loop_new_uring_opts` probes the
+requested registered/ring features (`1/2/4/16/32`) before creating the loop and
+falls back explicitly to epoll when any of them is unavailable, setting
+`loop_fallback_error` to the positive errno and `loop_fallback_reason` to: `0`
+none, `1` probe/io_uring unavailable, `2` high-level ring setup failed, `3` raw
+opt ring setup/mmap failed, `4` raw opt ring setup failed with SQPOLL
+requested, `5` registered files unsupported, `6` registered buffers
 unsupported, `7` provided buffer ring unsupported, `8` multishot accept
 unsupported, `9` multishot recv unsupported, `10` feature disabled by
-`ANIO_IO_URING_OPT_DISABLE`. The fallback loop is a normal epoll loop with
-`loop_backend == 1`, `loop_opt_features == 0`, `loop_batch_size == 0` and
+`ANIO_IO_URING_OPT_DISABLE`. Requested `SQPOLL`/`SINGLE_ISSUER`/deferred-taskrun
+options are not pre-probed into epoll fallback: kernel setup rejection
+(`EPERM`/`ENOSYS`/`EINVAL` or any other positive errno) degrades them on the
+io_uring loop's standard userspace submit path and records the errno/count in
+`loop_opt_fallback_count(loop)`/`loop_opt_fallback_error(loop)` plus the
+per-option `loop_sqpoll_fallback_error`/`loop_single_issuer_fallback_error`/
+`loop_defer_taskrun_fallback_error` queries, instead of failing loop creation.
+The epoll fallback loop is a normal epoll loop with `loop_backend == 1`,
+`loop_opt_features == 0`, `loop_batch_size == 0` and
 `loop_provider_requested == 3`; it runs the shared loop/timer/fd/op surface
-identically.
+identically and reports `false`/`0` from the option queries.
 
-Opt-in raw ring lifecycle: when any of bits `2/4/8/16/32` is active, the
-loop opens `/dev/zero`, maps a 4 KiB host scratch block, creates a 64-entry
-raw ring with `IORING_SETUP_SINGLE_ISSUER` (plus `SQPOLL` for bit 8,
-`sq_thread_idle = 1000`), arms a raw wake `POLL_ADD` on the loop eventfd and
-submits it at creation. A 1536-byte loop-owned CQE output buffer receives
+Opt-in raw ring lifecycle: when any of bits `2/4/8/16/32/64/128` is active,
+the loop opens `/dev/zero`, maps a 4 KiB host scratch block, and creates a
+64-entry raw ring from the requested option flags: `IORING_SETUP_SQPOLL` for
+bit `8` (`sq_thread_cpu = 0`, `sq_thread_idle` from
+`ANIO_IO_URING_SQPOLL_IDLE` or 1000), `IORING_SETUP_SINGLE_ISSUER` for bit `64`
+or implied by bit `128`, and `IORING_SETUP_DEFER_TASKRUN` for bit `128`. On
+setup failure (`EPERM`/`ENOSYS`/`EINVAL`/other positive errno or a diagnostic
+force errno) it degrades one option at a time in the order SQPOLL, deferred
+taskrun, `SINGLE_ISSUER`, clearing the corresponding bit from the active
+feature mask and recording each rejection (count, last errno, per-option
+errno) before retrying. A kernel rejecting the incompatible
+SQPOLL+deferred-taskrun combination therefore yields an io_uring loop with
+`SINGLE_ISSUER`+deferred taskrun active, `loop_sqpoll_active == false` and the
+SQPOLL rejection recorded; a kernel rejecting deferred taskrun further
+degrades to the remaining accepted flags, and a base ring failure falls back
+to epoll. `loop_sqpoll_active`/`uring_sqpoll_active`, `loop_single_issuer` and
+`loop_defer_taskrun` query the flags actually recorded on the raw ring. The
+loop then arms a raw wake `POLL_ADD` on the loop eventfd and submits it at
+creation. A 1536-byte loop-owned CQE output buffer receives
 drained CQEs. The raw ring and buffers are accessed through host addresses
 mapped via `std.os` `mmap_shared`/`munmap`; registered buffer pool/scatter data
 and per-op staging blocks are zero-backed host mappings owned by the loop. All
@@ -920,8 +963,9 @@ CQE, so `io_uring_pending_requests` returns to zero; `loop_free`/cleanup
 unregisters PBUF_RING buffers in mode `1` or destroys the raw ring for legacy
 mode `2`, unmaps host ring/data mappings and releases all loop memory. Counters:
 `uring_multishot_accept_cqes`, `uring_multishot_recv_cqes`,
-`uring_async_cancels`; `uring_sqpoll_active` reports whether the raw ring used
-`IORING_SETUP_SQPOLL`. Raw request kinds: `15` fixed-buffer read, `16`
+`uring_async_cancels`; `uring_sqpoll_active`/`loop_sqpoll_active`,
+`loop_single_issuer` and `loop_defer_taskrun` report the raw-ring
+SQPOLL/SINGLE_ISSUER/DEFER_TASKRUN flags. Raw request kinds: `15` fixed-buffer read, `16`
 fixed-buffer write, `17` fixed-file staging read, `18` fixed-file staging
 write, `19` multishot accept, `20` multishot recv, `21` NOP, `22` raw write
 (staged, SQE flags), `23` raw shutdown, `24` raw close. When only raw
@@ -930,7 +974,15 @@ requests are active, `poll` waits on the raw ring (internal timeout plus
 multishot completions are delivered immediately.
 
 Measured host selection (Linux `7.3.0-15-generic`, x86_64): capability probe
-reports multishot accept/recv supported (`errno 0`), PBUF_RING registration
+reports all eight feature bits `0` (batch/files/buffers/SQPOLL/multishot
+accept/multishot recv/SINGLE_ISSUER/deferred taskrun) and `io_uring_setup`
+accepts SQPOLL alone and `SINGLE_ISSUER`+`DEFER_TASKRUN`, while the combined
+`SQPOLL`+`SINGLE_ISSUER`+`DEFER_TASKRUN` request is rejected with `EINVAL`;
+`loop_new_uring_opts(255, ...)` consequently records one fallback
+(`loop_opt_fallback_count == 1`, `loop_opt_fallback_error == 22`,
+`loop_sqpoll_active == false`, `loop_single_issuer == true`,
+`loop_defer_taskrun == true`) and completes `submit_nop`/timer/pipe work on the
+standard submit path. PBUF_RING registration
 succeeds and default `uring_pbuf_mode` is `1`
 (`IORING_REGISTER_PBUF_RING`); the legacy `IORING_OP_PROVIDE_BUFFERS` path was
 exercised with `ANIO_IO_URING_PBUF_LEGACY=1` (`mode=2`) and passes the same
@@ -991,7 +1043,9 @@ Phase 2 reuse path, not a replacement for the legacy zero-copy `submit_read`/
 `submit_write` path on the high-level ring, and it does not implement SQPOLL
 CPU affinity, provided-buffer incremental/bundle modes or adaptive busy
 polling; `IOSQE_IO_LINK` and `IOSQE_CQE_SKIP_SUCCESS` are implemented by the
-link/skip slice above. Kernel support is
+link/skip slice above, and SQPOLL/`SINGLE_ISSUER`/deferred-taskrun option
+support is covered by `tests/anio_uring_sqpoll_smoke.py`
+(`make uring-sqpoll-test`) in interpreter and native modes. Kernel support is
 host-dependent and always reported through the capability probe; the
 benchmark result in [BENCHMARKS.md](BENCHMARKS.md) reports the measured
 compute/loop comparison and does not claim the +30–50% Phase 2 target.

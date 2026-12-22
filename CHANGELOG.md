@@ -9,6 +9,44 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- Pure-AnLang Linux io_uring loop-option slice (no C/C++ engine code, no new
+  AnLangCode primitive): `loop_new_uring_opts(features, batch_size)` adds
+  explicit opt-in bits `64` `SINGLE_ISSUER` and `128` deferred taskrun
+  (`IORING_SETUP_DEFER_TASKRUN`, implying `SINGLE_ISSUER`) alongside the
+  existing `8` SQPOLL option, with `uring_opt_single_issuer()` /
+  `uring_opt_defer_taskrun()` constants and `uring_opt_all() == 255`
+  (`io_uring_opt_capabilities()` now probes all eight bits; invalid masks/bits
+  fail `0`/`EINVAL`). SQPOLL setup passes the configured `sq_thread_idle`
+  (`ANIO_IO_URING_SQPOLL_IDLE`, default 1000 ms) and the raw opt ring builds
+  its flags from the requested options. Kernel rejection of SQPOLL,
+  `SINGLE_ISSUER` or deferred taskrun (`EPERM`/`ENOSYS`/`EINVAL` or another
+  positive errno, including the incompatible SQPOLL+deferred-taskrun
+  combination) no longer fails loop creation or falls back to epoll: the
+  options degrade one at a time in SQPOLL -> deferred taskrun ->
+  `SINGLE_ISSUER` order on the io_uring standard userspace submit path, with
+  the rejected bit cleared from `loop_opt_features` and each rejection
+  recorded in new `loop_opt_fallback_count(loop)` /
+  `loop_opt_fallback_error(loop)` and per-option
+  `loop_sqpoll_fallback_error(loop)` /
+  `loop_single_issuer_fallback_error(loop)` /
+  `loop_defer_taskrun_fallback_error(loop)` exports. New
+  `loop_sqpoll_active(loop)` (alias of `uring_sqpoll_active`),
+  `loop_single_issuer(loop)` and `loop_defer_taskrun(loop)` report the flags
+  actually active on the raw opt ring; all return `false`/`0` on epoll/IOCP,
+  invalid/freed loops or after degradation. Diagnostic
+  `ANIO_IO_URING_SQPOLL_FORCE_ERRNO`,
+  `ANIO_IO_URING_SINGLE_ISSUER_FORCE_ERRNO` and
+  `ANIO_IO_URING_DEFER_TASKRUN_FORCE_ERRNO` switches simulate per-option
+  kernel rejection for capability/fallback tests, while
+  `ANIO_IO_URING_OPT_DISABLE` retains explicit epoll fallback (reason `10`).
+  Added `tests/anio_uring_sqpoll_smoke.py` and `make uring-sqpoll-test`
+  (interpreter + native parity, raw `SQPOLL_CAP`/`SQPOLL_PASS` markers, option
+  parsing, capability detection, real + simulated restricted-kernel fallback
+  and errno/count checks, epoll/io_uring timer/pipe/op/submit_nop completion
+  correctness, explicit epoll fallback and per-case `/proc/self/fd` leak
+  checks). Updated `docs/STABLE_API.md`, `docs/API.md`, `docs/OP_MODEL.md`,
+  `docs/ANLANG.md`, `docs/ROADMAP.md` and the opt-in smoke invalid-bit test
+  for the new valid bits.
 - Pure-AnLang Linux io_uring persistent multishot accept/recv + provided-buffer
   slice (no C/C++ engine code, no new AnLangCode primitive): `src/anio.anl`
   extends the Phase 2 raw-opt path so one armed multishot accept/recv request
@@ -78,9 +116,11 @@ Entries are generated from conventional commit subjects.
   and `io_uring_opt_capabilities()` / `io_uring_opt_capability_error(feature)`
   probe and enable optional batching (`1`), registered files (`2`), registered
   buffers (`4`), SQPOLL (`8`), multishot accept (`16`) and multishot recv
-  (`32`). Unsupported or `ANIO_IO_URING_OPT_DISABLE`-disabled requested
-  features fall back explicitly to epoll recording the positive errno in
-  `loop_fallback_error` and a new `loop_fallback_reason` code; opt-in loops
+  (`32`). Unavailable registered/ring features (or requested features disabled
+  by `ANIO_IO_URING_OPT_DISABLE`) fall back explicitly to epoll recording the
+  positive errno in `loop_fallback_error` and a new `loop_fallback_reason`
+  code (SQPOLL/SINGLE_ISSUER/deferred-taskrun rejections later degrade on
+  io_uring as described in the loop-option slice above); opt-in loops
   expose `loop_opt_features`/`loop_batch_size`, batched submit/harvest
   (`uring_flush`, `uring_set_batch_size`, `submit_nop`, batch counters), fixed
   file/buffer reuse (`uring_register_file`, `uring_register_buffers`,

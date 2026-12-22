@@ -187,14 +187,19 @@ computation and op deadline/readiness scans.
    (`make test`, `make tcp-test`, `make op-test`, `make op-tcp-test`,
    `make pipe-test`, `make dns-test`, `make mem-test`,
    `make net-advanced-test`, `make tls-transport-test`, `make uring-test`,
-   `make uring-opt-test`, `make uring-stress-test`, `make file-test`).
+   `make uring-opt-test`, `make uring-multishot-test`,
+   `make uring-sqpoll-test`, `make uring-stress-test`, `make file-test`).
    The io_uring slice is covered by `tests/anio_uring_smoke.py` on real Linux
    epoll+io_uring dual backends and explicit unavailable fallback, by
    `tests/anio_uring_stress_smoke.py` (dual-backend stress, counter/fd-leak
    invariants, EAGAIN recovery and `ANIO_IO_URING_DISABLE=1` fallback/skip),
-   and by `tests/anio_uring_opt_smoke.py` (Phase 2 opt-in batch, registered
+   by `tests/anio_uring_opt_smoke.py` (Phase 2 opt-in batch, registered
    files/buffers, SQPOLL, multishot accept/recv with provided buffer ring and
-   explicit fallback gates); the IOCP slice is
+   explicit fallback gates), by `tests/anio_uring_multishot_smoke.py`
+   (persistent multishot/provided-buffer paths), and by
+   `tests/anio_uring_sqpoll_smoke.py` (SQPOLL/`SINGLE_ISSUER`/deferred-taskrun
+   option bits, capability detection and recorded standard-submit-path
+   degradation on restricted kernels); the IOCP slice is
    covered by `make iocp-test` on Linux (epoll compatibility + helper
    fallbacks) and by `tests/anio_iocp_smoke.py --vm` on the Windows 10 guest;
    see [IOCP.md](IOCP.md). Cross-platform evidence (raw logs, VM screenshot,
@@ -215,10 +220,11 @@ computation and op deadline/readiness scans.
    completion mapping, cancellation/dead-letter cleanup and epoll fallback);
    the opt-in Phase 2 io_uring slice in the same pure-AnLang modules adds
    capability probing, batched submit/harvest, registered files/buffers,
-   optional SQPOLL, multishot accept/recv with a provided buffer ring,
-   `IORING_OP_ASYNC_CANCEL` for raw ops and explicit epoll fallback with
-   recorded reason, covered by `make uring-opt-test`; kqueue remains future
-   work. Windows native codegen is still unported, so the
+   SQPOLL (configurable idle), `SINGLE_ISSUER`, deferred taskrun, multishot
+   accept/recv with a provided buffer ring, `IORING_OP_ASYNC_CANCEL` for raw
+   ops and recorded degradation to the standard submit path or explicit epoll
+   fallback, covered by `make uring-opt-test` and `make uring-sqpoll-test`;
+   kqueue remains future work. Windows native codegen is still unported, so the
    IOCP evidence is interpreter-only on the VM.
 4. Benchmarks against libuv/Asio using the same matrix as `docs/BENCHMARKS.md`.
 
@@ -230,7 +236,9 @@ inline, and `poll` only calls the syscall layer once. The Phase 2 engine
 hot-path slice (compact 24-byte timer and 96-byte op records, reserve/set_len
 heap growth, inline ready writes, idle-poll early-outs) is measured in
 [BENCHMARKS.md](BENCHMARKS.md). Phase 2 io_uring optimization (batching,
-registered files/buffers, SQPOLL, multishot accept/recv and provided buffers)
+registered files/buffers, SQPOLL with idle configuration and recorded
+standard-submit-path degradation, `SINGLE_ISSUER`, deferred taskrun, multishot
+accept/recv and provided buffers)
 is implemented in AnLang modules on top of the existing syscall surface (raw
 `io_uring_setup`/`enter`/`register` plus `mmap_shared`); remaining Phase 2
 items (IOCP batching, SIMD scans, io_uring link chains and adaptive polling)

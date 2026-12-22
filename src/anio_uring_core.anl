@@ -269,6 +269,14 @@
       (do))
     (return (cast wrap i64 (bytes.load_u64_le state (const u64 0) (const u64 0)))))
 
+  (fn raw_ring_flags
+    (doc "raw io_uring_setup flags recorded for the ring state (0 when no ring)")
+    (params (state i64)) (ret u64) (effects io alloc)
+    (if (or (le state (const i64 0)) (not (bytes.is_live state)))
+      (do (return (const u64 0)))
+      (do))
+    (return (bytes.load_u64_le state (const u64 160) (const u64 0))))
+
   (fn raw_ring_is_sqpoll
     (doc "true when the raw ring was created with IORING_SETUP_SQPOLL")
     (params (state i64)) (ret bool) (effects io alloc)

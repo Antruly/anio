@@ -112,6 +112,11 @@ keeps the functional/security gates green.
   and three workload classes).
 - `SQPOLL` where permitted (with explicit fallback), `SINGLE_ISSUER`, deferred
   taskrun; registered files and registered buffers for filesystem and sockets.
+  Implemented in the pure-AnLang opt-in loop-option slice (`loop_new_uring_opts`
+  bits `8`/`64`/`128` with idle setup, recorded `EPERM`/`ENOSYS`/`EINVAL`
+  rejection counters and standard-submit-path degradation, covered by
+  `make uring-sqpoll-test`); registered files/buffers are in the Phase 2 opt-in
+  slice above.
 - Batch submission and completion harvesting; coalesce `io_uring_enter` calls.
 - `IOSQE_IO_LINK` chains for write→shutdown→close; `IOSQE_CQE_SKIP_SUCCESS`.
 - File operations directly through io_uring (no thread pool in the common path).
