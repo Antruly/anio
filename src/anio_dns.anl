@@ -465,14 +465,6 @@
       (do))
     (return next_off))
 
-  (fn scratch_reset
-    (private)
-    (params (h i64)) (ret unit) (effects alloc)
-    (if (gt h (const i64 0))
-      (do (let t (bytes.truncate h (const u64 0))) (return (const unit)))
-      (do))
-    (return (const unit)))
-
   ; --- parsed response handle ---
 
   (fn result_hdr_size
@@ -520,9 +512,10 @@
 
   (fn skip_rr
     (private)
-    (params (packet string) (pos u64) (scratch i64)) (ret i64) (effects alloc)
-    (call scratch_reset scratch)
-    (let next (call decode_name packet pos scratch))
+    (params (packet string) (pos u64) (out i64)) (ret i64) (effects alloc)
+    (let mark (bytes.len out))
+    (let next (call decode_name packet pos out))
+    (let tr (bytes.truncate out mark))
     (if (lt next (const i64 0))
       (do (return (const i64 -1)))
       (do))
@@ -540,27 +533,24 @@
 
   (fn append_result_answer
     (private)
-    (params (h i64) (owner string) (rtype u64) (rclass u64) (ttl u64)
-            (rdata string) (ai u64)) (ret bool) (effects alloc)
+    (params (h i64) (owner_off u64) (owner_len u64) (rtype u64) (rclass u64)
+            (ttl u64) (rdata_off u64) (rdata_len u64) (ai u64))
+    (ret bool) (effects alloc)
     (let rec_off (bytes.len h))
-    (if (not (bytes.set_len h (add rec_off (call result_rec_size))))
+    (let need (add rec_off (call result_rec_size)))
+    (if (not (bytes.reserve h need))
       (do (return (const bool false)))
       (do))
-    (let owner_off (call append_off_str h owner))
-    (if (lt owner_off (const i64 0))
+    (if (not (bytes.set_len h need))
       (do (return (const bool false)))
       (do))
-    (let rdata_off (call append_off_str h rdata))
-    (if (lt rdata_off (const i64 0))
-      (do (return (const bool false)))
-      (do))
-    (let w1 (call store_u64 h (add rec_off (const u64 0)) (cast wrap u64 owner_off)))
-    (let w2 (call store_u64 h (add rec_off (const u64 8)) (str.len owner)))
+    (let w1 (call store_u64 h (add rec_off (const u64 0)) owner_off))
+    (let w2 (call store_u64 h (add rec_off (const u64 8)) owner_len))
     (let w3 (call store_u64 h (add rec_off (const u64 16)) rtype))
     (let w4 (call store_u64 h (add rec_off (const u64 24)) rclass))
     (let w5 (call store_u64 h (add rec_off (const u64 32)) ttl))
-    (let w6 (call store_u64 h (add rec_off (const u64 40)) (cast wrap u64 rdata_off)))
-    (let w7 (call store_u64 h (add rec_off (const u64 48)) (str.len rdata)))
+    (let w6 (call store_u64 h (add rec_off (const u64 40)) rdata_off))
+    (let w7 (call store_u64 h (add rec_off (const u64 48)) rdata_len))
     (let w8 (call store_u64 h
               (add (call result_hdr_size) (mul ai (const u64 8)))
               rec_off))
@@ -590,7 +580,12 @@
                     (gt ar (call result_max_sections)))))
       (do (return (const i64 0)))
       (do))
-    (let h (bytes.new (call result_base_size)))
+    ;; One buffer holds header, index table, names/rdata and records; the
+    ;; capacity hint avoids the first realloc for common 1-answer replies.
+    (let cap_hint (add (call result_base_size)
+                       (add n (mul an (add (call result_rec_size)
+                                           (const u64 32))))))
+    (let h (bytes.new cap_hint))
     (if (le h (const i64 0))
       (do (return (const i64 0)))
       (do))
@@ -599,21 +594,15 @@
         (bytes.free h)
         (return (const i64 0)))
       (do))
-    (let scratch (bytes.new (const u64 320)))
-    (if (le scratch (const i64 0))
-      (do
-        (bytes.free h)
-        (return (const i64 0)))
-      (do))
     (let ok (const bool true))
     (let pos (const u64 12))
-    (let qname_str "")
+    (let qname_off (bytes.len h))
+    (let qname_len (const u64 0))
     (let qtype_v (const u64 0))
     (let qclass_v (const u64 0))
     (let qi (const u64 0))
     (while (and ok (lt qi qd)) (do
-      (call scratch_reset scratch)
-      (let next (call decode_name packet pos scratch))
+      (let next (call decode_name packet pos h))
       (if (lt next (const i64 0))
         (do (set ok (const bool false)))
         (do
@@ -625,20 +614,13 @@
               (let qc (call read_u16_be packet (add np (const u64 2))))
               (if (eq qi (const u64 0))
                 (do
-                  (set qname_str (bytes.to_string scratch))
+                  (set qname_len (sub (bytes.len h) qname_off))
                   (set qtype_v qt)
                   (set qclass_v qc))
-                (do))
+                (do
+                  (let tr (bytes.truncate h (add qname_off qname_len)))))
               (set pos (add np (const u64 4)))))))
       (set qi (add qi (const u64 1)))))
-    (let qname_off (bytes.len h))
-    (let qname_len (str.len qname_str))
-    (if (and ok (gt qname_len (const u64 0)))
-      (do
-        (if (not (bytes.append_str h qname_str))
-          (do (set ok (const bool false)))
-          (do)))
-      (do))
     (let parsed (const u64 0))
     (let min_ttl (const u64 0))
     (let scored (const bool false))
@@ -649,12 +631,12 @@
     (let opt_flags (const u64 0))
     (let ai (const u64 0))
     (while (and ok (lt ai an)) (do
-      (call scratch_reset scratch)
-      (let next2 (call decode_name packet pos scratch))
+      (let owner_off (bytes.len h))
+      (let next2 (call decode_name packet pos h))
       (if (lt next2 (const i64 0))
         (do (set ok (const bool false)))
         (do
-          (let owner (bytes.to_string scratch))
+          (let owner_len (sub (bytes.len h) owner_off))
           (let np2 (cast wrap u64 next2))
           (if (gt (add np2 (const u64 10)) n)
             (do (set ok (const bool false)))
@@ -669,35 +651,47 @@
               (if (gt rd_end n)
                 (do (set ok (const bool false)))
                 (do
-                  (let rdata "")
+                  (let rdata_off (bytes.len h))
+                  (let rdata_len (const u64 0))
                   (let rd_ok (const bool true))
                   (if (eq rtype (const u64 1))
                     (do
                       (if (ne rdlen (const u64 4))
                         (do (set rd_ok (const bool false)))
-                        (do (set rdata (str.slice packet rd_start rdlen)))))
+                        (do
+                          (set rdata_len rdlen)
+                          (if (not (bytes.append_range h packet rd_start rd_end))
+                            (do (set rd_ok (const bool false)))
+                            (do)))))
                     (do
                       (if (eq rtype (const u64 28))
                         (do
                           (if (ne rdlen (const u64 16))
                             (do (set rd_ok (const bool false)))
-                            (do (set rdata (str.slice packet rd_start rdlen)))))
+                            (do
+                              (set rdata_len rdlen)
+                              (if (not (bytes.append_range h packet rd_start rd_end))
+                                (do (set rd_ok (const bool false)))
+                                (do)))))
                         (do
                           (if (eq rtype (const u64 5))
                             (do
-                              (call scratch_reset scratch)
-                              (let ct (call decode_name packet rd_start scratch))
+                              (let ct (call decode_name packet rd_start h))
                               (if (or (lt ct (const i64 0))
                                       (ne (cast wrap u64 ct) rd_end))
                                 (do (set rd_ok (const bool false)))
-                                (do (set rdata (bytes.to_string scratch)))))
+                                (do
+                                  (set rdata_len (sub (bytes.len h) rdata_off)))))
                             (do
-                              (set rdata (str.slice packet rd_start rdlen))))))))
+                              (set rdata_len rdlen)
+                              (if (not (bytes.append_range h packet rd_start rd_end))
+                                (do (set rd_ok (const bool false)))
+                                (do))))))))
                   (if (not rd_ok)
                     (do (set ok (const bool false)))
                     (do
-                      (if (not (call append_result_answer h owner rtype rclass
-                                    ttl rdata ai))
+                      (if (not (call append_result_answer h owner_off owner_len
+                                    rtype rclass ttl rdata_off rdata_len ai))
                         (do (set ok (const bool false)))
                         (do
                           (if (not scored)
@@ -712,15 +706,16 @@
       (set ai (add ai (const u64 1)))))
     (let si (const u64 0))
     (while (and ok (lt si ns)) (do
-      (let sn (call skip_rr packet pos scratch))
+      (let sn (call skip_rr packet pos h))
       (if (lt sn (const i64 0))
         (do (set ok (const bool false)))
         (do (set pos (cast wrap u64 sn))))
       (set si (add si (const u64 1)))))
     (let tri (const u64 0))
     (while (and ok (lt tri ar)) (do
-      (call scratch_reset scratch)
-      (let anext (call decode_name packet pos scratch))
+      (let mark (bytes.len h))
+      (let anext (call decode_name packet pos h))
+      (let tr2 (bytes.truncate h mark))
       (if (lt anext (const i64 0))
         (do (set ok (const bool false)))
         (do
@@ -751,7 +746,6 @@
       (set tri (add tri (const u64 1)))))
     (if (not ok)
       (do
-        (bytes.free scratch)
         (bytes.free h)
         (return (const i64 0)))
       (do))
@@ -777,7 +771,6 @@
     (let s15 (call store_u64 h (const u64 112)
                 (select opt_present (const u64 1) (const u64 0))))
     (let s16 (call store_u64 h (const u64 120) opt_packed))
-    (bytes.free scratch)
     (if (not (and (and (and s1 s2) (and s3 s4))
                   (and (and (and s5 s6) (and s7 s8))
                        (and (and (and s9 s10) (and s11 s12))
@@ -787,6 +780,20 @@
         (return (const i64 0)))
       (do))
     (return h))
+
+  (fn parse_response_range
+    (private)
+    (params (h i64) (off u64) (len u64)) (ret i64) (effects alloc)
+    (if (le h (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (if (eq len (const u64 0))
+      (do (return (const i64 0)))
+      (do))
+    ;; Zero-copy view over an existing bytes buffer; parse_response only reads
+    ;; it and writes into a fresh result buffer.
+    (let view (bytes.as_string h off len))
+    (return (call parse_response view)))
 
   (fn result_valid
     (doc "true when handle is a parsed DNS result handle")
@@ -2145,27 +2152,37 @@
       (set i (add i (const u64 1)))))
     (return found))
 
-  (fn cache_get
-    (doc "look up a cached raw DNS response for host/qtype valid at now_ns; empty string on miss or expiry")
-    (params (h i64) (host string) (qtype u16) (now_ns u64)) (ret string) (effects alloc)
+  (fn cache_lookup_slot
+    (private)
+    (params (h i64) (host string) (qtype u16) (now_ns u64)) (ret u64) (effects alloc)
     (if (not (call cache_valid h))
-      (do (return ""))
+      (do (return (const u64 18446744073709551615)))
       (do))
     (let key (call normalize_host host))
     (if (eq (str.len key) (const u64 0))
-      (do (return ""))
+      (do (return (const u64 18446744073709551615)))
       (do))
     (let idx (call cache_find_slot h key qtype now_ns))
     (if (eq idx (const u64 18446744073709551615))
-      (do (return ""))
+      (do (return (const u64 18446744073709551615)))
       (do))
     (let base (call cache_slot_base h idx))
     (let rlen (bytes.load_u64_le h (add base (const u64 40)) (const u64 0)))
     (if (eq rlen (const u64 0))
-      (do (return ""))
+      (do (return (const u64 18446744073709551615)))
       (do))
     (let seqn (call cache_touch h (const bool true)))
     (let w (call store_u64 h (add base (const u64 24)) seqn))
+    (return base))
+
+  (fn cache_get
+    (doc "look up a cached raw DNS response for host/qtype valid at now_ns; empty string on miss or expiry")
+    (params (h i64) (host string) (qtype u16) (now_ns u64)) (ret string) (effects alloc)
+    (let base (call cache_lookup_slot h host qtype now_ns))
+    (if (eq base (const u64 18446744073709551615))
+      (do (return ""))
+      (do))
+    (let rlen (bytes.load_u64_le h (add base (const u64 40)) (const u64 0)))
     (return (bytes.slice_to_string h (add base (call cache_resp_off)) rlen)))
 
   (fn cache_entry_kind
@@ -2476,11 +2493,16 @@
     (if (le (call op_result loop op) (const i64 0))
       (do (return (const i64 0)))
       (do))
-    (let raw (call op_response loop op))
-    (if (eq (str.len raw) (const u64 0))
+    ;; Parse directly from the loop-owned aux receive buffer (zero copy).
+    (let hu (call op_aux loop op (const u64 1)))
+    (if (eq hu (const u64 0))
       (do (return (const i64 0)))
       (do))
-    (let r (call parse_response raw))
+    (let raw_h (cast wrap i64 hu))
+    (if (le raw_h (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (let r (call parse_response_range raw_h (const u64 0) (bytes.len raw_h)))
     (if (le r (const i64 0))
       (do (return (const i64 0)))
       (do))
@@ -2792,10 +2814,14 @@
     (if (not (call cache_valid cache))
       (do (return (const i64 0)))
       (do))
-    (let cached (call cache_get cache host qtype now_ns))
-    (if (gt (str.len cached) (const u64 0))
+    ;; Parse the cached response directly from its cache slot (zero copy).
+    (let slot (call cache_lookup_slot cache host qtype now_ns))
+    (if (ne slot (const u64 18446744073709551615))
       (do
-        (let cr (call parse_response cached))
+        (let rlen (bytes.load_u64_le cache (add slot (const u64 40))
+                    (const u64 0)))
+        (let cr (call parse_response_range cache
+                    (add slot (call cache_resp_off)) rlen))
         (if (gt cr (const i64 0))
           (do (return cr))
           (do))
