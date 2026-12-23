@@ -12,9 +12,8 @@
   (import "std/os.anl"
     (only (errno os_errno)
           file_open_read file_open_write file_open_append
-          fd_close seek read_into write_from pread pwrite
-          stat_size stat_mode stat_mtime stat_kind
-          (set_errno os_set_errno)))
+          fd_close seek read_into write_from
+          stat_size stat_mode stat_mtime stat_kind))
   (import "std/errno.anl"
     (only eagain ebadf eio einval efbig enomem eacces eisdir
           enametoolong enoent ecanceled eopnotsupp))
@@ -53,7 +52,8 @@
   ;  32 queue_cap       40 queue_head       48 queue_len       56 active_workers
   ;  64 job_cap         72 live_jobs        80 shutdown        88 tag
   ;  96 worker_slot_off 104 queue_off       112 job_off        120 total_size
-  ;  128 loop handle    136..248 reserved
+  ;  128 loop handle    208 condvar         216 worker mode   232 idle workers
+  ;  240 positional io mutex                 136..207, 224 reserved
   ; Worker slot (32 bytes): state(0 free,1 starting,2 running), done,
   ;   thread handle, bytes context handle (st handle + slot index).
   ; Queue ring (queue_cap * 8 bytes): job slot indices.
@@ -616,8 +616,9 @@
 
   (fn worker_do_read_at
     (private)
-    (params (fd i64) (buf i64) (buf_off u64) (max_len u64) (offset u64))
-    (ret io_result) (effects io alloc)
+    (params (fd i64) (buf i64) (buf_off u64) (max_len u64) (offset u64)
+            (lock i64))
+    (ret io_result) (effects io alloc task)
     (if (lt fd (const i64 0))
       (do
         (return (make io_result err (field code (call ebadf)))))
@@ -631,28 +632,43 @@
       (do
         (return (make io_result err (field code (call einval)))))
       (do))
-    (let total (const u64 0))
-    (let done (const bool false))
+    ; seek+read_into is used because std.os exposes only bytes-native
+    ; non-positional read_into; the pool I/O lock keeps the shared fd offset
+    ; stable between seek and syscall and restores it afterwards.
+    (if (not (call sync_mutex_lock lock))
+      (do
+        (return (make io_result err (field code (call eio)))))
+      (do))
+    (let saved (call seek fd (const i64 0) (const u32 1)))
     (let fail (const i64 0))
-    (while (and (not done) (and (eq fail (const i64 0)) (lt total max_len))) (do
-      (let rem (sub max_len total))
-      (let chunk (select (gt rem (call read_chunk))
-                   (call read_chunk) rem))
-      (let pos (add offset total))
-      (let cleared (call os_set_errno (const i64 0)))
-      (let data (call pread fd (cast wrap i64 pos) chunk))
-      (let n (str.len data))
-      (if (eq n (const u64 0))
-        (do
-          (let e (call os_errno))
-          (if (gt e (const i64 0))
-            (do (set fail e))
-            (do (set done (const bool true)))))
-        (do
-          (if (not (bytes.copy_from_str buf (add buf_off total) data
-                      (const u64 0) n))
-            (do (set fail (call einval)))
-            (do (set total (add total n))))))))
+    (let total (const u64 0))
+    (if (lt saved (const i64 0))
+      (do (set fail (call last_errno_or (call eio))))
+      (do
+        (if (lt (call seek fd (cast wrap i64 offset) (const u32 0))
+                (const i64 0))
+          (do (set fail (call last_errno_or (call eio))))
+          (do
+            (let done (const bool false))
+            (while (and (not done)
+                        (and (eq fail (const i64 0)) (lt total max_len))) (do
+              (let rem (sub max_len total))
+              (let chunk (select (gt rem (call read_chunk))
+                           (call read_chunk) rem))
+              (let n (call read_into fd buf (add buf_off total) chunk))
+              (if (lt n (const i64 0))
+                (do (set fail (call last_errno_or (call eio))))
+                (do
+                  (if (eq n (const i64 0))
+                    (do (set done (const bool true)))
+                    (do (set total (add total (cast wrap u64 n)))))))))
+            (if (lt (call seek fd saved (const u32 0)) (const i64 0))
+              (do
+                (if (eq fail (const i64 0))
+                  (do (set fail (call last_errno_or (call eio))))
+                  (do)))
+              (do))))))
+    (let u (call sync_mutex_unlock lock))
     (if (ne fail (const i64 0))
       (do (return (make io_result err (field code fail))))
       (do))
@@ -660,8 +676,9 @@
 
   (fn worker_do_write_at
     (private)
-    (params (fd i64) (payload i64) (data_len u64) (offset u64))
-    (ret io_result) (effects io alloc)
+    (params (fd i64) (payload i64) (data_len u64) (offset u64)
+            (lock i64))
+    (ret io_result) (effects io alloc task)
     (if (lt fd (const i64 0))
       (do
         (return (make io_result err (field code (call ebadf)))))
@@ -675,25 +692,38 @@
       (do
         (return (make io_result err (field code (call einval)))))
       (do))
-    (let off (const u64 0))
+    (if (not (call sync_mutex_lock lock))
+      (do
+        (return (make io_result err (field code (call eio)))))
+      (do))
+    (let saved (call seek fd (const i64 0) (const u32 1)))
     (let fail (const i64 0))
-    (while (and (eq fail (const i64 0)) (lt off data_len)) (do
-      (let rem (sub data_len off))
-      (let chunk (select (gt rem (call read_chunk))
-                   (call read_chunk) rem))
-      (let data (bytes.slice_to_string payload off chunk))
-      (if (ne (str.len data) chunk)
-        (do (set fail (call eio)))
-        (do
-          (let n (call pwrite fd (cast wrap i64 (add offset off)) data))
-          (let nu (select (gt n (const i64 0)) (cast wrap u64 n) (const u64 0)))
-          (if (lt n (const i64 0))
-            (do
-              (set fail (call last_errno_or (call eio))))
-            (do
-              (if (eq nu (const u64 0))
-                (do (set fail (call eio)))
-                (do (set off (add off nu))))))))))
+    (let off (const u64 0))
+    (if (lt saved (const i64 0))
+      (do (set fail (call last_errno_or (call eio))))
+      (do
+        (if (lt (call seek fd (cast wrap i64 offset) (const u32 0))
+                (const i64 0))
+          (do (set fail (call last_errno_or (call eio))))
+          (do
+            (while (and (eq fail (const i64 0)) (lt off data_len)) (do
+              (let rem (sub data_len off))
+              (let chunk (select (gt rem (call read_chunk))
+                           (call read_chunk) rem))
+              (let n (call write_from fd payload off chunk))
+              (if (lt n (const i64 0))
+                (do (set fail (call last_errno_or (call eio))))
+                (do
+                  (if (eq n (const i64 0))
+                    (do (set fail (call eio)))
+                    (do (set off (add off (cast wrap u64 n)))))))))
+            (if (lt (call seek fd saved (const u32 0)) (const i64 0))
+              (do
+                (if (eq fail (const i64 0))
+                  (do (set fail (call last_errno_or (call eio))))
+                  (do)))
+              (do))))))
+    (let u (call sync_mutex_unlock lock))
     (if (ne fail (const i64 0))
       (do (return (make io_result err (field code fail))))
       (do))
@@ -909,6 +939,7 @@
       (do))
     (let loop (cast wrap i64 (call get st (const u64 128))))
     (let m (cast wrap i64 (call get st (const u64 16))))
+    (let iom (cast wrap i64 (call get st (const u64 240))))
     (let resident (call get st (const u64 216)))
     (let cont (const bool true))
     (let have_job (const bool false))
@@ -1013,13 +1044,13 @@
             (do))
           (if (eq jkind (call j_read_at))
             (do
-              (match (call worker_do_read_at jfd (cast wrap i64 ja0) ja1 ja2 ja3)
+              (match (call worker_do_read_at jfd (cast wrap i64 ja0) ja1 ja2 ja3 iom)
                 (ok v) (do (set res v) (const unit))
                 (err e) (do (set err e) (const unit))))
             (do))
           (if (eq jkind (call j_write_at))
             (do
-              (match (call worker_do_write_at jfd jpayload jdlen ja3)
+              (match (call worker_do_write_at jfd jpayload jdlen ja3 iom)
                 (ok v) (do (set res v) (const unit))
                 (err e) (do (set err e) (const unit))))
             (do))
@@ -1150,7 +1181,7 @@
 
   (fn pool_discard_new_priv
     (private)
-    (params (st i64) (m i64) (cv i64)) (ret unit) (effects alloc task)
+    (params (st i64) (m i64) (cv i64) (iom i64)) (ret unit) (effects alloc task)
     (if (gt st (const i64 0))
       (do
         (call pool_free_ctxs_priv st)
@@ -1161,6 +1192,9 @@
       (do))
     (if (gt m (const i64 0))
       (do (let mf (call sync_mutex_free m)))
+      (do))
+    (if (gt iom (const i64 0))
+      (do (let imf (call sync_mutex_free iom)))
       (do))
     (return (const unit)))
 
@@ -1327,15 +1361,21 @@
     (if (le m (const i64 0))
       (do (return (const i64 0)))
       (do))
+    (let iom (call sync_mutex_new))
+    (if (le iom (const i64 0))
+      (do
+        (let mf0 (call sync_mutex_free m))
+        (return (const i64 0)))
+      (do))
     (let st (bytes.new total))
     (if (le st (const i64 0))
       (do
-        (call pool_discard_new_priv (const i64 0) m (const i64 0))
+        (call pool_discard_new_priv (const i64 0) m (const i64 0) iom)
         (return (const i64 0)))
       (do))
     (if (not (bytes.set_len st total))
       (do
-        (call pool_discard_new_priv st m (const i64 0))
+        (call pool_discard_new_priv st m (const i64 0) iom)
         (return (const i64 0)))
       (do))
     (call put st (const u64 0) (call magic))
@@ -1364,6 +1404,7 @@
     (call put st (const u64 216) mode)
     (call put st (const u64 224) (const u64 0))
     (call put st (const u64 232) (const u64 0))
+    (call put st (const u64 240) (cast wrap u64 iom))
     (call put st (const u64 176) (const u64 1))
     (call put st (const u64 184) (const u64 0))
     (call put st (const u64 192) (const u64 0))
@@ -1374,7 +1415,7 @@
         (set cv (call sync_condvar_new))
         (if (le cv (const i64 0))
           (do
-            (call pool_discard_new_priv st m (const i64 0))
+            (call pool_discard_new_priv st m (const i64 0) iom)
             (return (const i64 0)))
           (do))
         (call put st (const u64 208) (cast wrap u64 cv)))
@@ -1406,13 +1447,13 @@
               (set i (add i (const u64 1)))))))))
     (if (or (not ok) (not (call pool_header_valid st)))
       (do
-        (call pool_discard_new_priv st m cv)
+        (call pool_discard_new_priv st m cv iom)
         (return (const i64 0)))
       (do))
     (let pa (call sync_atomic_new_u64 (cast wrap u64 st)))
     (if (le pa (const i64 0))
       (do
-        (call pool_discard_new_priv st m cv)
+        (call pool_discard_new_priv st m cv iom)
         (return (const i64 0)))
       (do))
     (let tag (call pool_tag_from st pa))
@@ -1421,7 +1462,7 @@
                 (call sync_order_release)))
       (do
         (let af (call sync_atomic_free pa))
-        (call pool_discard_new_priv st m cv)
+        (call pool_discard_new_priv st m cv iom)
         (return (const i64 0)))
       (do))
     (return pa))
@@ -1538,6 +1579,7 @@
         (do))
       (set i (add i (const u64 1)))))
     (let cv (cast wrap i64 (call get st (const u64 208))))
+    (let iom (cast wrap i64 (call get st (const u64 240))))
     (call put st (const u64 208) (const u64 0))
     (let u0 (call unlock m))
     (let stored (call sync_atomic_store_u64 pool (const u64 0)
@@ -1549,6 +1591,9 @@
       (do (let cvf (call sync_condvar_free cv)))
       (do))
     (let mf (call sync_mutex_free m))
+    (if (gt iom (const i64 0))
+      (do (let imf (call sync_mutex_free iom)))
+      (do))
     (return (const bool true)))
 
   (fn pool_poll
