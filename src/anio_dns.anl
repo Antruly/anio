@@ -504,11 +504,19 @@
       (do (return (const bool false)))
       (do))
     (let n (bytes.len h))
-    (if (lt n (call result_base_size))
+    (if (lt n (call result_hdr_size))
       (do (return (const bool false)))
       (do))
-    (return (eq (bytes.load_u64_le h (const u64 0) (const u64 0))
-                (call result_magic))))
+    (if (ne (bytes.load_u64_le h (const u64 0) (const u64 0))
+            (call result_magic))
+      (do (return (const bool false)))
+      (do))
+    (let count (bytes.load_u64_le h (const u64 96) (const u64 0)))
+    (if (gt count (call result_max_answers))
+      (do (return (const bool false)))
+      (do))
+    (let need (add (call result_hdr_size) (mul count (const u64 8))))
+    (return (ge n need)))
 
   (fn skip_rr
     (private)
@@ -580,16 +588,17 @@
                     (gt ar (call result_max_sections)))))
       (do (return (const i64 0)))
       (do))
-    ;; One buffer holds header, index table, names/rdata and records; the
-    ;; capacity hint avoids the first realloc for common 1-answer replies.
-    (let cap_hint (add (call result_base_size)
+    ;; Compact layout: header, an-entry index table, then names/rdata/records.
+    ;; The capacity hint avoids the first realloc for common 1-answer replies.
+    (let data_off (add (call result_hdr_size) (mul an (const u64 8))))
+    (let cap_hint (add data_off
                        (add n (mul an (add (call result_rec_size)
                                            (const u64 32))))))
     (let h (bytes.new cap_hint))
     (if (le h (const i64 0))
       (do (return (const i64 0)))
       (do))
-    (if (not (bytes.set_len h (call result_base_size)))
+    (if (not (bytes.set_len h data_off))
       (do
         (bytes.free h)
         (return (const i64 0)))
@@ -955,10 +964,11 @@
     (if (ge idx count)
       (do (return (const u64 18446744073709551615)))
       (do))
+    (let data_off (add (call result_hdr_size) (mul count (const u64 8))))
     (let off (bytes.load_u64_le h
                (add (call result_hdr_size) (mul idx (const u64 8)))
                (const u64 18446744073709551615)))
-    (if (lt off (call result_base_size))
+    (if (lt off data_off)
       (do (return (const u64 18446744073709551615)))
       (do))
     (if (gt (add off (call result_rec_size)) (bytes.len h))
@@ -1797,7 +1807,7 @@
   (fn cache_slot_size
     (private)
     (params) (ret u64) (effects)
-    (return (const u64 2368)))
+    (return (const u64 6464)))
 
   (fn cache_key_off
     (private)
@@ -1808,6 +1818,105 @@
     (private)
     (params) (ret u64) (effects)
     (return (const u64 320)))
+
+  (fn cache_tmpl_off
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 2368)))
+
+  (fn cache_max_template
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 4096)))
+
+  ;; Open-addressed index of (qtype, normalized host) -> slot index + 1.
+  ;; Fixed 128 buckets (2x max capacity) at offset 64, slots follow.
+  (fn cache_index_buckets
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 128)))
+
+  (fn cache_index_off
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 64)))
+
+  (fn cache_slots_off
+    (private)
+    (params) (ret u64) (effects)
+    (return (const u64 1088)))
+
+  (fn cache_slot_base
+    (private)
+    (params (h i64) (idx u64)) (ret u64) (effects alloc)
+    (return (add (call cache_slots_off) (mul idx (call cache_slot_size)))))
+
+  (fn cache_hash_host
+    (private)
+    (params (host string) (qtu u64)) (ret u64) (effects)
+    (let n (str.len host))
+    (let h (bxor (const u64 14695981039346656037) qtu))
+    (let i (const u64 0))
+    (while (lt i n) (do
+      (let b (cast wrap u64 (str.byte_at host i)))
+      (set h (mul (bxor h b) (const u64 1099511628211)))
+      (set i (add i (const u64 1)))))
+    (return (band h (const u64 127))))
+
+  (fn cache_hash_slot
+    (private)
+    (params (h i64) (koff u64) (klen u64) (qtu u64)) (ret u64) (effects alloc)
+    (let hv (bxor (const u64 14695981039346656037) qtu))
+    (let i (const u64 0))
+    (while (lt i klen) (do
+      (let b (cast wrap u64 (bytes.get_u8 h (add koff i) (const u32 0))))
+      (set hv (mul (bxor hv b) (const u64 1099511628211)))
+      (set i (add i (const u64 1)))))
+    (return (band hv (const u64 127))))
+
+  (fn cache_index_put_entry
+    (private)
+    (params (h i64) (bucket u64) (idx u64)) (ret bool) (effects alloc)
+    (let b bucket)
+    (let tries (const u64 0))
+    (let placed (const bool false))
+    (while (and (not placed) (lt tries (call cache_index_buckets))) (do
+      (let off (add (call cache_index_off) (mul b (const u64 8))))
+      (let ent (bytes.load_u64_le h off (const u64 0)))
+      (if (eq ent (const u64 0))
+        (do
+          (if (bytes.store_u64_le h off (add idx (const u64 1)))
+            (do (set placed (const bool true)))
+            (do)))
+        (do))
+      (set b (band (add b (const u64 1)) (const u64 127)))
+      (set tries (add tries (const u64 1)))))
+    (return placed))
+
+  (fn cache_index_rebuild
+    (private)
+    (params (h i64)) (ret bool) (effects alloc)
+    (let i (const u64 0))
+    (while (lt i (call cache_index_buckets)) (do
+      (let w (bytes.store_u64_le h
+               (add (call cache_index_off) (mul i (const u64 8)))
+               (const u64 0)))
+      (set i (add i (const u64 1)))))
+    (let cap (bytes.load_u64_le h (const u64 8) (const u64 0)))
+    (let oc (const bool true))
+    (let j (const u64 0))
+    (while (and oc (lt j cap)) (do
+      (let base (call cache_slot_base h j))
+      (let st (bytes.load_u64_le h base (const u64 0)))
+      (if (eq st (const u64 1))
+        (do
+          (let klen (bytes.load_u64_le h (add base (const u64 32)) (const u64 0)))
+          (let qtv (bytes.load_u64_le h (add base (const u64 16)) (const u64 0)))
+          (let b (call cache_hash_slot h (add base (call cache_key_off)) klen qtv))
+          (set oc (call cache_index_put_entry h b j)))
+        (do))
+      (set j (add j (const u64 1)))))
+    (return oc))
 
   (fn cache_valid
     (private)
@@ -1830,7 +1939,8 @@
     (if (gt neg (call cache_max_negative_ttl))
       (do (return (const bool false)))
       (do))
-    (let need (add (const u64 64) (mul cap (call cache_slot_size))))
+    (let need (add (call cache_slots_off)
+                   (mul cap (call cache_slot_size))))
     (return (ge (bytes.len h) need)))
 
   (fn normalize_host
@@ -1887,7 +1997,7 @@
     (if (or (eq capacity (const u64 0)) (gt capacity (call cache_max_capacity)))
       (do (return (const i64 0)))
       (do))
-    (let total (add (const u64 64) (mul capacity (call cache_slot_size))))
+    (let total (add (call cache_slots_off) (mul capacity (call cache_slot_size))))
     (let h (bytes.new total))
     (if (le h (const i64 0))
       (do (return (const i64 0)))
@@ -1957,16 +2067,12 @@
     (let cap (bytes.load_u64_le h (const u64 8) (const u64 0)))
     (let i (const u64 0))
     (while (lt i cap) (do
-      (let base (add (const u64 64) (mul i (call cache_slot_size))))
+      (let base (call cache_slot_base h i))
       (let w (bytes.store_u64_le h base (const u64 0)))
       (set i (add i (const u64 1)))))
     (let wc (call store_u64 h (const u64 16) (const u64 0)))
+    (let ir (call cache_index_rebuild h))
     (return (const unit)))
-
-  (fn cache_slot_base
-    (private)
-    (params (h i64) (idx u64)) (ret u64) (effects alloc)
-    (return (add (const u64 64) (mul idx (call cache_slot_size)))))
 
   (fn cache_key_matches
     (private)
@@ -2002,7 +2108,7 @@
   (fn cache_store
     (private)
     (params (h i64) (host string) (qtype u16) (response string) (ttl_s u64)
-            (now_ns u64) (kind u64)) (ret bool) (effects alloc)
+            (now_ns u64) (kind u64) (tmpl i64)) (ret bool) (effects alloc)
     (if (not (call cache_valid h))
       (do (return (const bool false)))
       (do))
@@ -2081,6 +2187,23 @@
     (if (not (and c1 c2))
       (do (return (const bool false)))
       (do))
+    ;; Slot header offset 48 holds the parsed-result template length; the
+    ;; template bytes live in the slot's tail and are copied into independent
+    ;; result handles on cache hits. Oversized/invalid templates fall back to
+    ;; re-parsing the raw response.
+    (let tlen (const u64 0))
+    (if (and (gt tmpl (const i64 0)) (call valid_result tmpl))
+      (do
+        (let slen (bytes.len tmpl))
+        (if (le slen (call cache_max_template))
+          (do
+            (let view (bytes.as_string tmpl (const u64 0) slen))
+            (if (bytes.copy_from_str h (add tbase (call cache_tmpl_off))
+                    view (const u64 0) slen)
+              (do (set tlen slen))
+              (do)))
+          (do)))
+      (do))
     (let seqn (call cache_touch h (const bool true)))
     (let w1 (call store_u64 h tbase (const u64 1)))
     (let w2 (call store_u64 h (add tbase (const u64 8)) expires))
@@ -2088,22 +2211,52 @@
     (let w4 (call store_u64 h (add tbase (const u64 24)) seqn))
     (let w5 (call store_u64 h (add tbase (const u64 32)) klen))
     (let w6 (call store_u64 h (add tbase (const u64 40)) rlen))
-    (let w7 (call store_u64 h (add tbase (const u64 48)) ttl_s))
+    (let w7 (call store_u64 h (add tbase (const u64 48)) tlen))
     (let w8 (call store_u64 h (add tbase (const u64 56)) kind))
     (if is_new
       (do
         (let cnt (bytes.load_u64_le h (const u64 16) (const u64 0)))
         (let wnew (call store_u64 h (const u64 16) (add cnt (const u64 1)))))
       (do))
-    (return (and (and (and w1 w2) (and w3 w4))
-                 (and (and w5 w6) (and w7 w8)))))
+    (let ir (call cache_index_rebuild h))
+    (return (and (and (and (and w1 w2) (and w3 w4))
+                      (and (and w5 w6) (and w7 w8)))
+                 ir)))
+
+  (fn cache_put_result
+    (private)
+    (params (h i64) (host string) (qtype u16) (response string) (ttl_s u64)
+            (now_ns u64) (tmpl i64)) (ret bool) (effects alloc)
+    (return (call cache_store h host qtype response ttl_s now_ns
+              (call cache_entry_positive) tmpl)))
 
   (fn cache_put
     (doc "store a raw positive DNS response for host/qtype with ttl_s seconds from now_ns; LRU eviction when full")
     (params (h i64) (host string) (qtype u16) (response string) (ttl_s u64) (now_ns u64))
     (ret bool) (effects alloc)
-    (return (call cache_store h host qtype response ttl_s now_ns
-              (call cache_entry_positive))))
+    (let tmpl (call parse_response response))
+    (let ok (call cache_put_result h host qtype response ttl_s now_ns tmpl))
+    (if (gt tmpl (const i64 0))
+      (do (call result_free tmpl))
+      (do))
+    (return ok))
+
+  (fn cache_put_negative_result
+    (private)
+    (params (h i64) (host string) (qtype u16) (response string) (ttl_s u64)
+            (now_ns u64) (tmpl i64)) (ret bool) (effects alloc)
+    (if (not (call cache_valid h))
+      (do (return (const bool false)))
+      (do))
+    (let neg (call cache_negative_ttl h))
+    (if (eq neg (const u64 0))
+      (do (return (const bool false)))
+      (do))
+    (let eff (select (eq ttl_s (const u64 0))
+                     neg
+                     (select (lt ttl_s neg) ttl_s neg)))
+    (return (call cache_store h host qtype response eff now_ns
+              (call cache_entry_negative) tmpl)))
 
   (fn cache_put_negative
     (doc "store a raw negative DNS response when negative caching is enabled (ttl capped by cache_negative_ttl; ttl_s 0 uses config)")
@@ -2116,40 +2269,70 @@
     (if (eq neg (const u64 0))
       (do (return (const bool false)))
       (do))
-    (let eff (select (eq ttl_s (const u64 0))
-                     neg
-                     (select (lt ttl_s neg) ttl_s neg)))
-    (return (call cache_store h host qtype response eff now_ns
-              (call cache_entry_negative))))
+    (let tmpl (call parse_response response))
+    (let ok (call cache_put_negative_result h host qtype response ttl_s now_ns tmpl))
+    (if (gt tmpl (const i64 0))
+      (do (call result_free tmpl))
+      (do))
+    (return ok))
+
+  (fn cache_probe_entry
+    (private)
+    (params (h i64) (ent u64) (cap u64) (qtu u64) (host string)
+            (now_ns u64)) (ret i64) (effects alloc)
+    ;; -2: empty bucket, -1: keep probing, >= 0: matching slot index
+    (if (eq ent (const u64 0))
+      (do (return (const i64 -2)))
+      (do))
+    (let idx (sub ent (const u64 1)))
+    (if (ge idx cap)
+      (do (return (const i64 -1)))
+      (do))
+    (let base (call cache_slot_base h idx))
+    (let st (bytes.load_u64_le h base (const u64 0)))
+    (if (ne st (const u64 1))
+      (do (return (const i64 -1)))
+      (do))
+    (let exp (bytes.load_u64_le h (add base (const u64 8)) (const u64 0)))
+    (if (le exp now_ns)
+      (do
+        (let wclr (call store_u64 h base (const u64 0)))
+        (let cnt (bytes.load_u64_le h (const u64 16) (const u64 0)))
+        (if (gt cnt (const u64 0))
+          (do
+            (let wdec (call store_u64 h (const u64 16) (sub cnt (const u64 1)))))
+          (do))
+        (return (const i64 -1)))
+      (do))
+    (let qtv (bytes.load_u64_le h (add base (const u64 16)) (const u64 0)))
+    (if (not (and (eq qtv qtu) (call cache_key_matches h base host)))
+      (do (return (const i64 -1)))
+      (do))
+    (return (cast wrap i64 idx)))
 
   (fn cache_find_slot
     (private)
     (params (h i64) (host string) (qtype u16) (now_ns u64)) (ret u64) (effects alloc)
     (let cap (bytes.load_u64_le h (const u64 8) (const u64 0)))
     (let qtu (cast wrap u64 qtype))
-    (let i (const u64 0))
+    (let b (call cache_hash_host host qtu))
+    (let tries (const u64 0))
     (let found (const u64 18446744073709551615))
-    (while (and (eq found (const u64 18446744073709551615)) (lt i cap)) (do
-      (let base (call cache_slot_base h i))
-      (let st (bytes.load_u64_le h base (const u64 0)))
-      (if (eq st (const u64 1))
-        (do
-          (let exp (bytes.load_u64_le h (add base (const u64 8)) (const u64 0)))
-          (if (le exp now_ns)
-            (do
-              (let wclr (call store_u64 h base (const u64 0)))
-              (let cnt (bytes.load_u64_le h (const u64 16) (const u64 0)))
-              (if (gt cnt (const u64 0))
-                (do (let wdec (call store_u64 h (const u64 16)
-                                     (sub cnt (const u64 1)))))
-                (do)))
-            (do
-              (let qtv (bytes.load_u64_le h (add base (const u64 16)) (const u64 0)))
-              (if (and (eq qtv qtu) (call cache_key_matches h base host))
-                (do (set found i))
-                (do)))))
-        (do))
-      (set i (add i (const u64 1)))))
+    (let done (const bool false))
+    (while (and (not done) (lt tries (call cache_index_buckets))) (do
+      (let ent (bytes.load_u64_le h
+                 (add (call cache_index_off) (mul b (const u64 8)))
+                 (const u64 0)))
+      (let pr (call cache_probe_entry h ent cap qtu host now_ns))
+      (if (eq pr (const i64 -2))
+        (do (set done (const bool true)))
+        (do (if (ge pr (const i64 0))
+              (do
+                (set found (cast wrap u64 pr))
+                (set done (const bool true)))
+              (do))))
+      (set b (band (add b (const u64 1)) (const u64 127)))
+      (set tries (add tries (const u64 1)))))
     (return found))
 
   (fn cache_lookup_slot
@@ -2174,6 +2357,31 @@
     (let seqn (call cache_touch h (const bool true)))
     (let w (call store_u64 h (add base (const u64 24)) seqn))
     (return base))
+
+  (fn cache_template_copy
+    (private)
+    (params (h i64) (base u64)) (ret i64) (effects alloc)
+    (let tlen (bytes.load_u64_le h (add base (const u64 48)) (const u64 0)))
+    (if (or (eq tlen (const u64 0))
+            (gt tlen (call cache_max_template)))
+      (do (return (const i64 0)))
+      (do))
+    (let out (bytes.new tlen))
+    (if (le out (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (let view (bytes.as_string h (add base (call cache_tmpl_off)) tlen))
+    (if (not (bytes.append_range out view (const u64 0) tlen))
+      (do
+        (bytes.free out)
+        (return (const i64 0)))
+      (do))
+    (if (not (call valid_result out))
+      (do
+        (bytes.free out)
+        (return (const i64 0)))
+      (do))
+    (return out))
 
   (fn cache_get
     (doc "look up a cached raw DNS response for host/qtype valid at now_ns; empty string on miss or expiry")
@@ -2232,7 +2440,8 @@
       (do
         (let cnt (bytes.load_u64_le h (const u64 16) (const u64 0)))
         (let next (select (gt cnt removed) (sub cnt removed) (const u64 0)))
-        (let wc (call store_u64 h (const u64 16) next)))
+        (let wc (call store_u64 h (const u64 16) next))
+        (let ir (call cache_index_rebuild h)))
       (do))
     (return removed))
 
@@ -2309,6 +2518,9 @@
             (do)))
         (do))
       (set i (add i (const u64 1)))))
+    (if removed
+      (do (let ir (call cache_index_rebuild h)))
+      (do))
     (return removed))
 
   ; --- async query API ---
@@ -2814,10 +3026,14 @@
     (if (not (call cache_valid cache))
       (do (return (const i64 0)))
       (do))
-    ;; Parse the cached response directly from its cache slot (zero copy).
+    ;; Return an independent copy of the cached parsed-result template.
     (let slot (call cache_lookup_slot cache host qtype now_ns))
     (if (ne slot (const u64 18446744073709551615))
       (do
+        (let cr0 (call cache_template_copy cache slot))
+        (if (gt cr0 (const i64 0))
+          (do (return cr0))
+          (do))
         (let rlen (bytes.load_u64_le cache (add slot (const u64 40))
                     (const u64 0)))
         (let cr (call parse_response_range cache
@@ -2845,16 +3061,16 @@
               (do
                 (let ttl (call result_min_ttl r))
                 (if (gt ttl (const u64 0))
-                  (do (let put (call cache_put cache host qtype raw ttl now_ns)))
+                  (do (let put (call cache_put_result cache host qtype raw ttl now_ns r)))
                   (do)))
               (do
-                (let putn (call cache_put_negative cache host qtype raw
-                             (const u64 0) now_ns)))))
+                (let putn (call cache_put_negative_result cache host qtype raw
+                             (const u64 0) now_ns r)))))
           (do
             (if (eq rc (cast wrap u64 (call rcode_nxdomain)))
               (do
-                (let putn2 (call cache_put_negative cache host qtype raw
-                              (const u64 0) now_ns)))
+                (let putn2 (call cache_put_negative_result cache host qtype raw
+                              (const u64 0) now_ns r)))
               (do)))))
       (do))
     (return r))
