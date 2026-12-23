@@ -433,20 +433,96 @@
       (do))
     (return (const bool true)))
 
+  ; Header completion/free-list state (bytes 176..231 of the reserved area):
+  ;   176 free_head (slot+1, 0 = empty), 184 done_head (slot+1, 0 = empty),
+  ;   192 done_tail (slot+1, 0 = empty), 200 wake_pending.
+  ; Job slot bytes 144/152 hold done-list next/prev or free-list next links.
+
+  (fn free_push_locked
+    (private)
+    (params (st i64) (slot u64)) (ret unit) (effects alloc)
+    (let off (call job_base st slot))
+    (let head (call get st (const u64 176)))
+    (call put st (add off (const u64 144)) head)
+    (call put st (add off (const u64 152)) (const u64 0))
+    (call put st (const u64 176) (add slot (const u64 1)))
+    (return (const unit)))
+
+  (fn free_pop_locked
+    (private)
+    (params (st i64)) (ret u64) (effects alloc)
+    (let head (call get st (const u64 176)))
+    (if (eq head (const u64 0))
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let slot (sub head (const u64 1)))
+    (let off (call job_base st slot))
+    (let next (call get st (add off (const u64 144))))
+    (call put st (const u64 176) next)
+    (call put st (add off (const u64 144)) (const u64 0))
+    (call put st (add off (const u64 152)) (const u64 0))
+    (return slot))
+
+  (fn done_push_locked
+    (private)
+    (params (st i64) (slot u64)) (ret unit) (effects alloc)
+    (let off (call job_base st slot))
+    (let tail (call get st (const u64 192)))
+    (let enc (add slot (const u64 1)))
+    (call put st (add off (const u64 144)) (const u64 0))
+    (call put st (add off (const u64 152)) tail)
+    (if (eq tail (const u64 0))
+      (do (call put st (const u64 184) enc))
+      (do
+        (let toff (call job_base st (sub tail (const u64 1))))
+        (call put st (add toff (const u64 144)) enc)))
+    (call put st (const u64 192) enc)
+    (return (const unit)))
+
+  (fn done_pop_locked
+    (private)
+    (params (st i64)) (ret u64) (effects alloc)
+    (let head (call get st (const u64 184)))
+    (if (eq head (const u64 0))
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let slot (sub head (const u64 1)))
+    (let off (call job_base st slot))
+    (let next (call get st (add off (const u64 144))))
+    (call put st (const u64 184) next)
+    (if (eq next (const u64 0))
+      (do (call put st (const u64 192) (const u64 0)))
+      (do
+        (let noff (call job_base st (sub next (const u64 1))))
+        (call put st (add noff (const u64 152)) (const u64 0))))
+    (call put st (add off (const u64 144)) (const u64 0))
+    (call put st (add off (const u64 152)) (const u64 0))
+    (return slot))
+
+  (fn done_remove_locked
+    (private)
+    (params (st i64) (slot u64)) (ret unit) (effects alloc)
+    (let off (call job_base st slot))
+    (let prev (call get st (add off (const u64 152))))
+    (let next (call get st (add off (const u64 144))))
+    (if (eq prev (const u64 0))
+      (do (call put st (const u64 184) next))
+      (do
+        (let poff (call job_base st (sub prev (const u64 1))))
+        (call put st (add poff (const u64 144)) next)))
+    (if (eq next (const u64 0))
+      (do (call put st (const u64 192) prev))
+      (do
+        (let noff (call job_base st (sub next (const u64 1))))
+        (call put st (add noff (const u64 152)) prev)))
+    (call put st (add off (const u64 144)) (const u64 0))
+    (call put st (add off (const u64 152)) (const u64 0))
+    (return (const unit)))
+
   (fn job_alloc_locked
     (private)
     (params (st i64)) (ret u64) (effects alloc)
-    (let jcap (call get st (const u64 64)))
-    (let joff (call get st (const u64 112)))
-    (let i (const u64 0))
-    (let found (const u64 18446744073709551615))
-    (while (and (eq found (const u64 18446744073709551615)) (lt i jcap)) (do
-      (let off (add joff (mul i (call job_slot_size))))
-      (if (eq (call get st off) (const u64 0))
-        (do (set found i))
-        (do))
-      (set i (add i (const u64 1)))))
-    (return found))
+    (return (call free_pop_locked st)))
 
   ; --- operation workers (run on pool threads; never touch loop state) ---
 
@@ -792,6 +868,7 @@
     (while cont (do
       (let did (const bool false))
       (let job_off (const u64 0))
+      (let jslot (const u64 0))
       (let jkind (const u64 0))
       (let jfd (const i64 0))
       (let jpayload (const i64 0))
@@ -816,6 +893,7 @@
               (if (eq (call get st off) (const u64 1))
                 (do
                   (set job_off off)
+                  (set jslot slot)
                   (set jkind (call get st (add off (const u64 24))))
                   (set jfd (cast wrap i64 (call get st (add off (const u64 32)))))
                   (set jpayload (cast wrap i64 (call get st (add off (const u64 40)))))
@@ -904,6 +982,7 @@
         (if (gt jpayload (const i64 0))
           (do (bytes.free jpayload))
           (do))
+        (let need_wake (const bool false))
         (if (call sync_mutex_lock m)
           (do
             (let cancel_req (call get st (add job_off (const u64 104))))
@@ -912,6 +991,7 @@
                 (call discard_job_result_priv jkind res err)
                 (call put st job_off (const u64 0))
                 (call live_dec_locked st)
+                (call free_push_locked st jslot)
                 (let u2 (call unlock m)))
               (do
                 (call put st (add job_off (const u64 88)) (cast wrap u64 res))
@@ -920,8 +1000,16 @@
                 (call put st (add job_off (const u64 120)) (cast wrap u64 smtime))
                 (call put st (add job_off (const u64 128)) skind)
                 (call put st job_off (const u64 3))
-                (let u3 (call unlock m))
-                (call loop_wake loop))))
+                (call done_push_locked st jslot)
+                (if (eq (call get st (const u64 200)) (const u64 0))
+                  (do
+                    (call put st (const u64 200) (const u64 1))
+                    (set need_wake (const bool true)))
+                  (do))
+                (let u3 (call unlock m)))))
+          (do))
+        (if need_wake
+          (do (call loop_wake loop))
           (do)))
         (do))))
     (if (call sync_mutex_lock m)
@@ -1158,6 +1246,17 @@
     (call put st (const u64 112) joff)
     (call put st (const u64 120) total)
     (call put st (const u64 128) (cast wrap u64 loop))
+    (call put st (const u64 176) (const u64 1))
+    (call put st (const u64 184) (const u64 0))
+    (call put st (const u64 192) (const u64 0))
+    (call put st (const u64 200) (const u64 0))
+    (let fli (const u64 0))
+    (while (lt fli jcap) (do
+      (let noff (call job_base st fli))
+      (let nnext (select (lt (add fli (const u64 1)) jcap)
+                    (add fli (const u64 2)) (const u64 0)))
+      (call put st (add noff (const u64 144)) nnext)
+      (set fli (add fli (const u64 1)))))
     (let i (const u64 0))
     (let ok (const bool true))
     (while (and ok (lt i maxw)) (do
@@ -1243,7 +1342,8 @@
           (call put st (add off (const u64 88)) (cast wrap u64 (const i64 -1)))
           (call put st (add off (const u64 96))
             (cast wrap u64 (call ecanceled)))
-          (call put st off (const u64 3)))
+          (call put st off (const u64 3))
+          (call done_push_locked st slot))
         (do))
       (set i (add i (const u64 1)))))
     (call put st (const u64 40) (const u64 0))
@@ -1957,46 +2057,60 @@
     (if (not (call sync_mutex_lock m))
       (do (return (const u64 0)))
       (do))
-    (let jcap (call get st (const u64 64)))
-    (let i (const u64 0))
-    (while (lt i jcap) (do
-      (let off (call job_base st i))
-      (if (eq (call get st off) (const u64 3))
+    (call put st (const u64 200) (const u64 0))
+    (let more (const bool true))
+    (while more (do
+      (let slot (call done_pop_locked st))
+      (if (eq slot (const u64 18446744073709551615))
+        (do (set more (const bool false)))
         (do
-          (let opu (call get st (add off (const u64 16))))
-          (let jkind (call get st (add off (const u64 24))))
-          (let res (call get st (add off (const u64 88))))
-          (let err (call get st (add off (const u64 96))))
-          (let opid (cast wrap i64 opu))
-          (let pending (const bool false))
-          (if (gt opid (const i64 0))
-            (do (set pending (eq (call op_state loop opid) (const u32 1))))
-            (do))
-          (if pending
+          (let off (call job_base st slot))
+          (if (eq (call get st off) (const u64 3))
             (do
-              (if (eq jkind (call j_stat))
+              (let opu (call get st (add off (const u64 16))))
+              (let jkind (call get st (add off (const u64 24))))
+              (let res (call get st (add off (const u64 88))))
+              (let err (call get st (add off (const u64 96))))
+              (let opid (cast wrap i64 opu))
+              (let finished (const bool false))
+              (if (gt opid (const i64 0))
                 (do
-                  (let auxok (call op_set_aux loop opid
-                                (call get st (add off (const u64 112)))
-                                (call get st (add off (const u64 120)))
-                                (call get st (add off (const u64 128)))
-                                (const u64 0)))
-                  (const unit))
-                (do (const unit)))
-              (if (call op_finish loop opid (cast wrap i64 res) (cast wrap i64 err))
+                  (if (eq jkind (call j_stat))
+                    (do
+                      (let auxok (call op_set_aux loop opid
+                                    (call get st (add off (const u64 112)))
+                                    (call get st (add off (const u64 120)))
+                                    (call get st (add off (const u64 128)))
+                                    (const u64 0)))
+                      (const unit))
+                    (do (const unit)))
+                  (set finished (call op_finish loop opid
+                                   (cast wrap i64 res) (cast wrap i64 err))))
+                (do))
+              (if finished
                 (do
                   (call put st off (const u64 0))
                   (call live_dec_locked st)
+                  (call free_push_locked st slot)
                   (set delivered (add delivered (const u64 1))))
-                (do)))
-            (do
-              (let rv (cast wrap i64 res))
-              (let ev (cast wrap i64 err))
-              (call discard_job_result_priv jkind rv ev)
-              (call put st off (const u64 0))
-              (call live_dec_locked st))))
-        (do))
-      (set i (add i (const u64 1)))))
+                (do
+                  (let still_pending (const bool false))
+                  (if (gt opid (const i64 0))
+                    (do
+                      (set still_pending
+                        (eq (call op_state loop opid) (const u32 1))))
+                    (do))
+                  (if still_pending
+                    (do (call done_push_locked st slot))
+                    (do
+                      (let rv (cast wrap i64 res))
+                      (let ev (cast wrap i64 err))
+                      (call discard_job_result_priv jkind rv ev)
+                      (call put st off (const u64 0))
+                      (call live_dec_locked st)
+                      (call free_push_locked st slot))))))
+            (do))))
+      ))
     (let u0 (call unlock m))
     (call pool_dispatch_priv st)
     (return delivered))
@@ -2064,6 +2178,7 @@
         (call put st (add off (const u64 40)) (const u64 0))
         (call put st off (const u64 0))
         (call live_dec_locked st)
+        (call free_push_locked st slot_idx)
         (let removed (call queue_remove_locked st slot_idx))
         (let u1 (call unlock m))
         (if (gt payload (const i64 0))
@@ -2082,8 +2197,10 @@
         (let jkind (call get st (add off (const u64 24))))
         (let res (cast wrap i64 (call get st (add off (const u64 88)))))
         (let err (cast wrap i64 (call get st (add off (const u64 96)))))
+        (call done_remove_locked st slot_idx)
         (call put st off (const u64 0))
         (call live_dec_locked st)
+        (call free_push_locked st slot_idx)
         (let u3 (call unlock m))
         (call discard_job_result_priv jkind res err)
         (return (const bool true)))
