@@ -6,7 +6,7 @@
           op_state op_kind op_result op_error
           add_fd remove_fd poll event_read))
   (import "anio_udp.anl"
-    (only socket_v4 connect_peer send close (last_errno udp_last_errno)))
+    (only socket_v4 connect_peer close (last_errno udp_last_errno)))
   (import "anio_dns_tcp.anl"
     (only (query_tcp tcp_query_raw)
           (max_response dns_tcp_max_response)
@@ -20,6 +20,7 @@
     (only (file_open_read os_file_open_read)
           (read os_read)
           (set_errno os_set_errno)
+          (send_from os_send_from)
           fd_close))
 
   ; Asynchronous DNS resolver: DNS wire query builder/parser (A, AAAA, CNAME,
@@ -233,93 +234,83 @@
       (do))
     (return (const bool false)))
 
-  (fn encode_name
+  (fn host_wire_len
     (private)
-    (params (host string)) (ret string) (effects alloc)
+    (params (host string)) (ret u64) (effects)
     (let n (str.len host))
     (if (eq n (const u64 0))
-      (do (return ""))
+      (do (return (const u64 0)))
       (do))
     (let end n)
     (if (eq (str.byte_at host (sub end (const u64 1))) (const u8 46))
       (do (set end (sub end (const u64 1))))
       (do))
     (if (eq end (const u64 0))
-      (do (return ""))
+      (do (return (const u64 0)))
       (do))
-    (let h (bytes.new (add end (const u64 2))))
-    (if (le h (const i64 0))
-      (do (return ""))
-      (do))
+    (let total (const u64 1))
+    (let label_len (const u64 0))
     (let ok (const bool true))
     (let i (const u64 0))
-    (let label_start (const u64 0))
-    (let total_wire (const u64 1))
-    (while (and ok (le i end)) (do
-      (if (or (eq i end) (eq (str.byte_at host i) (const u8 46)))
+    (while (and ok (lt i end)) (do
+      (let b (cast wrap u32 (str.byte_at host i)))
+      (if (eq b (const u32 46))
         (do
-          (let llen (sub i label_start))
-          (if (or (eq llen (const u64 0)) (gt llen (const u64 63)))
+          (if (or (eq label_len (const u64 0)) (gt label_len (const u64 63)))
             (do (set ok (const bool false)))
             (do
-              (let wok (bytes.append_u8 h (cast wrap u32 llen)))
-              (set ok wok)
-              (set total_wire (add total_wire (add llen (const u64 1))))
-              (if (gt total_wire (const u64 255))
+              (set total (add total (add label_len (const u64 1))))
+              (if (gt total (const u64 255))
                 (do (set ok (const bool false)))
                 (do))
-              (let j (const u64 0))
-              (while (and ok (lt j llen)) (do
-                (let b (cast wrap u32 (str.byte_at host (add label_start j))))
-                (if (not (call label_byte_ok b))
-                  (do (set ok (const bool false)))
-                  (do
-                    (if (not (bytes.append_u8 h b))
-                      (do (set ok (const bool false)))
-                      (do))))
-                (set j (add j (const u64 1)))))
-              (set label_start (add i (const u64 1))))))
-        (do))
+              (set label_len (const u64 0)))))
+        (do
+          (if (not (call label_byte_ok b))
+            (do (set ok (const bool false)))
+            (do
+              (set label_len (add label_len (const u64 1)))
+              (if (gt label_len (const u64 63))
+                (do (set ok (const bool false)))
+                (do))))))
       (set i (add i (const u64 1)))))
     (if (not ok)
-      (do
-        (bytes.free h)
-        (return ""))
+      (do (return (const u64 0)))
       (do))
-    (let root_ok (bytes.append_u8 h (const u32 0)))
-    (if (not root_ok)
-      (do
-        (bytes.free h)
-        (return ""))
+    (if (or (eq label_len (const u64 0)) (gt label_len (const u64 63)))
+      (do (return (const u64 0)))
       (do))
-    (let out (bytes.to_string h))
-    (bytes.free h)
-    (return out))
+    (set total (add total (add label_len (const u64 1))))
+    (if (gt total (const u64 255))
+      (do (return (const u64 0)))
+      (do))
+    (return total))
 
-  (fn build_query_impl
+  (fn build_query_raw
     (private)
     (params (id u16) (host string) (qtype u16) (edns bool) (payload u32))
-    (ret string) (effects alloc)
+    (ret i64) (effects alloc)
     (let qt (cast wrap u32 qtype))
     (if (and (ne qt (cast wrap u32 (call qtype_a)))
              (and (ne qt (cast wrap u32 (call qtype_aaaa)))
                   (ne qt (cast wrap u32 (call qtype_cname)))))
-      (do (return ""))
+      (do (return (const i64 0)))
       (do))
     (if edns
       (do
         (if (or (lt payload (cast wrap u32 (call edns_min_payload)))
                 (gt payload (cast wrap u32 (call edns_max_payload))))
-          (do (return ""))
+          (do (return (const i64 0)))
           (do)))
       (do))
-    (let qname (call encode_name host))
-    (if (eq (str.len qname) (const u64 0))
-      (do (return ""))
+    (let wire (call host_wire_len host))
+    (if (eq wire (const u64 0))
+      (do (return (const i64 0)))
       (do))
-    (let h (bytes.new (const u64 512)))
+    (let extra (select edns (const u64 11) (const u64 0)))
+    (let total (add (add (const u64 16) wire) extra))
+    (let h (bytes.new total))
     (if (le h (const i64 0))
-      (do (return ""))
+      (do (return (const i64 0)))
       (do))
     (let arc (select edns (const u32 1) (const u32 0)))
     (let ok1 (call append_u16_be h (cast wrap u32 id)))
@@ -328,29 +319,80 @@
     (let ok4 (call append_u16_be h (const u32 0)))
     (let ok5 (call append_u16_be h (const u32 0)))
     (let ok6 (call append_u16_be h arc))
-    (let ok7 (bytes.append_str h qname))
-    (let ok8 (call append_u16_be h qt))
-    (let ok9 (call append_u16_be h (cast wrap u32 (call qclass_in))))
-    (let ok10 (const bool true))
+    (let ok (and (and (and ok1 ok2) (and ok3 ok4)) (and ok5 ok6)))
+    (let n (str.len host))
+    (let end n)
+    (if (eq (str.byte_at host (sub end (const u64 1))) (const u8 46))
+      (do (set end (sub end (const u64 1))))
+      (do))
+    (let label_start (const u64 0))
+    (let i (const u64 0))
+    (while (and ok (lt i end)) (do
+      (if (eq (str.byte_at host i) (const u8 46))
+        (do
+          (if ok
+            (do (set ok (bytes.append_u8 h (cast wrap u32 (sub i label_start)))))
+            (do))
+          (if ok
+            (do (set ok (bytes.append_range h host label_start i)))
+            (do))
+          (set label_start (add i (const u64 1))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (if ok
+      (do (set ok (bytes.append_u8 h (cast wrap u32 (sub end label_start)))))
+      (do))
+    (if ok
+      (do (set ok (bytes.append_range h host label_start end)))
+      (do))
+    (if ok
+      (do (set ok (bytes.append_u8 h (const u32 0))))
+      (do))
+    (if ok
+      (do (set ok (call append_u16_be h qt)))
+      (do))
+    (if ok
+      (do (set ok (call append_u16_be h (cast wrap u32 (call qclass_in)))))
+      (do))
     (if edns
       (do
         ; EDNS(0) OPT pseudo-RR: root name, type 41, class = UDP payload size,
         ; TTL = extended-rcode/version/flags (all 0), rdlength 0.
-        (set ok10 (and ok10 (bytes.append_u8 h (const u32 0))))
-        (set ok10 (and ok10 (call append_u16_be h (const u32 41))))
-        (set ok10 (and ok10 (call append_u16_be h payload)))
-        (set ok10 (and ok10 (call append_u16_be h (const u32 0))))
-        (set ok10 (and ok10 (call append_u16_be h (const u32 0))))
-        (set ok10 (and ok10 (call append_u16_be h (const u32 0)))))
+        (if ok
+          (do (set ok (bytes.append_u8 h (const u32 0))))
+          (do))
+        (if ok
+          (do (set ok (call append_u16_be h (const u32 41))))
+          (do))
+        (if ok
+          (do (set ok (call append_u16_be h payload)))
+          (do))
+        (if ok
+          (do (set ok (call append_u16_be h (const u32 0))))
+          (do))
+        (if ok
+          (do (set ok (call append_u16_be h (const u32 0))))
+          (do))
+        (if ok
+          (do (set ok (call append_u16_be h (const u32 0))))
+          (do)))
       (do))
-    (let ok (and (and (and ok1 ok2) (and ok3 ok4))
-                 (and (and (and ok5 ok6) (and ok7 ok8)) (and ok9 ok10))))
     (if (not ok)
       (do
         (bytes.free h)
-        (return ""))
+        (return (const i64 0)))
       (do))
-    (let out (bytes.to_string h))
+    (return h))
+
+  (fn build_query_impl
+    (private)
+    (params (id u16) (host string) (qtype u16) (edns bool) (payload u32))
+    (ret string) (effects alloc)
+    (let h (call build_query_raw id host qtype edns payload))
+    (if (le h (const i64 0))
+      (do (return ""))
+      (do))
+    (let out (bytes.take_string h))
     (bytes.free h)
     (return out))
 
@@ -2544,11 +2586,8 @@
       (do (return (const i64 -1)))
       (do))
     (let qid (cast wrap u16 (band (cast wrap u64 op) (const u64 65535))))
-    (let pkt "")
-    (if edns
-      (do (set pkt (call build_query_edns qid host qtype (cast wrap u16 payload))))
-      (do (set pkt (call build_query qid host qtype))))
-    (if (eq (str.len pkt) (const u64 0))
+    (let pkt (call build_query_raw qid host qtype edns payload))
+    (if (le pkt (const i64 0))
       (do
         (let cancelled (call op_cancel loop op))
         (return (const i64 -1)))
@@ -2557,23 +2596,27 @@
     (if (lt fd (const i64 0))
       (do
         (let e (call last_errno))
+        (bytes.free pkt)
         (return (call dns_finish_or_fail loop op (const i64 -1) e)))
       (do))
     (if (not (call connect_peer fd resolver_ip resolver_port))
       (do
         (let e2 (call last_errno))
         (call close fd)
+        (bytes.free pkt)
         (return (call dns_finish_or_fail loop op (const i64 -1) e2)))
       (do))
-    (let sent (call send fd pkt))
-    (let plen (cast wrap i64 (str.len pkt)))
-    (if (ne sent plen)
+    (let plen (bytes.len pkt))
+    (let sent (call os_send_from fd pkt (const u64 0) plen))
+    (if (ne sent (cast wrap i64 plen))
       (do
         (let es (call last_errno))
+        (bytes.free pkt)
         (call close fd)
         (let err (select (lt sent (const i64 0)) es (call einval)))
         (return (call dns_finish_or_fail loop op (const i64 -1) err)))
-      (do))
+      (do
+        (bytes.free pkt)))
     ;; Size the receive buffer to what this query can actually receive:
     ;; 512 bytes without EDNS, or the negotiated EDNS payload (at least 512).
     ;; Allocating 64 KiB per in-flight query costs tens of MB and CPU in bursts.
